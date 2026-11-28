@@ -2,7 +2,7 @@
 // 设备网络节点：每台设备一个。
 //
 // 设备之间只有一种通道：WebSocket。
-//   · 本机开一个入口 ws://<本机>:<端口>/mesh/ws（relay.js 的 RelayHub）：别的设备直连进来，开了中继时也替它们转发。
+//   · 入口挂在网关已有端口的 /mesh/ws 上，不另开端口。开了中继时别的设备连进来，由这台转发。
 //   · 本机连出去：能直接连到对方就直连；连不到就经「我的中继」（我名下的某台设备，或官方中继），消息写上 to。
 //   · 两台设备之间端到端加密（keys.js），中继只看到密文。
 // 一个账号同一时间用同一个中继：手动指定的以最近一次为准，自动时大家挑同一台，都没有就用官方中继。
@@ -26,6 +26,10 @@ const { RelayHub } = require('./relay');
 const { HireChannel } = require('./hire');
 
 const DEFAULT_PORT = 41750;
+/** 以前单独开的入口。地址簿里可能还有，不再拨、也不再听 */
+function retiredMeshAddr(addr) {
+  return /:41750(?=$|\/)/.test(String(addr || ''));
+}
 
 /** 直连失败的原因，换成用户看得懂的话 */
 function friendlyDialError(e) {
@@ -153,7 +157,7 @@ class MeshNode extends EventEmitter {
    *   peers?: Array<{ endpoint_id?, direct_addrs?: string[] }>, revoked?: string[],
    *   relayUrls?: string[],           官方中继（wss://…/mesh/ws）
    *   listen?: string|false,          入口监听的地址，默认 '::'（IPv4 和 IPv6）；false 表示不开入口、也不直连（只走中继）
-   *   port?: number,                  入口端口，默认 41750
+   *   port?: number,                  入口端口，用网关已有端口，不另开
    *   publicAddr?: string,            手动填的公网地址 host:port
    *   relay?: { mode?: 'auto'|'on'|'off', pref?: 'auto'|'official'|string, prefAt?: number },
    *   gatewayPort: number, describeSelf: () => Promise<object>, presenceMs?: number,
@@ -324,7 +328,12 @@ class MeshNode extends EventEmitter {
 
   /** 发给别的设备、写进地址簿的地址（host:port） */
   addrInfo() {
-    if (this.opts.listen === false) return { endpoint_id: this.key.endpointId, relay_url: this.official?.url || null, direct_addrs: [] };
+    // 没开入口，或网关只绑在本机：外面连不进来，不把地址报出去
+    if (this.opts.listen === false || this.opts.publicListen === false) {
+      const manual = [];
+      if (this.opts.publicAddr) manual.push(this.opts.publicAddr);
+      return { endpoint_id: this.key.endpointId, relay_url: this.official?.url || null, direct_addrs: manual };
+    }
     const addrs = new Set(localAddrs(this.port));
     if (this.opts.publicAddr) addrs.add(this.opts.publicAddr);
     if (this.observedIp) addrs.add(this.observedIp.includes(':') ? `[${this.observedIp}]:${this.port}` : `${this.observedIp}:${this.port}`);
@@ -484,11 +493,11 @@ class MeshNode extends EventEmitter {
     if (!key || peer.endpoint_id === this.key?.endpointId || peer.device_id === this.deviceId) return;
     const known = this.knownPeers.get(key);
     if (known) {
-      known.direct_addrs = [...new Set([...(known.direct_addrs || []), ...(peer.direct_addrs || [])])];
+      known.direct_addrs = [...new Set([...(known.direct_addrs || []), ...(peer.direct_addrs || [])])].filter((a) => !retiredMeshAddr(a));
       if (peer.device_id) known.device_id = peer.device_id;
       return;
     }
-    const entry = { ...peer, direct_addrs: [...(peer.direct_addrs || [])], source, firstSeen: Date.now() };
+    const entry = { ...peer, direct_addrs: [...(peer.direct_addrs || [])].filter((a) => !retiredMeshAddr(a)), source, firstSeen: Date.now() };
     this.knownPeers.set(key, entry);
     // 没开入口（或容器没听上）也要记住地址，卡片才能和桌面版一样显示 IP；只是不去拨
     if (this.opts.listen === false) return;
@@ -496,15 +505,22 @@ class MeshNode extends EventEmitter {
     const attempt = async () => {
       if (this.stopped) return;
       const linked = entry.device_id && (this.links.has(entry.device_id) || this.inbound.has(entry.device_id));
+      // 本机是中继：别人连到这台已有的网关端口，这里不去拨对方的入口
+      const relaySelf = this._pickRelay().target === 'self';
       // 两边同时连会建两条：约定 endpoint_id 小的一方连；对方迟迟不来时再自己连
       const mine = !entry.endpoint_id || this.key.endpointId < entry.endpoint_id || Date.now() - entry.firstSeen > FALLBACK_DIAL_AFTER_MS;
       // 每条路试的结果记下来：连不上时界面能说清楚试过哪些、各卡在哪
       entry.attempts = entry.attempts || {};
       if (linked) {
         entry.waiting = false;
+        entry.relayWait = false;
+      } else if (relaySelf) {
+        entry.waiting = true;
+        entry.relayWait = true;
       } else if (mine) {
         entry.waiting = false;
         for (const addr of entry.direct_addrs) {
+          if (retiredMeshAddr(addr)) continue;
           try {
             const link = await this._dial(addr);
             entry.device_id = link.info.device_id;
@@ -544,7 +560,8 @@ class MeshNode extends EventEmitter {
         name: e.name || '',
         source: e.source,
         waiting: !!e.waiting,
-        attempts: Object.entries(e.attempts || {}).map(([addr, a]) => ({ addr, ...a })),
+        relay_wait: !!e.relayWait,
+        attempts: e.relayWait ? [] : Object.entries(e.attempts || {}).map(([addr, a]) => ({ addr, ...a })),
         addrs: [...(e.direct_addrs || [])],
       });
     }

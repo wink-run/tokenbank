@@ -137,7 +137,8 @@ async function cmdStart(port, adminPort) {
   console.log(`[gateway] HTTP gateway started on port ${port}`);
 
   // 设备网络（原型）：~/.tokenbank/mesh/config.json 里 enabled 为 true 才启动
-  require('../electron/mesh/glue').startFromConfig({ gatewayPort: port })
+  const publicListen = !['127.0.0.1', 'localhost', '::1'].includes(bindHost);
+  require('../electron/mesh/glue').startFromConfig({ gatewayPort: port, publicListen })
     .catch((e) => console.warn('[mesh] start:', e && e.message));
 
   // 启用的技能放进所有支持技能的已装应用（和桌面版一样，启动后补齐一次）

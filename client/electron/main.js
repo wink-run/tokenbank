@@ -6132,7 +6132,8 @@ app.whenReady().then(() => {
     });
     try { require('./guardian/ipc').startGuardian({ gateway }); } catch (e) { console.warn('[guardian] start:', e.message); }
     // 设备网络（原型）：~/.tokenbank/mesh/config.json 里 enabled 为 true 才启动，和 CLI 网关一样
-    require('./mesh/glue').startFromConfig({ gatewayPort: GATEWAY_PORT })
+    // 网关只绑在本机，设备网络不另开端口，也不把这个端口报给别人
+    require('./mesh/glue').startFromConfig({ gatewayPort: GATEWAY_PORT, publicListen: false })
       .catch((e) => console.warn('[mesh] start:', e && e.message));
   })();
 

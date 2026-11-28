@@ -959,6 +959,7 @@ export default {
   'profile.conn.whyStarting': "Device network is on and still connecting",
   'profile.conn.whyNotInMesh': "It isn't on the device network yet: its device network is off, it hasn't been approved, or it's still syncing (once a minute)",
   'profile.conn.whyWaiting': "It's supposed to connect first; still waiting for it",
+  'profile.conn.whyRelayWait': "This computer is the relay and is waiting for it to connect, on the gateway port that's already open",
   'profile.conn.whyTried': "Direct {addr}: {error}",
   'profile.conn.whyTriedOk': "Direct {addr}: was connected, just dropped",
   'profile.conn.whyNoAddr': "Its address isn't known yet. It shows up once the device reports it to the cloud or is found on the same LAN",

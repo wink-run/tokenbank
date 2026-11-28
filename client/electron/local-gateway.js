@@ -4528,7 +4528,7 @@ function buildDefaultModelList() {
 }
 
 function handleRequest(req, res) {
-  // 容器里的设备网络挂在这个端口上，不另开 41750
+  // 设备网络挂在这个端口上，不另开端口
   try {
     if (require('./mesh/glue').handleHttp(req, res)) return;
   } catch { /* 设备网络没挂在这个端口上 */ }
@@ -4963,7 +4963,7 @@ function start(port, getConfig, saveConfig, bindHost = '127.0.0.1', onListenErro
   _getConfig  = getConfig;
   _saveConfig = saveConfig || null;
   _server     = http.createServer(handleRequest);
-  // 设备网络的 WebSocket（仅 /mesh/ws）。桌面版走自己的端口，这里接不住就关掉这条升级
+  // 设备网络的 WebSocket（仅 /mesh/ws），和网关同一个端口
   _server.on('upgrade', (req, socket, head) => {
     try { require('./mesh/glue').handleUpgrade(req, socket, head); } catch { try { socket.destroy(); } catch { /* 已经断了 */ } }
   });

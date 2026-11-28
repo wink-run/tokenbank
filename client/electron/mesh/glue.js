@@ -24,24 +24,24 @@ function runningInDocker() {
 }
 
 /**
- * 容器不另开端口：设备网络挂在网关已有端口上（/mesh/ws、/mesh/ping），和官方中继挂在 API 端口上一样。
- * 有公网 IP 时云端回拨这个端口，验过就能当中继。172.x 网桥地址不会写进地址簿。局域网组播出不了容器网桥，默认关掉。
+ * 设备网络不另开端口，挂在网关已有端口上（/mesh/ws、/mesh/ping）。
+ * 网关绑在本机（127.0.0.1）时外面连不进来：不报直连地址，由这台去连中继。
+ * 绑在 0.0.0.0 且有公网 IP 时，云端回拨这个端口，验过就能当中继。
  * 公网地址：MESH_PUBLIC_ADDR 或 config 的 public_addr；不填就用云端看到的出口 IP。
  */
-function meshRuntimeOpts(cfg, gatewayPort) {
+function meshRuntimeOpts(cfg, gatewayPort, publicListen) {
   const docker = runningInDocker();
-  const lanDiscovery = docker ? cfg.lan_discovery === true : cfg.lan_discovery !== false;
-  if (docker && cfg.listen !== false && gatewayPort) {
-    return { listen: 'shared', lanDiscovery, port: gatewayPort, shareHttp: true };
-  }
-  const listen = cfg.listen === false ? false : (cfg.listen || '::');
-  return { listen, lanDiscovery, port: Number.isInteger(cfg.port) ? cfg.port : 41750, shareHttp: false };
+  const open = cfg.listen !== false && !!gatewayPort;
+  // 外面连不进网关时，局域网广播会让别人去拨一个没人听的端口
+  const lanDiscovery = open && publicListen !== false && (docker ? cfg.lan_discovery === true : cfg.lan_discovery !== false);
+  if (!open) return { listen: false, lanDiscovery: false, port: 0, shareHttp: false, publicListen: false };
+  return { listen: 'shared', lanDiscovery, port: gatewayPort, shareHttp: true, publicListen: publicListen !== false };
 }
 
 function publicAddrOf(cfg, port) {
   const raw = String(process.env.MESH_PUBLIC_ADDR || cfg.public_addr || '').trim();
   if (!raw) return undefined;
-  const p = port || (Number.isInteger(cfg.port) ? cfg.port : 41750);
+  const p = port || (Number.isInteger(cfg.port) ? cfg.port : 0);
   // 只写了 IPv4 时补上入口端口
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(raw)) return `${raw}:${p}`;
   return raw;
@@ -129,7 +129,7 @@ async function describeSelf() {
 
 // ── 生命周期 ─────────────────────────────────────────────────────────────────
 
-const saved = { gatewayPort: null, log: null };
+const saved = { gatewayPort: null, publicListen: true, log: null };
 let cloud = null;            // MeshCloud：登录后才有
 let cloudTimer = null;
 const cloudState = { lastSync: 0, error: '', peers: 0, awaitingApproval: false, pending: [] };
@@ -427,8 +427,9 @@ async function setCloud(ctx) {
   if (node) { stopCloudSync(); startCloudSync(); }
 }
 
-async function startFromConfig({ gatewayPort, log } = {}) {
+async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
   if (gatewayPort) saved.gatewayPort = gatewayPort;
+  if (typeof publicListen === 'boolean') saved.publicListen = publicListen;
   if (log) saved.log = log;
   if (node) return node;
   // 网关还没起来：等它起来时再来
@@ -458,7 +459,7 @@ async function startFromConfig({ gatewayPort, log } = {}) {
     if (cloud?.ready) scheduleApprovalRetry();
     return null;
   }
-  const runtime = meshRuntimeOpts(cfg, saved.gatewayPort);
+  const runtime = meshRuntimeOpts(cfg, saved.gatewayPort, saved.publicListen);
   const { MeshNode } = require('./node');
   node = new MeshNode({
     dir: meshDir(),
@@ -468,10 +469,11 @@ async function startFromConfig({ gatewayPort, log } = {}) {
     peers: cfg.peers || [],
     revoked: cfg.revoked || [],
     relayUrls: cfg.relay_urls || [],
-    // 桌面默认 [::]:41750。容器 shareHttp：挂在网关端口上，不再另开。listen: false 表示不开入口、只走中继
+    // 挂在网关已有端口上，不另开。publicListen 为假时不把这个端口报给别人（网关只绑在本机）
     listen: runtime.listen === 'shared' ? '0.0.0.0' : runtime.listen,
     port: runtime.port,
     shareHttp: runtime.shareHttp,
+    publicListen: runtime.publicListen,
     publicAddr: publicAddrOf(cfg, runtime.port),
     relay: { mode: cfg.relay_mode || 'auto', pref: cfg.relay_pref || 'auto', prefAt: Number(cfg.relay_pref_at) || 0 },
     cloud: !!cloud?.ready,
@@ -601,7 +603,7 @@ function devicesView() {
     // 地址簿里有、但从来没连上过的设备（还不在目录里）：给界面说明为什么没连上
     unreached: diag.peers
       .filter((p) => !(p.device_id && known.has(p.device_id)) && !(p.endpoint_id && knownEp.has(p.endpoint_id)))
-      .map((p) => ({ name: p.name, device_id: p.device_id, waiting: p.waiting, attempts: p.attempts, on_official: !!(p.device_id && diag.official?.peers.includes(p.device_id)) })),
+      .map((p) => ({ name: p.name, device_id: p.device_id, waiting: p.waiting, relay_wait: !!p.relay_wait, attempts: p.attempts, on_official: !!(p.device_id && diag.official?.peers.includes(p.device_id)) })),
     devices: listed.map((d) => ({
       device_id: d.device_id,
       name: d.name,
@@ -621,7 +623,7 @@ function devicesView() {
       relay: relayView(d),
       ...(d.self || (d.online && d.path) ? {} : (() => {
         const p = diagOf(d);
-        return { diag: { waiting: !!p?.waiting, attempts: p?.attempts || [], on_official: !!(diag.official?.peers || []).includes(d.device_id) } };
+        return { diag: { waiting: !!p?.waiting, relay_wait: !!p?.relay_wait, attempts: p?.relay_wait ? [] : (p?.attempts || []), on_official: !!(diag.official?.peers || []).includes(d.device_id) } };
       })()),
       platform: d.descriptor?.platform || '',
       version: d.descriptor?.version || '',

@@ -133,7 +133,8 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
     if (k === 'starting') { out.push(mesh.error || t('profile.conn.whyStarting')); return out; }
     const d = r.m?.diag || (mesh.unreached || []).find((u) => (u.device_id && r.m && u.device_id === r.m.device_id) || norm(u.name) === norm(r.title)) || null;
     if (!r.m && !d) out.push(t('profile.conn.whyNotInMesh'));
-    if (d?.waiting) out.push(t('profile.conn.whyWaiting'));
+    if (d?.relay_wait) out.push(t('profile.conn.whyRelayWait'));
+    else if (d?.waiting) out.push(t('profile.conn.whyWaiting'));
     for (const a of d?.attempts || []) out.push(a.ok ? t('profile.conn.whyTriedOk', { addr: a.addr }) : t('profile.conn.whyTried', { addr: a.addr, error: a.error }));
     if (d && !(d.attempts || []).length && !d.waiting) out.push(t('profile.conn.whyNoAddr'));
     const off = mesh.official;

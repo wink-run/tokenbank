@@ -961,6 +961,7 @@ export default {
   'profile.conn.whyStarting': "设备网络开着，还在连其他设备",
   'profile.conn.whyNotInMesh': "设备网络里还没有它：那台没开设备网络、还没被批准加入，或还在同步（每分钟一次）",
   'profile.conn.whyWaiting': "按约定由它先连过来，还在等它",
+  'profile.conn.whyRelayWait': "这台在当中继，等它连过来。用的是已经开着的网关端口，不再另开端口去拨它",
   'profile.conn.whyTried': "直连 {addr}：{error}",
   'profile.conn.whyTriedOk': "直连 {addr}：连上过，刚断开",
   'profile.conn.whyNoAddr': "还不知道它的地址：等它把地址报到云端，或在同一个局域网里被发现",
