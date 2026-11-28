@@ -25,15 +25,14 @@ function runningInDocker() {
 
 /**
  * 设备网络不另开端口，挂在网关已有端口上（/mesh/ws、/mesh/ping）。
- * 网关绑在本机（127.0.0.1）时外面连不进来：不报直连地址，由这台去连中继。
- * 绑在 0.0.0.0 且有公网 IP 时，云端回拨这个端口，验过就能当中继。
+ * 同一局域网直连，不经中继。公网地址只在网关对外开着、云端回拨验过之后才用来当中继。
  * 公网地址：MESH_PUBLIC_ADDR 或 config 的 public_addr；不填就用云端看到的出口 IP。
  */
 function meshRuntimeOpts(cfg, gatewayPort, publicListen) {
   const docker = runningInDocker();
   const open = cfg.listen !== false && !!gatewayPort;
-  // 外面连不进网关时，局域网广播会让别人去拨一个没人听的端口
-  const lanDiscovery = open && publicListen !== false && (docker ? cfg.lan_discovery === true : cfg.lan_discovery !== false);
+  // 容器网桥上的广播出不去，默认关。桌面在局域网里照常发现，直连已有端口
+  const lanDiscovery = open && (docker ? cfg.lan_discovery === true : cfg.lan_discovery !== false);
   if (!open) return { listen: false, lanDiscovery: false, port: 0, shareHttp: false, publicListen: false };
   return { listen: 'shared', lanDiscovery, port: gatewayPort, shareHttp: true, publicListen: publicListen !== false };
 }

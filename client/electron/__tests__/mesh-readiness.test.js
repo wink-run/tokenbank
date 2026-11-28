@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const scheduler = require('../mesh/scheduler');
-const { MeshNode, friendlyDialError } = require('../mesh/node');
+const { MeshNode, friendlyDialError, reachableHere } = require('../mesh/node');
 
 const dev = (id, assistants, extra = {}) => ({ device_id: id, name: id, online: true, descriptor: { assistants, apps: [], externals: [] }, path: { kind: 'direct', rttMs: 5 }, ...extra });
 
@@ -15,6 +15,11 @@ test('设备描述里列着、但跑不了的智能体不派过去，原因说�
   assert.match(r.reason, /视频导演 在 macmini 上暂时跑不了：缺技能：seedance/);
   const ok = dev('mbp', [{ id: 'assistant:r1', name: '视频导演' }]);
   assert.equal(scheduler.pickDevice({ target, devices: [broken, ok] }).device.device_id, 'mbp', '有能跑的就选能跑的');
+});
+
+test('公网地址不算这台电脑的局域网，不会拿来直连代替中继', () => {
+  assert.equal(reachableHere('203.0.113.8:11430'), false);
+  assert.equal(reachableHere('198.51.100.4:11430'), false);
 });
 
 test('连接失败的原因换成看得懂的话', () => {

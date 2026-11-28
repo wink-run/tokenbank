@@ -91,6 +91,53 @@ function localAddrs(port) {
   return out;
 }
 
+function hostOf(addr) {
+  let s = String(addr || '').replace(/^wss?:\/\//, '').replace(/\/.*$/, '');
+  if (s.startsWith('[')) {
+    const end = s.indexOf(']');
+    return end > 0 ? s.slice(1, end) : s;
+  }
+  return s.replace(/:\d+$/, '');
+}
+
+function ipv4ToInt(ip) {
+  const p = String(ip || '').split('.').map((x) => Number(x));
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return ((p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]) >>> 0;
+}
+
+/** 和本机某块网卡在同一个网段（按网卡掩码）。局域网直连用，不经过中继 */
+function reachableHere(addr) {
+  const host = hostOf(addr);
+  const kind = addrKind(addr);
+  let ifaces = [];
+  try { ifaces = Object.values(os.networkInterfaces() || {}); } catch { return false; }
+  if (kind === 'tailscale') {
+    return ifaces.some((list) => (list || []).some((a) => !a.internal && (a.family === 'IPv4' || a.family === 4) && addrKind(`${a.address}:1`) === 'tailscale'));
+  }
+  if (kind !== 'lan') return false;
+  if (host.includes(':')) {
+    const prefix = host.toLowerCase().split('%')[0].split(':').slice(0, 4).join(':');
+    if (!prefix) return false;
+    return ifaces.some((list) => (list || []).some((a) => {
+      if (a.internal || (a.family !== 'IPv6' && a.family !== 6)) return false;
+      return String(a.address).split('%')[0].toLowerCase().split(':').slice(0, 4).join(':') === prefix;
+    }));
+  }
+  const peer = ipv4ToInt(host);
+  if (peer == null) return false;
+  for (const list of ifaces) {
+    for (const a of list || []) {
+      if (a.internal || (a.family !== 'IPv4' && a.family !== 4) || dockerBridge(a.address)) continue;
+      const mine = ipv4ToInt(a.address);
+      const mask = ipv4ToInt(a.netmask || '255.255.255.0');
+      if (mine == null || mask == null || mask === 0) continue;
+      if ((mine & mask) === (peer & mask)) return true;
+    }
+  }
+  return false;
+}
+
 /** 地址的类别，给界面标连接方式 */
 function addrKind(addr) {
   const host = String(addr || '').replace(/^wss?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
@@ -328,15 +375,18 @@ class MeshNode extends EventEmitter {
 
   /** 发给别的设备、写进地址簿的地址（host:port） */
   addrInfo() {
-    // 没开入口，或网关只绑在本机：外面连不进来，不把地址报出去
-    if (this.opts.listen === false || this.opts.publicListen === false) {
-      const manual = [];
-      if (this.opts.publicAddr) manual.push(this.opts.publicAddr);
-      return { endpoint_id: this.key.endpointId, relay_url: this.official?.url || null, direct_addrs: manual };
+    if (this.opts.listen === false) return { endpoint_id: this.key.endpointId, relay_url: this.official?.url || null, direct_addrs: [] };
+    // 不对外听时仍报局域网地址，同一网里的设备直连，不绕中继。公网地址只在网关对外开着时才报
+    const addrs = new Set();
+    for (const a of localAddrs(this.port)) {
+      const kind = addrKind(a);
+      if (this.opts.publicListen === false && kind !== 'lan' && kind !== 'tailscale') continue;
+      addrs.add(a);
     }
-    const addrs = new Set(localAddrs(this.port));
     if (this.opts.publicAddr) addrs.add(this.opts.publicAddr);
-    if (this.observedIp) addrs.add(this.observedIp.includes(':') ? `[${this.observedIp}]:${this.port}` : `${this.observedIp}:${this.port}`);
+    if (this.opts.publicListen !== false && this.observedIp) {
+      addrs.add(this.observedIp.includes(':') ? `[${this.observedIp}]:${this.port}` : `${this.observedIp}:${this.port}`);
+    }
     return { endpoint_id: this.key.endpointId, relay_url: this.official?.url || null, direct_addrs: [...addrs] };
   }
 
@@ -514,13 +564,18 @@ class MeshNode extends EventEmitter {
       if (linked) {
         entry.waiting = false;
         entry.relayWait = false;
-      } else if (relaySelf) {
+      } else if (relaySelf && !entry.direct_addrs.some((a) => !retiredMeshAddr(a) && reachableHere(a))) {
+        // 不在同一个局域网：等对方连到这台中继，不去拨它家里的地址
         entry.waiting = true;
         entry.relayWait = true;
-      } else if (mine) {
+      } else if (relaySelf || mine) {
         entry.waiting = false;
-        for (const addr of entry.direct_addrs) {
+        entry.relayWait = false;
+        const targets = relaySelf ? entry.direct_addrs.filter((a) => reachableHere(a)) : entry.direct_addrs;
+        for (const addr of targets) {
           if (retiredMeshAddr(addr)) continue;
+          // 别人局域网里的地址，从这里拨不通，留给和它同网的设备直连
+          if (!relaySelf && (addrKind(addr) === 'lan' || addrKind(addr) === 'tailscale') && !reachableHere(addr)) continue;
           try {
             const link = await this._dial(addr);
             entry.device_id = link.info.device_id;
@@ -997,4 +1052,4 @@ class MeshNode extends EventEmitter {
   }
 }
 
-module.exports = { MeshNode, Link, localAddrs, addrKind, wsUrl, DEFAULT_PORT, friendlyDialError };
+module.exports = { MeshNode, Link, localAddrs, addrKind, reachableHere, wsUrl, DEFAULT_PORT, friendlyDialError };

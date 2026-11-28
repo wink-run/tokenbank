@@ -6127,12 +6127,13 @@ app.whenReady().then(() => {
     });
     if (!free) { gatewayPortOccupied(); return; }
     // 探测与真正 bind 之间存在竞态：listen 若仍 EADDRINUSE，由回调兜底
-    gateway.start(GATEWAY_PORT, readAgentConfig, writeAgentConfig, '127.0.0.1', (err) => {
+    // 听在所有网卡上，局域网才能直连设备网络（仍是 11430，不另开端口）。其它接口只接受本机，见 local-gateway
+    gateway.start(GATEWAY_PORT, readAgentConfig, writeAgentConfig, '0.0.0.0', (err) => {
       if (err && err.code === 'EADDRINUSE') gatewayPortOccupied();
     });
     try { require('./guardian/ipc').startGuardian({ gateway }); } catch (e) { console.warn('[guardian] start:', e.message); }
     // 设备网络（原型）：~/.tokenbank/mesh/config.json 里 enabled 为 true 才启动，和 CLI 网关一样
-    // 网关只绑在本机，设备网络不另开端口，也不把这个端口报给别人
+    // 不把公网地址报出去：这台不当互联网中继，局域网里的设备彼此直连
     require('./mesh/glue').startFromConfig({ gatewayPort: GATEWAY_PORT, publicListen: false })
       .catch((e) => console.warn('[mesh] start:', e && e.message));
   })();

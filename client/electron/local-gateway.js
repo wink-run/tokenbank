@@ -4527,11 +4527,21 @@ function buildDefaultModelList() {
   return data;
 }
 
+function isLoopback(addr) {
+  const a = String(addr || '').replace(/^::ffff:/i, '');
+  return a === '127.0.0.1' || a === '::1';
+}
+
 function handleRequest(req, res) {
-  // 设备网络挂在这个端口上，不另开端口
+  // 设备网络挂在这个端口上，不另开端口。局域网可以来连 /mesh；其它接口只给本机
   try {
     if (require('./mesh/glue').handleHttp(req, res)) return;
   } catch { /* 设备网络没挂在这个端口上 */ }
+  if (!isLoopback(req.socket?.remoteAddress)) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: '只有本机能用这个接口', type: 'forbidden' } }));
+    return;
+  }
   // CORS preflight
   res.setHeader('Access-Control-Allow-Origin',  '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');

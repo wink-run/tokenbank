@@ -90,7 +90,7 @@ test('HTTP：取任务的回答带 poll；peek 只看不取；版本一样时不
   const again = await get('/v1/agent/external/tasks/peek');
   assert.equal(again.queued, 1, 'peek 不取走');
   const took = await get(`/v1/agent/external/tasks?wait=0&skill_version=${version}`);
-  assert.equal(took.task.input, '看一眼');
+  assert.match(took.task.input, /^看一眼\n\n【跨端交文件】/);
 });
 
 test('脚本看到有任务、模型紧接着来取的那一次不记间隔', async () => {

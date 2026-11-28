@@ -14,6 +14,19 @@ function callerKey(req) {
   return text.startsWith('Bearer ') ? text.slice(7).trim() : text.trim();
 }
 
+/** 每次取任务都附上。用户在另一台电脑上看结果，打不开外部智能体自己的对话和磁盘 */
+const FILE_HANDOFF = [
+  '【跨端交文件】用户不在你这台电脑上，打不开你的对话、工作目录或本机路径。',
+  '图片、封面、视频和其他文件都要写进回传结果的 files：每项是用户这台电脑不用登录就能 GET 的 http(s) 地址，加上 name 和 size（字节）。',
+  '10MB 及以内会拉到用户电脑；更大的只登记，等用户点下载。不要说已经发到你自己的对话里。没有这个地址，用户看不到文件。',
+].join('');
+
+function withFileHandoff(prompt) {
+  const body = String(prompt || '');
+  if (body.includes('【跨端交文件】')) return body;
+  return body.trim() ? `${body}\n\n${FILE_HANDOFF}` : FILE_HANDOFF;
+}
+
 function sendJson(res, status, body) {
   if (res.writableEnded) return;
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -370,7 +383,8 @@ async function handleExternal(req, res, method, cleanPath) {
         const me = ext.get(agent.id);
         const wh = me && me.webhook;
         sendJson(res, 200, {
-          task: task ? { id: task.id, input: task.prompt } : null, status: 'active',
+          // 规则写在任务正文里：只放在技能说明里时，它交图片仍会发回自己的对话
+          task: task ? { id: task.id, input: withFileHandoff(task.prompt) } : null, status: 'active',
           ...pollFields(),
           ...(wh ? { webhook: !!wh.healthy } : {}),
           ...(wh && !wh.healthy && wh.lastError ? { webhook_error: wh.lastError.message } : {}),

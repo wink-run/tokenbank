@@ -405,7 +405,7 @@ async def list_peers(uid: int = Depends(get_current_user_id)):
     async with connect() as db:
         async with db.execute(
             """SELECT m.device_id, m.endpoint_id, m.relay_url, m.direct_addrs, m.updated_at, m.cert_exp,
-                      d.name, d.online, d.last_seen
+                      d.name, d.online, d.last_seen, m.verified_addrs
                FROM mesh_endpoints m JOIN devices d ON d.id = m.device_id
                WHERE m.user_id=? AND m.cert_exp > ?
                  AND NOT EXISTS (SELECT 1 FROM mesh_revocations r WHERE r.endpoint_id = m.endpoint_id)""",
@@ -419,8 +419,13 @@ async def list_peers(uid: int = Depends(get_current_user_id)):
             addrs = json.loads(r[3] or "[]") if fresh else []
         except json.JSONDecodeError:
             addrs = []
+        try:
+            verified = json.loads(r[9] or "[]") if fresh else []
+        except (json.JSONDecodeError, TypeError):
+            verified = []
         peers.append({
             "device_id": r[0], "endpoint_id": r[1], "relay_url": r[2] or None, "direct_addrs": addrs,
+            "verified_addrs": verified,
             "name": r[6] or "", "online": bool(r[7]), "last_seen": r[8], "address_updated_at": int(r[4] or 0),
         })
     return {"peers": peers}
