@@ -90,16 +90,38 @@ function fetchSpeedMap() {
     .catch(() => ({}));
 }
 
+// 测速表全页只拉一份。每个模型下拉各拉一次会把网关请求挤在一起。
+let speedMapCache = {};
+const speedListeners = new Set();
+let speedTimer = null;
+
+function publishSpeed(map) {
+  speedMapCache = map || {};
+  speedListeners.forEach((fn) => fn(speedMapCache));
+}
+
+function ensureSpeedTimer(intervalMs) {
+  if (speedTimer || speedListeners.size === 0) return;
+  const load = () => { fetchSpeedMap().then(publishSpeed); };
+  load();
+  speedTimer = setInterval(load, intervalMs);
+}
+
 /** 每 intervalMs 拉一次网关测速表；返回 [map, refresh]。refresh 可在测速后立即刷新。 */
 export function useSpeedMap(intervalMs = 15000) {
-  const [map, setMap] = useState({});
-  const refresh = useCallback(() => fetchSpeedMap().then(m => setMap(m || {})), []);
+  const [map, setMap] = useState(speedMapCache);
+  const refresh = useCallback(() => fetchSpeedMap().then((m) => { publishSpeed(m); return m || {}; }), []);
   useEffect(() => {
-    let alive = true;
-    const load = () => fetchSpeedMap().then(m => { if (alive) setMap(m || {}); });
-    load();
-    const id = setInterval(load, intervalMs);
-    return () => { alive = false; clearInterval(id); };
+    speedListeners.add(setMap);
+    setMap(speedMapCache);
+    ensureSpeedTimer(intervalMs);
+    return () => {
+      speedListeners.delete(setMap);
+      if (speedListeners.size === 0 && speedTimer) {
+        clearInterval(speedTimer);
+        speedTimer = null;
+      }
+    };
   }, [intervalMs]);
   return [map, refresh];
 }

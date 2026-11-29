@@ -94,16 +94,13 @@ async function fetchV1ModelsJson(baseUrl, headers = {}) {
   return res.json();
 }
 
-/** 拉取前先同步云端 P2P 模型到本地 gateway 缓存（社区源关闭时跳过） */
-async function refreshPeerModelsCache(cfg) {
+/** 后台同步云端 P2P 到网关缓存。下拉不等它，避免一次云请求把列表卡住。 */
+function refreshPeerModelsCache(cfg) {
   if (cfg && !isCommunityP2pEnabled(cfg)) return;
-  try {
-    if (isElectron() && window.electronAPI?.gateway?.refreshPeerModels) {
-      await window.electronAPI.gateway.refreshPeerModels();
-    } else {
-      await fetch('/api/gateway/refresh-peer-models', { method: 'POST' });
-    }
-  } catch {}
+  const run = isElectron() && window.electronAPI?.gateway?.refreshPeerModels
+    ? window.electronAPI.gateway.refreshPeerModels()
+    : fetch('/api/gateway/refresh-peer-models', { method: 'POST' });
+  Promise.resolve(run).catch(() => {});
 }
 
 /** 读取本地 gateway 原始 /v1/models JSON（网关未启动时返回 null） */
@@ -204,13 +201,45 @@ function mergePersonalModelsFromAccounts(models, cfg, acc) {
 
 /** 与网关下拉同源：优先本地 /v1/models，否则云端 */
 export async function fetchGatewayV1ModelsJson() {
-  let cfg = null;
-  try { cfg = await getConfig().read().catch(() => null); } catch {}
-  if (isCommunityP2pEnabled(cfg)) await refreshPeerModelsCache(cfg);
-  const local = await fetchLocalGatewayV1ModelsJson();
+  const [cfg, local] = await Promise.all([
+    getConfig().read().catch(() => null),
+    fetchLocalGatewayV1ModelsJson(),
+  ]);
+  if (isCommunityP2pEnabled(cfg)) refreshPeerModelsCache(cfg);
   if (local && local.object === 'list') return local;
   if (local?.data?.length) return local;
   return fetchCloudV1ModelsJson();
+}
+
+function modelsCacheKey(opts = {}) {
+  // includeCommunity 默认开；只有显式 false 才换一份缓存
+  return `${opts.includeCommunity === false ? 0 : 1}:${opts.includeHidden ? 1 : 0}`;
+}
+
+// 上次拉完的列表。页面再打开时先用它，不等下一轮请求。
+const modelListCache = new Map();
+// 同一参数的请求正在飞时，后来的调用共用这一次，不再各打一遍。
+const modelListJobs = new Map();
+
+function emitModelPartial(job, models) {
+  job.partial = models;
+  job.listeners.forEach((fn) => {
+    try { fn(models); } catch { /* 调用方已卸 */ }
+  });
+}
+
+/** 上次的下拉列表。没有过就返回 null。 */
+export function peekGatewayAvailableModels(opts = {}) {
+  return modelListCache.get(modelsCacheKey(opts)) || null;
+}
+
+function finalizeGatewayModels(models, cfg, acc, maskSet, provById, opts) {
+  let out = filterClaudeMaskModels(models, maskSet);
+  if (!opts.includeHidden) {
+    const hidden = readHiddenModels(cfg);
+    if (hidden.size) out = out.filter(m => !hidden.has(modelId(m)));
+  }
+  return attachProviderNames(enrichModelsWithType(out, cfg, acc), provById);
 }
 
 /** 社区分享网络（tokenbank-p2p）是否在供给源中启用 */
@@ -225,26 +254,32 @@ export function isCommunityP2pEnabled(cfg) {
  * @param {{ includeCommunity?: boolean }} [opts] includeCommunity=false 时排除社区 P2P 层（未登录或已关闭社区源）
  * @returns {Promise<Array<{ id: string, tier: 'free'|'p2p'|'paid' }>>}
  */
-export async function loadGatewayAvailableModels(opts = {}) {
-  let cfg = null;
-  let acc = null;
-  let provById = {};
-  const maskSet = await loadClaudeMaskModelSet();
-  try {
-    [cfg, acc] = await Promise.all([
-      getConfig().read().catch(() => null),
-      loadUserAccounts({ localOnly: true }).catch(() => null),
-    ]);
-    provById = Object.fromEntries((cfg?.providers || []).map(p => [p.id, p]));
-  } catch {}
-
+async function loadGatewayAvailableModelsNow(opts, notify) {
+  // 社区列表和本地列表一起发。以前要先等云端同步完，再拉本地，再拉一次社区。
+  const communityP = opts.includeCommunity === false
+    ? null
+    : fetchServerCommunityModels();
+  const [maskSet, cfg, acc, localJson] = await Promise.all([
+    loadClaudeMaskModelSet(),
+    getConfig().read().catch(() => null),
+    loadUserAccounts({ localOnly: true }).catch(() => null),
+    fetchLocalGatewayV1ModelsJson(),
+  ]);
+  const provById = Object.fromEntries((cfg?.providers || []).map(p => [p.id, p]));
   const includeCommunity = (opts.includeCommunity !== false) && isCommunityP2pEnabled(cfg);
+  if (includeCommunity) refreshPeerModelsCache(cfg);
 
-  if (includeCommunity) await refreshPeerModelsCache(cfg);
-  const local = await fetchLocalGatewayV1Models(provById);
-  let models = local != null ? local : [];
-
-  if (local == null) {
+  const finish = (list) => finalizeGatewayModels(list, cfg, acc, maskSet, provById, opts);
+  let models = null;
+  if (localJson) {
+    const parsed = parseV1ModelsResponse(localJson, provById);
+    // 本地网关已响应（含空列表）就不再回退云端，避免误注入社区模型
+    if (localJson.object === 'list' || parsed.length) models = parsed;
+  }
+  if (models == null) {
+    const personal = mergePersonalModelsFromAccounts([], cfg, acc);
+    const early = includeCommunity ? personal : personal.filter(m => m.tier !== 'p2p');
+    if (early.length) notify(finish(early));
     try {
       models = await fetchCloudV1Models(provById);
     } catch (e) {
@@ -255,23 +290,40 @@ export async function loadGatewayAvailableModels(opts = {}) {
 
   // 补全 /v1/models 未覆盖的个人登记模型（如仅写在刊例价覆盖里、或与社区同名）
   models = mergePersonalModelsFromAccounts(models, cfg, acc);
+  if (!includeCommunity) return finish(models.filter(m => m.tier !== 'p2p'));
 
-  // 社区层与云端 /v1/models 一致（worker 可见性由服务端处理）；个人层仍来自本地 /v1/models
-  if (includeCommunity) {
-    try {
-      const { entries } = await fetchServerCommunityModels();
-      models = mergeModelEntriesByTier(models.filter(m => m.tier !== 'p2p'), entries);
-    } catch { /* 离线时保留本地解析的 p2p */ }
-  } else {
-    models = models.filter(m => m.tier !== 'p2p');
+  // 本机已有的先给下拉。社区名单还在路上时，界面不必空着。
+  notify(finish(models));
+  // 社区层与云端 /v1/models 一致；失败时 fetch 会给出空列表，沿用原来的替换结果
+  const { entries } = await communityP;
+  models = mergeModelEntriesByTier(models.filter(m => m.tier !== 'p2p'), entries || []);
+  return finish(models);
+}
+
+export async function loadGatewayAvailableModels(opts = {}) {
+  const { onUpdate, ...rest } = opts;
+  const key = modelsCacheKey(rest);
+  let job = modelListJobs.get(key);
+  if (!job) {
+    job = { listeners: new Set(), partial: null, promise: null };
+    job.promise = loadGatewayAvailableModelsNow(rest, (partial) => emitModelPartial(job, partial))
+      .then((models) => {
+        modelListCache.set(key, models);
+        return models;
+      })
+      .finally(() => {
+        if (modelListJobs.get(key) === job) modelListJobs.delete(key);
+      });
+    modelListJobs.set(key, job);
   }
-  models = filterClaudeMaskModels(models, maskSet);
-  // 模型页里关了「在别处可选」的模型：选模型时不列出（个人和社区来源都算）
-  if (!opts.includeHidden) {
-    const hidden = readHiddenModels(cfg);
-    if (hidden.size) models = models.filter(m => !hidden.has(modelId(m)));
+  if (typeof onUpdate === 'function') {
+    if (job.partial) {
+      try { onUpdate(job.partial); } catch { /* 调用方已卸 */ }
+    }
+    job.listeners.add(onUpdate);
+    job.promise.finally(() => job.listeners.delete(onUpdate)).catch(() => {});
   }
-  return attachProviderNames(enrichModelsWithType(models, cfg, acc), provById);
+  return job.promise;
 }
 
 /** 记下供给源显示名。下拉文案用 owner（provider id），不用这个显示名。 */

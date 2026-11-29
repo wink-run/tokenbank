@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import { isWebBridge } from '../api/webBridge';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { loadGatewayAvailableModels, resolveLocalGatewayBase, inferModelTypeFromName } from '../api/gatewayModels';
+import { loadGatewayAvailableModels, peekGatewayAvailableModels, resolveLocalGatewayBase, inferModelTypeFromName } from '../api/gatewayModels';
 import { getSyncServerBase } from '../config';
 import { getGateway, getLocalConfig, getConfig, getApps, getOauth } from '../api/adapter';
 import { listAgents, applyAgent, revertAgent } from '../api/agents';
@@ -4996,7 +4996,9 @@ export default function Gateway() {
   const [routes, setRoutes]               = useState([]);
   const [expandedRoute, setExpandedRoute] = useState(null);
   const [newRoute, setNewRoute]           = useState(null);
-  const [availableModels, setAvailableModels] = useState([]);
+  const [availableModels, setAvailableModels] = useState(() => (
+    peekGatewayAvailableModels({ includeCommunity: !!user }) || []
+  ));
   const [sources, setSources] = useState([]);   // 已启用供给源（路由里"某模型下锁具体源"用）
   // 应用列表汇总（与表格「今日请求/Token」列求和一致）
 
@@ -5018,8 +5020,15 @@ export default function Gateway() {
   // ── Data loading ────────────────────────────────────────────────────────────
 
   const loadAvailableModels = useCallback(async () => {
+    const opts = { includeCommunity: !!user };
+    // 有上次的列表就先画出来，本机模型到了再补，最后换成含社区的完整列表
+    const cached = peekGatewayAvailableModels(opts);
+    if (cached) setAvailableModels(cached);
     try {
-      setAvailableModels(await loadGatewayAvailableModels({ includeCommunity: !!user }));
+      setAvailableModels(await loadGatewayAvailableModels({
+        ...opts,
+        onUpdate: cached ? undefined : setAvailableModels,
+      }));
     } catch (e) {
       console.error('loadAvailableModels', e);
     }

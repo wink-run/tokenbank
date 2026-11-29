@@ -9,20 +9,33 @@ import { speedDotClass, speedTitle, useSpeedMap, speedFor, bucketFromMs, normMod
 import { getNetwork } from '../api/client';
 import { buildNetworkModelStatsMap, normalizeNetworkPayload } from '../lib/networkModelStats';
 
-// 社区(p2p)模型速度：拉一次 /public/network，按模型名 → 最快 worker 的 TTFT。与供给源卡同源。
+// 社区测速全页只拉一次。每个下拉各打 /public/network 会拖住模型列表。
+let communitySpeedCache = {};
+let communitySpeedP = null;
+const communitySpeedListeners = new Set();
+
+function loadCommunitySpeed() {
+  if (communitySpeedP) return communitySpeedP;
+  communitySpeedP = getNetwork()
+    .then(r => {
+      const stats = buildNetworkModelStatsMap(normalizeNetworkPayload(r?.data ?? r));
+      const out = {};
+      for (const [model, v] of Object.entries(stats)) out[normModelKey(model)] = v.minLatency || 0;
+      communitySpeedCache = out;
+      communitySpeedListeners.forEach((fn) => fn(out));
+    })
+    .catch(() => {})
+    .finally(() => { communitySpeedP = null; });
+  return communitySpeedP;
+}
+
 function useCommunitySpeed() {
-  const [map, setMap] = useState({});
+  const [map, setMap] = useState(communitySpeedCache);
   useEffect(() => {
-    let alive = true;
-    getNetwork()
-      .then(r => {
-        const stats = buildNetworkModelStatsMap(normalizeNetworkPayload(r?.data ?? r));
-        const out = {};
-        for (const [model, v] of Object.entries(stats)) out[normModelKey(model)] = v.minLatency || 0;
-        if (alive) setMap(out);
-      })
-      .catch(() => {});
-    return () => { alive = false; };
+    communitySpeedListeners.add(setMap);
+    setMap(communitySpeedCache);
+    loadCommunitySpeed();
+    return () => communitySpeedListeners.delete(setMap);
   }, []);
   return map;
 }
@@ -229,6 +242,14 @@ export const ROUTE_SELECT_OPEN = 'bg-white/35 dark:bg-white/[0.06] ring-[2px] ri
 const PANEL_MAX_H = 240;
 const PANEL_MARGIN = 8;
 const PANEL_FOOTER_H = 28;
+// 超过这么多行就只画视口里的，避免一点开就挂上几百个图标
+const VIRTUAL_MIN = 48;
+
+function menuRowHeight(row, compact) {
+  if (row.kind === 'group') return compact ? 20 : 24;
+  if (row.sub) return compact ? 36 : 44;
+  return compact ? 28 : 34;
+}
 
 /** 独立顶层 Portal，避免被 #root / 表格 overflow 遮挡 */
 function getPortalRoot() {
@@ -582,9 +603,11 @@ export default function RouteSelect({
   const [draftSelected, setDraftSelected] = useState([]);
   const [query, setQuery] = useState('');
   const [expandedKey, setExpandedKey] = useState(null);
+  const [listScroll, setListScroll] = useState(0);
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
   const panelRef = useRef(null);
+  const listRef = useRef(null);
 
   const theme = compact ? POPUP_THEME.compact : POPUP_THEME.normal;
   const cls = `${compact ? ROUTE_SELECT_COMPACT : ROUTE_SELECT_NORMAL} ${className}`.trim();
@@ -636,6 +659,47 @@ export default function RouteSelect({
     return out;
   }, [menuItems, query]);
 
+  // 把展开的「指定账户」行摊平，长列表按滚动位置只取一段来画
+  const selectedKey = workingSelected.join('\0');
+  const menuRows = useMemo(() => {
+    const picked = new Set(multi ? selectedKey.split('\0').filter(Boolean) : []);
+    const marked = (itemValue) => {
+      if (itemValue === '') return officialActive;
+      return multi ? picked.has(itemValue) : singleValue === itemValue;
+    };
+    const rows = [];
+    for (const item of visibleItems) {
+      if (item.kind === 'group') { rows.push(item); continue; }
+      const key = item.value || '__official__';
+      const pins = item.pins || [];
+      const expanded = pins.length > 0 && (expandedKey === key || (expandedKey == null && pins.some(p => marked(p.value))));
+      rows.push({ ...item, _key: key, _expanded: expanded });
+      if (!expanded) continue;
+      for (const p of pins) rows.push({ kind: 'pin', _key: `${key}>${p.value}`, pin: p });
+    }
+    return rows;
+  }, [visibleItems, expandedKey, officialActive, multi, selectedKey, singleValue]);
+  const virtual = menuRows.length > VIRTUAL_MIN;
+  const rowOffsets = useMemo(() => {
+    if (!virtual) return null;
+    const o = new Array(menuRows.length + 1);
+    o[0] = 0;
+    for (let i = 0; i < menuRows.length; i++) o[i + 1] = o[i] + menuRowHeight(menuRows[i], compact);
+    return o;
+  }, [menuRows, virtual, compact]);
+  let winStart = 0;
+  let winEnd = menuRows.length;
+  if (virtual && rowOffsets) {
+    const viewH = Math.max(96, (panelPos?.maxHeight || PANEL_MAX_H) - PANEL_FOOTER_H - (routeOptionCount > 8 ? 40 : 0));
+    while (winStart < menuRows.length && rowOffsets[winStart + 1] <= listScroll) winStart += 1;
+    winStart = Math.max(0, winStart - 4);
+    const limit = listScroll + viewH;
+    winEnd = winStart;
+    while (winEnd < menuRows.length && rowOffsets[winEnd] < limit) winEnd += 1;
+    winEnd = Math.min(menuRows.length, winEnd + 4);
+  }
+  const windowRows = virtual ? menuRows.slice(winStart, winEnd) : menuRows;
+
   const displayText = multi && !officialActive && selected.length > 1
     ? t('gateway.app.routeMultiSummary', {
       first: routeOptionDisplayLabel(selected[0], routes, availableModels),
@@ -669,7 +733,11 @@ export default function RouteSelect({
       if (rootRef.current?.contains(t) || panelRef.current?.contains(t)) return;
       setOpen(false);
     };
-    const onScroll = () => updatePanelPos();
+    // 列表自己在滚时不要跟着改浮层位置
+    const onScroll = (e) => {
+      if (panelRef.current?.contains(e.target)) return;
+      updatePanelPos();
+    };
     document.addEventListener('mousedown', onDoc);
     document.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onScroll);
@@ -680,6 +748,11 @@ export default function RouteSelect({
       window.removeEventListener('resize', onScroll);
     };
   }, [open, updatePanelPos]);
+
+  useEffect(() => {
+    setListScroll(0);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [query, open]);
 
   const pickOfficial = () => {
     if (multi) setDraftSelected([]);
@@ -738,25 +811,47 @@ export default function RouteSelect({
             className="w-full min-h-[28px] px-2 rounded-md border border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-800/80 text-xs text-zinc-800 dark:text-zinc-100 outline-none" />
         </div>
       )}
-      <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${multi ? '' : 'py-0'}`}>
-      {visibleItems.map((item, i) => {
+      <div
+        ref={listRef}
+        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${multi ? '' : 'py-0'}`}
+        onScroll={virtual ? (e) => setListScroll(e.currentTarget.scrollTop) : undefined}
+      >
+      <div style={virtual ? { height: rowOffsets[menuRows.length], position: 'relative' } : undefined}>
+      <div style={virtual ? { transform: `translateY(${rowOffsets[winStart]}px)` } : undefined}>
+      {windowRows.map((item) => {
         if (item.kind === 'group') {
           return <div key={`grp-${item.label}`} className={theme.group}>{item.label}</div>;
         }
-        const key = item.value || '__official__';
+        if (item.kind === 'pin') {
+          const p = item.pin;
+          return (
+            <RouteMenuRow
+              key={item._key}
+              compact={compact}
+              multi={multi}
+              theme={theme}
+              t={t}
+              indent
+              mark={isMarked(p.value)}
+              label={p.label}
+              sub={p.community ? t('gateway.app.pinCommunityHint') : (p.isDefault ? t('gateway.app.pinDefault') : '')}
+              active={hoverKey === item._key}
+              onEnter={() => setHoverKey(item._key)}
+              onClick={() => pickRoute(p.value)}
+            />
+          );
+        }
+        const key = item._key;
         const isOfficial = item.value === '';
         const pins = item.pins || [];
-        const pinMarked = pins.some(p => isMarked(p.value));
-        const expanded = expandedKey === key || (expandedKey == null && pinMarked);
         return (
-          <React.Fragment key={key}>
           <RouteMenuRow
             key={key}
             sub={item.sub}
             communityOnly={!!item.communityOnly}
             canExpand={pins.length > 0}
-            expanded={expanded}
-            onToggle={() => setExpandedKey(expanded ? '' : key)}
+            expanded={!!item._expanded}
+            onToggle={() => setExpandedKey(item._expanded ? '' : key)}
             compact={compact}
             multi={multi}
             theme={theme}
@@ -772,25 +867,10 @@ export default function RouteSelect({
             onEnter={() => setHoverKey(key)}
             onClick={() => (isOfficial ? pickOfficial() : pickRoute(item.value))}
           />
-          {expanded && pins.map(p => (
-            <RouteMenuRow
-              key={key + '>' + p.value}
-              compact={compact}
-              multi={multi}
-              theme={theme}
-              t={t}
-              indent
-              mark={isMarked(p.value)}
-              label={p.label}
-              sub={p.community ? t('gateway.app.pinCommunityHint') : (p.isDefault ? t('gateway.app.pinDefault') : '')}
-              active={hoverKey === key + '>' + p.value}
-              onEnter={() => setHoverKey(key + '>' + p.value)}
-              onClick={() => pickRoute(p.value)}
-            />
-          ))}
-          </React.Fragment>
         );
       })}
+      </div>
+      </div>
       {visibleItems.every(it => it.kind === 'group') && (
         <div className="px-3 py-3 text-center text-[11px] text-zinc-400">{t('gateway.app.searchNone')}</div>
       )}

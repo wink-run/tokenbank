@@ -3,7 +3,7 @@ import { isWebBridge } from '../api/webBridge';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { getConfig, getLocalConfig, getGateway, getApps } from '../api/adapter';
-import { loadGatewayAvailableModels, resolveGatewayModelType, resolveLocalGatewayBase } from '../api/gatewayModels';
+import { loadGatewayAvailableModels, peekGatewayAvailableModels, resolveGatewayModelType, resolveLocalGatewayBase } from '../api/gatewayModels';
 import { encodeTierModelRoute, parseRouteBinding, routeSelectValue } from '../lib/route-binding';
 import RouteSelect, { usableSceneRoutes, formatModelDropdownLabel, routeOptionValue } from '../components/RouteSelect';
 import {
@@ -3000,48 +3000,63 @@ export default function Debug() {
 
     // 本地网关：拉 /v1/models + P2P 在线，按 free/p2p/paid 分层
     if (selectedId === '__local_gw__') {
-      setLoadingModels(true); setModels([]); setModel(''); setManualModel(false);
       let cancelled = false;
+      const mapList = (list, c) => {
+        const provById = Object.fromEntries((c?.providers || []).map(p => [p.id, p]));
+        // 付费源未配 Key（如 Claude Code 官方订阅透传）：只能由对应客户端带自身登录凭证调用，游乐场直接发会失败
+        const needsClientAuth = (m) => {
+          if (m.personal || m.tier !== 'paid' || !m.owner) return false;
+          const p = provById[m.owner];
+          return !!p && p.type === 'paid' && !p.token;
+        };
+        return (list || []).map((m) => ({
+          name: m.id,
+          id: m.id,
+          tier: m.tier,
+          providerName: m.providerName,
+          owner: m.owner,
+          type: c ? resolveGatewayModelType(m.id, c) : (m.type || 'chat'),
+          ...(needsClientAuth(m) ? { needsClientAuth: true } : {}),
+        }));
+      };
+      // commitWant：只有最终结果才消化「从网关页带过来的模型」，半成品列表不能把它清掉
+      const applyMapped = (mapped, lc, commitWant) => {
+        setModels(mapped);
+        setManualModel(mapped.length === 0);
+        setLoadingModels(false);
+        const want = pendingPlayModel.current;
+        if (want && !commitWant) return;
+        if (lc) setSceneRoutes(Array.isArray(lc.scene_routes) ? lc.scene_routes : []);
+        const preferred = mapped.filter(m => imageMode ? m.type === 'image' : m.type !== 'image');
+        // 默认选第一个游乐场能直接调用的模型；都不可用时仍选第一个，由输入区提示引导
+        const usable = preferred.filter(m => !m.needsClientAuth);
+        const first = usable[0] || preferred[0] || mapped[0];
+        const scenes = Array.isArray(lc?.scene_routes) ? lc.scene_routes : [];
+        const wantOk = !!want && (
+          scenes.some(r => (r.model_key || r.id) === want)
+          || mapped.some(m => modelSelectValue(m) === want || routeOptionValue(m) === want || m.id === want || want === `p2p:${m.id}`)
+        );
+        if (want) pendingPlayModel.current = '';
+        setModel(wantOk ? want : (first ? routeOptionValue(first) : ''));
+      };
+      // 上次的列表先上屏，不必等这一轮请求
+      const cached = peekGatewayAvailableModels();
+      if (cached?.length) applyMapped(mapList(cached, null), null, false);
+      else { setLoadingModels(true); setModels([]); setModel(''); setManualModel(false); }
       (async () => {
         try {
           const [list, c, lc] = await Promise.all([
-            loadGatewayAvailableModels(),
+            loadGatewayAvailableModels({
+              // 本机模型到了就先换上，社区名单稍后到再覆盖
+              onUpdate: cached?.length ? undefined : (partial) => {
+                if (!cancelled && partial?.length) applyMapped(mapList(partial, null), null, false);
+              },
+            }),
             getConfig().read().catch(() => null),
             getLocalConfig().get().catch(() => null),
           ]);
           if (cancelled) return;
-          setSceneRoutes(Array.isArray(lc?.scene_routes) ? lc.scene_routes : []);
-          const provById = Object.fromEntries((c?.providers || []).map(p => [p.id, p]));
-          // 付费源未配 Key（如 Claude Code 官方订阅透传）：只能由对应客户端带自身登录凭证调用，游乐场直接发会失败
-          const needsClientAuth = (m) => {
-            if (m.personal || m.tier !== 'paid' || !m.owner) return false;
-            const p = provById[m.owner];
-            return !!p && p.type === 'paid' && !p.token;
-          };
-          const mapped = list.map((m) => ({
-            name: m.id,
-            id: m.id,
-            tier: m.tier,
-            providerName: m.providerName,
-            owner: m.owner,
-            type: resolveGatewayModelType(m.id, c),
-            ...(needsClientAuth(m) ? { needsClientAuth: true } : {}),
-          }));
-          setModels(mapped);
-          const preferred = mapped.filter(m => imageMode ? m.type === 'image' : m.type !== 'image');
-          // 默认选第一个游乐场能直接调用的模型；都不可用时仍选第一个，由输入区提示引导
-          const usable = preferred.filter(m => !m.needsClientAuth);
-          const first = usable[0] || preferred[0] || mapped[0];
-          // 网关页点「游乐场-模型」带来的值优先；对得上才用，对不上就回到第一个
-          const want = pendingPlayModel.current;
-          const scenes = Array.isArray(lc?.scene_routes) ? lc.scene_routes : [];
-          const wantOk = !!want && (
-            scenes.some(r => (r.model_key || r.id) === want)
-            || mapped.some(m => modelSelectValue(m) === want || routeOptionValue(m) === want || m.id === want || want === `p2p:${m.id}`)
-          );
-          if (want) pendingPlayModel.current = '';
-          setModel(wantOk ? want : (first ? routeOptionValue(first) : ''));
-          setManualModel(mapped.length === 0);
+          applyMapped(mapList(list, c), lc, true);
         } catch {
           if (!cancelled) { setModels([]); setManualModel(true); }
         } finally {

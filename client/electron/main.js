@@ -6127,7 +6127,7 @@ app.whenReady().then(() => {
     });
     if (!free) { gatewayPortOccupied(); return; }
     // 探测与真正 bind 之间存在竞态：listen 若仍 EADDRINUSE，由回调兜底
-    // 听在所有网卡上，局域网才能直连设备网络（仍是 11430，不另开端口）。其它接口只接受本机，见 local-gateway
+    // 听在所有网卡上，局域网才能直连设备网络（仍是 11430，不另开端口）
     gateway.start(GATEWAY_PORT, readAgentConfig, writeAgentConfig, '0.0.0.0', (err) => {
       if (err && err.code === 'EADDRINUSE') gatewayPortOccupied();
     });
