@@ -3367,10 +3367,15 @@ function registerIPC() {
           id: app.id,
           name: app.name,
           icon: app.icon || '🔧',
+          agent_id: app.agent_id || app.preset_id || null,
           calls: st.calls,
           tokens: st.tokens,
           proxyCalls: st.proxyCalls,
           sessionCalls: st.sessionCalls,
+          cost: st.cost || 0,
+          // 这个智能体用过哪些供给源，盘点页据此反查「一个供给源被谁用」
+          providers: st.providers || {},
+          routes: st.routes || [],
         };
       }).filter(a => a.calls > 0).sort((a, b) => b.calls - a.calls);
     } catch { data.app_usage = []; }

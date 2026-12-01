@@ -1734,6 +1734,7 @@ function queryAppStatsInPeriod({ appId, apiKey, dataSource, dataSources, days = 
     calls: 0, tokens: 0, cost: 0, lastTs: null,
     proxyCalls: 0, sessionCalls: 0, proxyTokens: 0, sessionTokens: 0,
     providers: {},
+    routes: [],
   };
   const match = _appMatchParts({ appId, apiKey, dataSource, dataSources, includeSessionImport });
   if (!db || !match) return empty;
@@ -1763,6 +1764,21 @@ function queryAppStatsInPeriod({ appId, apiKey, dataSource, dataSources, days = 
     for (const r of byProvider) {
       providers[r.provider_id] = { calls: r.calls || 0, tokens: r.tokens || 0 };
     }
+    // 点开 Token 时用：同一模型走不同供给源要分开，会话补录没有供给源也保留模型
+    const byRoute = db.prepare(
+      `SELECT model, provider_id, COUNT(*) AS calls, ` +
+      `SUM(input_tokens+output_tokens+cache_create_tokens+cache_read_tokens) AS tokens ` +
+      `FROM requests WHERE ${where} AND model IS NOT NULL AND model != '' ` +
+      `GROUP BY model, COALESCE(provider_id, '') ORDER BY tokens DESC LIMIT 40`
+    ).all(p);
+    const routes = rankableModels(byRoute)
+      .map(r => ({
+        model: r.model,
+        provider_id: r.provider_id || null,
+        calls: r.calls || 0,
+        tokens: r.tokens || 0,
+      }))
+      .filter(r => r.tokens > 0);
     return {
       calls: total.calls || 0,
       tokens: total.tokens || 0,
@@ -1773,6 +1789,7 @@ function queryAppStatsInPeriod({ appId, apiKey, dataSource, dataSources, days = 
       proxyTokens: proxy.tokens || 0,
       sessionTokens: session.tokens || 0,
       providers,
+      routes,
     };
   } catch (e) {
     console.error('[local-stats] queryAppStatsInPeriod failed:', e.message);

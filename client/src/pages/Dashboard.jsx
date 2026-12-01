@@ -452,6 +452,8 @@ export default function Dashboard() {
   const [billingAccounts, setBillingAccounts] = useState({});
   const [usageSort, setUsageSort] = useState('calls');
   const [modelSort, setModelSort] = useState('calls');
+  // 上下两张表互相筛选：点智能体只看它的模型，点模型只看用过它的智能体
+  const [link, setLink] = useState(null);
   const [compStats, setCompStats] = useState(null);
   const [loading, setLoading]     = useState(true);
   const { user } = useAuth();
@@ -671,6 +673,15 @@ export default function Dashboard() {
     },
   ) : modelStats.map(m => ({ ...m, cost_usd: Number(m.cost_usd ?? m.cost) || 0 }));   // 云端字段叫 cost
   const appRows = useLocal ? appsUsage : (v?.app_usage || []);
+  const whoKeyOf = (r) => r.id || r.name;
+  const routesOf = (r) => (Array.isArray(r?.routes) ? r.routes : []);
+  const focusedApp = link?.type === 'who' ? appRows.find(r => whoKeyOf(r) === link.key) || null : null;
+  const focusedModel = link?.type === 'model' ? link.model : null;
+  const pickWho = (key) => setLink(prev => (prev?.type === 'who' && prev.key === key ? null : { type: 'who', key }));
+  const pickModel = (model) => setLink(prev => (prev?.type === 'model' && prev.model === model ? null : { type: 'model', model }));
+  const linkedWhoCount = focusedModel
+    ? appRows.filter(r => routesOf(r).some(rt => rt.model === focusedModel)).length
+    : appRows.length;
   const comp = useLocal ? compStats : (scope === 'all' ? cloud?.compression : null);
 
   // 积分：选中时间段里的收入 / 支出（来自积分流水）
@@ -857,9 +868,17 @@ export default function Dashboard() {
 
       {/* 谁用的：应用和跑在它们上面的智能体（看别的设备时云端没给就不显示） */}
       {(useLocal || appRows.length > 0) && <div className="tb-soft-card rounded-2xl p-5">
-        <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200 mb-3">{t('dashboard.whoUsed')}</div>
+        <div className="flex flex-wrap items-center gap-2 mb-3">
+          <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('dashboard.whoUsed')}</div>
+          {focusedModel && <span className="font-mono text-xs text-zinc-500 truncate max-w-[16rem]" title={focusedModel}>{focusedModel}</span>}
+          {focusedModel && (
+            <button type="button" className="text-xs text-blue-600 dark:text-blue-400" onClick={() => setLink(null)}>{t('dashboard.linkClear')}</button>
+          )}
+        </div>
         {appRows.length === 0 && agentRows.length === 0 ? (
           <p className="text-xs text-zinc-500">{t('dashboard.whoUsedEmpty')}</p>
+        ) : focusedModel && linkedWhoCount === 0 ? (
+          <p className="text-xs text-zinc-500">{t('dashboard.linkEmpty')}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
@@ -873,20 +892,28 @@ export default function Dashboard() {
                 </tr>
               </thead>
               <tbody>
-                {[...appRows].sort((a, b) => (b.calls || 0) - (a.calls || 0)).map(r => {
+                {[...appRows].sort((a, b) => (b.calls || 0) - (a.calls || 0)).flatMap(r => {
+                  const routes = routesOf(r);
+                  const mine = focusedModel ? routes.filter(rt => rt.model === focusedModel) : null;
+                  if (mine && mine.length === 0) return [];
                   const from = [r.proxyCalls > 0 ? t('dashboard.fromGateway', { n: r.proxyCalls.toLocaleString() }) : '', r.sessionCalls > 0 ? t('dashboard.fromSession', { n: r.sessionCalls.toLocaleString() }) : ''].filter(Boolean).join(' · ');
                   const cost = Number(r.cost ?? r.cost_usd) || 0;
-                  return (
-                    <tr key={r.id || r.name} className="border-t border-zinc-100 dark:border-white/[0.06]">
+                  const whoKey = whoKeyOf(r);
+                  const selected = focusedApp && whoKeyOf(focusedApp) === whoKey;
+                  const calls = mine ? mine.reduce((s, rt) => s + (rt.calls || 0), 0) : (r.calls || 0);
+                  const tokens = mine ? mine.reduce((s, rt) => s + (rt.tokens || 0), 0) : (r.tokens || 0);
+                  return [(
+                    <tr key={whoKey} className={`border-t border-zinc-100 dark:border-white/[0.06] cursor-pointer ${selected ? 'bg-blue-50 dark:bg-blue-950/30' : 'hover:bg-zinc-50 dark:hover:bg-white/[0.03]'}`}
+                      onClick={() => pickWho(whoKey)}>
                       <td className="py-1.5 pr-3 text-zinc-800 dark:text-zinc-100">{r.name}</td>
-                      <td className="py-1.5 pr-3 text-right tabular-nums">{(r.calls || 0).toLocaleString()}</td>
-                      <td className="py-1.5 pr-3 text-right tabular-nums">{fmtN(r.tokens || 0)}</td>
-                      <td className="py-1.5 pr-3 text-right tabular-nums">{cost > 0 ? fmtCost(cost) : (r.subscription_cost > 0 ? t('dashboard.inSub') : '—')}</td>
-                      <td className="py-1.5 text-zinc-500 dark:text-zinc-400">{from || '—'}</td>
+                      <td className="py-1.5 pr-3 text-right tabular-nums">{calls.toLocaleString()}</td>
+                      <td className="py-1.5 pr-3 text-right tabular-nums" title={t('dashboard.tokenFrom')}>{fmtN(tokens)}</td>
+                      <td className="py-1.5 pr-3 text-right tabular-nums">{!mine && cost > 0 ? fmtCost(cost) : (!mine && r.subscription_cost > 0 ? t('dashboard.inSub') : '—')}</td>
+                      <td className="py-1.5 text-zinc-500 dark:text-zinc-400">{mine ? (mine.map(rt => rt.provider_id).filter(Boolean).filter((id, i, arr) => arr.indexOf(id) === i).join('、') || '—') : (from || '—')}</td>
                     </tr>
-                  );
+                  )];
                 })}
-                {useLocal && range === 'today' && agentRows.map(a => (
+                {useLocal && range === 'today' && !link && agentRows.map(a => (
                   <tr key={a.id} className="border-t border-zinc-100 dark:border-white/[0.06]">
                     <td className="py-1.5 pr-3 text-zinc-800 dark:text-zinc-100">{a.runtime ? t('dashboard.agentOn', { name: a.name, app: a.runtime }) : a.name}</td>
                     <td className="py-1.5 pr-3 text-right tabular-nums">{t('dashboard.tasks', { n: a.tasks })}</td>
@@ -905,7 +932,18 @@ export default function Dashboard() {
       {/* 用了哪些模型：一张表，可按调用 / Token / 费用排 */}
       {(() => {
         const costBy = Object.fromEntries(modelByCost.map(m => [m.model, m.cost_usd || 0]));
-        const rows = [...modelStats].map(m => ({ ...m, cost: costBy[m.model] || 0 }));
+        // 选中智能体时，下面改成它自己的模型 × 供给源，数字和上面这一行对齐
+        const rows = focusedApp
+          ? routesOf(focusedApp).map(rt => ({
+              model: rt.model,
+              provider_id: rt.provider_id || null,
+              provider_ids: rt.provider_id ? [rt.provider_id] : [],
+              calls: rt.calls || 0,
+              tokens: rt.tokens || 0,
+              cost: 0,
+              routeKey: `${rt.model}\0${rt.provider_id || ''}`,
+            }))
+          : [...modelStats].map(m => ({ ...m, cost: costBy[m.model] || 0, routeKey: m.model }));
         rows.sort((a, b) => (modelSort === 'tokens' ? (b.tokens || 0) - (a.tokens || 0)
           : modelSort === 'cost' ? b.cost - a.cost : (b.calls || 0) - (a.calls || 0)));
         const tierOf = (m) => {
@@ -916,6 +954,10 @@ export default function Dashboard() {
           <div className="tb-soft-card rounded-2xl p-5">
             <div className="flex flex-wrap items-center gap-2 mb-3">
               <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('dashboard.modelsTable')}</div>
+              {focusedApp && <span className="text-xs text-zinc-500 truncate max-w-[16rem]">{focusedApp.name}</span>}
+              {focusedApp && (
+                <button type="button" className="text-xs text-blue-600 dark:text-blue-400" onClick={() => setLink(null)}>{t('dashboard.linkClear')}</button>
+              )}
               <div className="ml-auto tb-glass-chip flex gap-0.5 rounded-xl p-0.5">
                 {[['calls', t('dashboard.sortCalls')], ['tokens', t('dashboard.sortTokens')], ['cost', t('dashboard.sortCost')]].map(([k, label]) => (
                   <button key={k} type="button" onClick={() => setModelSort(k)} aria-pressed={modelSort === k}
@@ -924,7 +966,7 @@ export default function Dashboard() {
               </div>
             </div>
             {rows.length === 0 ? (
-              <p className="text-xs text-zinc-500">{t('common.noData')}</p>
+              <p className="text-xs text-zinc-500">{focusedApp ? t('dashboard.linkEmpty') : t('common.noData')}</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
@@ -940,7 +982,9 @@ export default function Dashboard() {
                   </thead>
                   <tbody>
                     {rows.map(m => (
-                      <tr key={m.model} className="border-t border-zinc-100 dark:border-white/[0.06]">
+                      <tr key={m.routeKey || m.model}
+                        className={`border-t border-zinc-100 dark:border-white/[0.06] cursor-pointer ${focusedModel === m.model ? 'bg-blue-50 dark:bg-blue-950/30' : 'hover:bg-zinc-50 dark:hover:bg-white/[0.03]'}`}
+                        onClick={() => pickModel(m.model)}>
                         <td className="py-1.5 pr-3 font-mono text-zinc-800 dark:text-zinc-100 max-w-[16rem] truncate" title={m.model}>{m.model}</td>
                         <td className="py-1.5 pr-3 text-zinc-600 dark:text-zinc-300 max-w-[12rem] truncate" title={(m.provider_ids || []).join('、')}>
                           {m.provider_id || '—'}{(m.provider_ids || []).length > 1 ? t('dashboard.moreSources', { n: m.provider_ids.length - 1 }) : ''}
@@ -955,6 +999,62 @@ export default function Dashboard() {
                 </table>
               </div>
             )}
+          </div>
+        );
+      })()}
+
+      {/* 每个供给源被哪些智能体用过。智能体自己的 token 已在上面「谁用的」里 */}
+      {(() => {
+        const byProv = new Map();
+        for (const app of appRows) {
+          const raw = app.providers;
+          const list = Array.isArray(raw)
+            ? raw
+            : Object.entries(raw || {}).map(([id, v]) => ({ id, ...(v || {}) }));
+          for (const row of list) {
+            if (!row.id) continue;
+            if (!byProv.has(row.id)) byProv.set(row.id, []);
+            byProv.get(row.id).push({
+              name: app.name || app.agent_id || app.id,
+              calls: row.calls || 0,
+              tokens: row.tokens || 0,
+            });
+          }
+        }
+        const provRows = [...byProv.entries()].map(([id, usedBy]) => ({
+          id,
+          tokens: usedBy.reduce((s, a) => s + (a.tokens || 0), 0),
+          calls: usedBy.reduce((s, a) => s + (a.calls || 0), 0),
+          agents: usedBy.sort((a, b) => (b.tokens || 0) - (a.tokens || 0)),
+        })).sort((a, b) => b.tokens - a.tokens);
+        if (provRows.length === 0) return null;
+        return (
+          <div className="tb-soft-card rounded-2xl p-5">
+            <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200 mb-3">{t('dashboard.providerAgents')}</div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="text-[11px] text-zinc-400 dark:text-zinc-500 text-left">
+                    <th className="font-normal py-1.5 pr-3">{t('dashboard.col.source')}</th>
+                    <th className="font-normal py-1.5 pr-3">{t('dashboard.col.agents')}</th>
+                    <th className="font-normal py-1.5 pr-3 text-right">{t('dashboard.col.calls')}</th>
+                    <th className="font-normal py-1.5 text-right">Token</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {provRows.map(p => (
+                    <tr key={p.id} className="border-t border-zinc-100 dark:border-white/[0.06]">
+                      <td className="py-1.5 pr-3 font-mono text-zinc-800 dark:text-zinc-100 max-w-[12rem] truncate" title={p.id}>{p.id}</td>
+                      <td className="py-1.5 pr-3 text-zinc-600 dark:text-zinc-300">
+                        {p.agents.map(a => `${a.name} ${fmtN(a.tokens)}`).join('、')}
+                      </td>
+                      <td className="py-1.5 pr-3 text-right tabular-nums">{p.calls.toLocaleString()}</td>
+                      <td className="py-1.5 text-right tabular-nums">{fmtN(p.tokens)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         );
       })()}

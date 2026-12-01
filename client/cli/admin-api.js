@@ -886,7 +886,7 @@ async function handleRequest(req, res) {
           dataSources: appsUsage.resolveAppDataSources(app),
           days,
         });
-        return { id: app.id, name: app.name, icon: app.icon || '🔧', calls: st.calls, tokens: st.tokens, proxyCalls: st.proxyCalls, sessionCalls: st.sessionCalls };
+        return { id: app.id, name: app.name, icon: app.icon || '🔧', agent_id: app.agent_id || app.preset_id || null, calls: st.calls, tokens: st.tokens, proxyCalls: st.proxyCalls, sessionCalls: st.sessionCalls, cost: st.cost || 0, providers: st.providers || {}, routes: st.routes || [] };
       }).filter(a => a.calls > 0).sort((a, b) => b.calls - a.calls);
     } catch { data.app_usage = data.app_usage || []; }
     return json(res, 200, data);

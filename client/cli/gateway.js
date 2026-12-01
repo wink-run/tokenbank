@@ -160,6 +160,7 @@ async function cmdStart(port, adminPort) {
     // Include inventory snapshot for cloud dashboard (works without browser)
     try {
       const { localStats } = require('../shared/telemetry');
+      const appsUsage = require('../shared/apps-usage-handlers');
       const { buildAccountsSummary } = require('../shared/accounts-summary');
       const { buildAccountsConfig } = require('../shared/account-config-sync');
       let billingMod;
@@ -185,16 +186,21 @@ async function cmdStart(port, adminPort) {
           });
         } catch (_) {}
       }
-      const attach = (snap) => {
+      const attach = (snap, days) => {
         if (!snap) return snap;
         if (accountsSummary) snap.accounts_summary = accountsSummary;
         if (accountsConfig) snap.accounts_config = accountsConfig;
+        // 智能体 token、以及每个供给源被哪些智能体用过，跟用量快照一起上报
+        try {
+          const apps = (readLocalConfig()?.apps || []).filter(a => !a.draft);
+          snap.app_usage = appsUsage.inventoryAppUsage(localStats, apps, days);
+        } catch { snap.app_usage = snap.app_usage || []; }
         return snap;
       };
       const inv = {};
-      if (d1)  inv['1']  = attach(d1);
-      if (d7)  inv['7']  = attach(d7);
-      if (d30) inv['30'] = attach(d30);
+      if (d1)  inv['1']  = attach(d1, 1);
+      if (d7)  inv['7']  = attach(d7, 7);
+      if (d30) inv['30'] = attach(d30, 30);
       // 还没有用量快照时也上报账户配置，方便另一台终端立刻能同步
       if (!inv['1'] && (accountsSummary || accountsConfig)) inv['1'] = attach({});
       if (Object.keys(inv).length) base.inventory = inv;

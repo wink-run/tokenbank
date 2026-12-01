@@ -2982,6 +2982,44 @@ def _merge_inventory_list(rows_list: list, key_field: str) -> list:
     return sorted(acc.values(), key=lambda x: x.get("calls", 0), reverse=True)
 
 
+def _merge_provider_map(a, b) -> dict:
+    """智能体用过的供给源 {id: {calls, tokens}}，跨设备累加。"""
+    out: dict = {}
+    for src in (a or {}, b or {}):
+        if not isinstance(src, dict):
+            continue
+        for pid, v in src.items():
+            if not pid:
+                continue
+            v = v or {}
+            slot = out.setdefault(pid, {"calls": 0, "tokens": 0})
+            slot["calls"] += int(v.get("calls") or 0)
+            slot["tokens"] += int(v.get("tokens") or 0)
+    return out
+
+
+def _merge_routes(a, b) -> list:
+    """同一智能体下，按模型 + 供给源合并 Token。"""
+    acc: dict = {}
+    for src in (a or [], b or []):
+        if not isinstance(src, list):
+            continue
+        for r in src:
+            model = r.get("model")
+            if not model:
+                continue
+            pid = r.get("provider_id") or ""
+            slot = acc.setdefault(f"{model}\0{pid}", {
+                "model": model,
+                "provider_id": pid or None,
+                "calls": 0,
+                "tokens": 0,
+            })
+            slot["calls"] += int(r.get("calls") or 0)
+            slot["tokens"] += int(r.get("tokens") or 0)
+    return sorted(acc.values(), key=lambda x: x.get("tokens") or 0, reverse=True)[:40]
+
+
 def _merge_app_usage(rows_list: list) -> list:
     """合并多设备按应用聚合的用量（app_usage）。"""
     acc: dict = {}
@@ -2992,9 +3030,13 @@ def _merge_app_usage(rows_list: list) -> list:
                 continue
             if k not in acc:
                 acc[k] = dict(r)
+                acc[k]["providers"] = _merge_provider_map(r.get("providers"), None)
+                acc[k]["routes"] = _merge_routes(r.get("routes"), None)
             else:
-                for field in ("calls", "tokens", "proxyCalls", "sessionCalls"):
+                for field in ("calls", "tokens", "proxyCalls", "sessionCalls", "cost"):
                     acc[k][field] = acc[k].get(field, 0) + (r.get(field) or 0)
+                acc[k]["providers"] = _merge_provider_map(acc[k].get("providers"), r.get("providers"))
+                acc[k]["routes"] = _merge_routes(acc[k].get("routes"), r.get("routes"))
     return sorted(acc.values(), key=lambda x: x.get("calls", 0), reverse=True)
 
 

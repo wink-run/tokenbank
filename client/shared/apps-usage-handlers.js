@@ -141,6 +141,40 @@ function getHandoffTargets() {
   try { return configLoader.handoffTargets(); } catch { return []; }
 }
 
+/**
+ * 盘点上报用：每个智能体的 token，以及它用过哪些供给源。
+ * providers 保持 {id: {calls, tokens}}，云端合并和盘点页都按这个读。
+ */
+function inventoryAppUsage(localStats, apps, days) {
+  if (!localStats || typeof localStats.queryAppStatsInPeriod !== 'function') return [];
+  const d = Math.max(1, Math.min(365, parseInt(days, 10) || 1));
+  return (apps || [])
+    .filter(a => a && !a.draft && !a._virtual_apikey)
+    .map(app => {
+      const st = localStats.queryAppStatsInPeriod({
+        appId: app.id,
+        apiKey: app.api_key,
+        dataSources: resolveAppDataSources(app),
+        days: d,
+      });
+      return {
+        id: app.id,
+        name: app.name || app.agent_id || app.id,
+        icon: app.icon || '🔧',
+        agent_id: app.agent_id || app.preset_id || null,
+        calls: st.calls || 0,
+        tokens: st.tokens || 0,
+        proxyCalls: st.proxyCalls || 0,
+        sessionCalls: st.sessionCalls || 0,
+        cost: st.cost || 0,
+        providers: st.providers || {},
+        routes: st.routes || [],
+      };
+    })
+    .filter(a => a.calls > 0)
+    .sort((a, b) => (b.tokens || 0) - (a.tokens || 0));
+}
+
 module.exports = {
   getAppDetail,
   getAppStats,
@@ -149,4 +183,5 @@ module.exports = {
   appSessionDataSource,
   resolveAppDataSources,
   maybeSyncSessionTelemetry,
+  inventoryAppUsage,
 };
