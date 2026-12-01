@@ -877,10 +877,19 @@ async def auth_api_key_or_jwt(
 async def optional_auth_api_key_or_jwt(
     creds: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
 ) -> Optional[int]:
-    """可选鉴权：无 token 返回 None（访客）；有 token 则与 auth_api_key_or_jwt 相同。"""
+    """可选鉴权：没带凭证、过期或无效都当未登录。有效 API Key / JWT 才返回 user id。
+
+    广场对话会把浏览器里残留的登录一并带上。过期凭证若直接 401，
+    访客这一轮也发不出去。
+    """
     if not creds or not (creds.credentials or "").strip():
         return None
-    return await auth_api_key_or_jwt(creds)
+    raw = creds.credentials.strip()
+    info = await db.verify_key(raw)
+    if info and info.get("user_id"):
+        return int(info["user_id"])
+    from auth import decode_token
+    return decode_token(raw)
 
 
 def _client_ip(request: Request) -> str:

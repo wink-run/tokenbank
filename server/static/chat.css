@@ -192,6 +192,9 @@ button{font-family:inherit}
 .pav em{max-width:64px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-style:normal;font-size:10px;line-height:1.2;color:var(--text-muted)}
 .box-row .people + .send{margin-left:8px}
 .send:disabled{background:#d9d5d1;cursor:not-allowed}
+.send.busy:disabled{cursor:progress;opacity:1}
+.send-spin{width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:sendspin .7s linear infinite}
+@keyframes sendspin{to{transform:rotate(360deg)}}
 .send.stop{background:var(--primary)}
 .box-meta{font-size:12px;color:var(--text-faint);margin-left:4px}
 .attach{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 8px}
@@ -340,6 +343,7 @@ button{font-family:inherit}
 .ag-chat .box{border-color:#e7e0d2;background:#fff}
 .ag-chat .box:focus-within{border-color:var(--y);box-shadow:0 0 0 4px rgba(255,201,74,.18),0 6px 24px rgba(0,0,0,.05)}
 .ag-chat .send:not(:disabled):not(.stop){background:var(--y);color:var(--ink)}
+.ag-chat .send.busy:disabled{background:var(--y);color:var(--ink)}
 .ag-chat .hist{background:rgba(255,253,249,.97);border-color:#ece6da}
 .ag-chat .hist-item.on{border-color:var(--y);background:#fffaeb}
 .ag-chat .foot-hint button{color:var(--ink);text-decoration:underline;text-decoration-color:var(--y);text-underline-offset:3px}

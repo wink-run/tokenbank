@@ -286,8 +286,9 @@
             <button v-if="running && !hasDraft" type="button" class="send stop" :title="T.pause" @click="pauseRun">
               <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="1.5" fill="currentColor"/></svg>
             </button>
-            <button v-else type="button" class="send" :disabled="!hasDraft" :title="T.send" @click="sendMessage">
-              <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10 16V4M5 9l5-5 5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <button v-else type="button" class="send" :class="{ busy: sending }" :disabled="sending || !hasDraft" :title="sending ? T.running : T.send" @click="sendMessage">
+              <span v-if="sending" class="send-spin" aria-hidden="true"></span>
+              <svg v-else width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10 16V4M5 9l5-5 5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
         </div>
@@ -554,6 +555,8 @@ createApp({
     const FILE_MAX_BYTES = 8 * 1024 * 1024
     const chatEl = ref(null)
     const running = ref(false)
+    // 点发送后、气泡出现前。这段时间按钮转圈并锁住，避免连点再发一句
+    const sending = ref(false)
     const activeTaskId = ref('')
     const hasDraft = computed(() => !!String(prompt.value || '').trim() || pendingImages.value.length > 0)
     let runAbort = null
@@ -2703,7 +2706,9 @@ createApp({
     async function fetchProfile() {
       try {
         const { r, data } = await fetchJson('/user/profile', { auth: true })
-        if (r.ok) profile.value = data
+        // 登录过期就清掉。留下无效凭证的话，下一句对话会被 401 挡住
+        if (r.status === 401) logout()
+        else if (r.ok) profile.value = data
       } catch {}
     }
 
@@ -3134,26 +3139,34 @@ createApp({
       // 点击事件也会传进来；只有显式 true 才是超时后续跑
       const auto = arg === true
       if (shareReadOnly.value || shareTurnLocked.value || agent.value?.offline) return
+      if (!auto && sending.value) return
       if (!auto) autoContinues = 0
       // 先占住这一句。上一句还在抢锁或生成时，新的一句会把它停掉
       let myGen = sendGen
       if (!auto) {
+        sending.value = true
         myGen = ++sendGen
         const followUp = hasDraft.value
         const busy = outbound || running.value || !!activeTaskId.value
           || messages.value.some(m => m && m.role === 'assistant' && m.pending)
         if (busy) {
           await supersedeRunningReply()
-          if (myGen !== sendGen) return
+          if (myGen !== sendGen) { sending.value = false; return }
           if (!followUp) {
             outbound = false
+            sending.value = false
             return
           }
         }
         outbound = true
       }
       const superseded = () => !auto && myGen !== sendGen
-      const releaseOutbound = () => { if (!auto && myGen === sendGen) outbound = false }
+      const releaseOutbound = () => {
+        if (!auto && myGen === sendGen) {
+          outbound = false
+          sending.value = false
+        }
+      }
       err.value = ''
       const text = prompt.value.trim()
       const pending = pendingImages.value.slice()
@@ -3227,6 +3240,7 @@ createApp({
       prompt.value = ''
       pendingImages.value = []
       running.value = true
+      sending.value = false
       startTick()
       stopRequested = false
       activeTaskId.value = ''
@@ -3252,46 +3266,75 @@ createApp({
       }
 
       try {
-        const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' }
-        if (!isGuest) {
-          const tok = getToken()
-          if (tok) headers.Authorization = `Bearer ${tok}`
+        // 浏览器里的登录可能已过期。第一次按登录发，被拒就清掉凭证，试用还没用过就改按访客再发这一句
+        let guestTurn = isGuest
+        let r = null
+        let data = null
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' }
+          if (!guestTurn) {
+            const tok = getToken()
+            if (tok) headers.Authorization = `Bearer ${tok}`
+          }
+          const body = {
+            assistant_id: agent.value.id,
+            // 访客单独试用只发这一句。分享里接着聊仍要带上下文，服务端认 share_id
+            prompt: (guestTurn && !shareContinue) ? (text || displayText) : apiPrompt,
+            worker_id: agent.value.worker_id || undefined,
+            stream: true,
+          }
+          if (imageItems.length) {
+            body.images = imageItems.map(p => ({ dataUrl: p.dataUrl, name: p.name || 'image' }))
+          }
+          if (fileItems.length) {
+            body.files = fileItems.map(p => ({ dataUrl: p.dataUrl, name: p.name || 'file' }))
+          }
+          if (shareContinue) body.share_id = relayShareId.value
+          r = await fetch('/api/agent-tasks', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal: runAbort.signal,
+          })
+          const ctypeTry = (r.headers.get('content-type') || '').toLowerCase()
+          if (r.ok && ctypeTry.includes('text/event-stream')) break
+          try { data = await r.json() } catch { data = null }
+          const detail = typeof data?.detail === 'string' ? data.detail : ''
+          // 过期登录会被当成访客。带了历史时服务端拒绝多轮，改成只发这一句再试
+          const staleLogin = r.status === 401 && !guestTurn
+            && /invalid or expired token|guest trial/i.test(detail)
+          if (staleLogin && attempt === 0) {
+            logout()
+            if (!guestUsed.value) {
+              guestTurn = true
+              continue
+            }
+            err.value = ''
+            dropTurn()
+            return
+          }
+          break
         }
-        const body = {
-          assistant_id: agent.value.id,
-          prompt: apiPrompt,
-          worker_id: agent.value.worker_id || undefined,
-          stream: true,
-        }
-        if (imageItems.length) {
-          body.images = imageItems.map(p => ({ dataUrl: p.dataUrl, name: p.name || 'image' }))
-        }
-        if (fileItems.length) {
-          body.files = fileItems.map(p => ({ dataUrl: p.dataUrl, name: p.name || 'file' }))
-        }
-        if (shareContinue) body.share_id = relayShareId.value
-        const r = await fetch('/api/agent-tasks', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-          signal: runAbort.signal,
-        })
 
         // 非 SSE（鉴权失败等）：按 JSON 错误处理
         const ctype = (r.headers.get('content-type') || '').toLowerCase()
         if (!r.ok || !ctype.includes('text/event-stream')) {
-          let data = null
-          try { data = await r.json() } catch { data = null }
+          if (!data) {
+            try { data = await r.json() } catch { data = null }
+          }
           if (r.status === 401) {
-            if (!isGuest) logout()
-            err.value = isGuest ? T.value.loginToContinue : ((typeof data?.detail === 'string' ? data.detail : '') || T.value.needLogin)
-            if (isGuest) guestUsed.value = true
+            const detail = typeof data?.detail === 'string' ? data.detail : ''
+            if (!guestTurn) logout()
+            // 过期凭证不是试用用完，不要把英文 401 摆到对话里
+            if (/invalid or expired token/i.test(detail)) err.value = guestUsed.value ? '' : T.value.loginToContinue
+            else err.value = guestTurn ? T.value.loginToContinue : (detail || T.value.needLogin)
+            if (guestTurn) guestUsed.value = true
             dropTurn()
             return
           }
           if (r.status === 429) {
-            if (isGuest) guestUsed.value = true
-            err.value = isGuest ? T.value.loginToContinue : ((typeof data?.detail === 'string' ? data.detail : '') || T.value.loginToContinue)
+            if (guestTurn) guestUsed.value = true
+            err.value = guestTurn ? T.value.loginToContinue : ((typeof data?.detail === 'string' ? data.detail : '') || T.value.loginToContinue)
             dropTurn()
             return
           }
@@ -3305,7 +3348,7 @@ createApp({
           return
         }
 
-        const outcome = await readAgentSse(r, asstIdx, isGuest)
+        const outcome = await readAgentSse(r, asstIdx, guestTurn)
         const finalOk = outcome.finalOk
         const finalGuest = outcome.finalGuest
         nextAuto = outcome.nextAuto || ''
@@ -3333,10 +3376,12 @@ createApp({
         }
         if (messages.value[asstIdx]) messages.value[asstIdx].pending = false
         sealTimes(messages.value[asstIdx])
+        // 服务端把过期登录当成访客跑完了：清掉无效凭证，下一句走登录，不再报 Invalid token
+        if (finalGuest && getToken()) logout()
         if ((finalOk && !nextAuto) || (messages.value[asstIdx]?.interrupted && !nextAuto)) {
           const heldTurn = holdingTurn.value
           await endRelayTurn(true)
-          if (!isGuest) {
+          if (getToken()) {
             // 运行中分享时如果没抢到发言权，收尾仍把这一轮补进同一条链接
             if (relayShareId.value && !heldTurn) await appendOpenShareTail()
             await ensureChatSession()
@@ -3345,7 +3390,7 @@ createApp({
         }
         // 这一轮已经有回复，试用才算用过
         if (finalGuest && answerOf(messages.value[asstIdx]).trim()) guestUsed.value = true
-        if (!isGuest) await fetchProfile()
+        if (getToken()) await fetchProfile()
         followChat()
       } catch (e) {
         if (stopRequested) {
@@ -3505,7 +3550,7 @@ createApp({
       viewParts, toolGroupTitle, toolGroupStatus, toolGroupClass, toolGroupHint, toolGroupElapsed, currentTool, hiddenAnswer,
       renderRich, onChatClick, onImgOver, onImgOut, onImgHide, onChatScroll, onChatWheel, onChatTouchStart, onChatTouchMove, copyMsg, answerOf, downloadArtifact, isVideoFile,
       lang, T, toggleLang, backToTools, loading, fatal, showAuthGate, agent, creditsPerTask,
-      loggedIn, profile, currentUserLabel, whoSaid, whoFace, chatPeople, prompt, messages, pendingImages, chatEl, running, err, guestUsed, guestLocked,
+      loggedIn, profile, currentUserLabel, whoSaid, whoFace, chatPeople, prompt, messages, pendingImages, chatEl, running, sending, err, guestUsed, guestLocked,
       authTab, authLoading, authErr, form, doLogin, doRegister, logout,
       sendMessage, pauseRun, hasDraft, clearChat, shareChat, shareBusy, shareCopied, fromShare, shareReadOnly, shareTurnLocked, turnLockText, agentOffline, renderMarkdown, onComposerPaste, removePendingImage,
       historyLoading, historyItems, historyCurrent, histOpen, selectHistory, deleteHistory, historyWhen, historyBy, relayShareId,
