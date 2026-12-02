@@ -446,9 +446,12 @@ async def public_catalog():
 async def public_community_catalog(cards: int = 0):
     """公开接口：社区推荐目录(mcp/prompts/skills/assistants)。
     cards=1 只回卡片，给市场列表用，不带各段原文。
+    
+    返回预序列化的 JSON 响应，避免每次请求重新序列化 ~84.5 MiB。
+    附带 ETag 和 Cache-Control 头支持客户端缓存。
     """
     import community_catalog as cc
-    return await cc.community_catalog_payload(cards_only=bool(cards))
+    return await cc.community_catalog_response(cards_only=bool(cards))
 
 
 @app.get("/public/studio")

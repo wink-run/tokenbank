@@ -102,6 +102,7 @@ async def _announce(user: str) -> None:
 
 
 def _status(user: str) -> dict:
+    """返回用户的中继状态，同时清理过期的配对记录"""
     now = time.time()
     pairs = []
     for k, p in list(_pairs.items()):
@@ -113,13 +114,20 @@ def _status(user: str) -> dict:
 
 
 async def _status_loop() -> None:
+    """定期向每个用户的设备发送中继状态（优化：单次迭代，批量发送）"""
     while True:
         await asyncio.sleep(STATUS_SEC)
-        for user in {u for (u, _) in list(_conns)}:
+        # 按用户分组连接，避免重复迭代
+        users_conns: dict[str, list[_Conn]] = {}
+        for (u, _), c in list(_conns.items()):
+            users_conns.setdefault(u, []).append(c)
+        
+        # 为每个用户计算状态并发送（单次迭代）
+        for user, conns in users_conns.items():
             s = _status(user)
-            for (u, _), c in list(_conns.items()):
-                if u == user:
-                    await c.send({"type": "relay_status", **s})
+            msg = {"type": "relay_status", **s}
+            # 并发发送给该用户的所有设备
+            await asyncio.gather(*[c.send(msg) for c in conns], return_exceptions=True)
 
 
 def _dump(data) -> None:

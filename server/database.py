@@ -3128,24 +3128,41 @@ def merge_device_inventories(device_rows: list, days: int) -> dict:
 
 
 async def update_device_inventory(device_id: str, user_id: int, inventory: dict) -> None:
-    """合并写入设备盘点快照（键：1 / 7 / 30）。"""
+    """合并写入设备盘点快照（键：1 / 7 / 30）。
+    
+    优化：JSON 解析和序列化在线程池中执行，避免阻塞事件循环。
+    跳过无变化的更新（通过内容哈希检测）。
+    """
+    import asyncio
+    import hashlib
     import json as _json
 
     if not inventory:
         return
+    
+    # Fetch existing inventory
     async with connect() as db:
         async with db.execute(
             "SELECT inventory_json FROM devices WHERE id=? AND user_id=?",
             (device_id, user_id),
         ) as cur:
             row = await cur.fetchone()
+    
+    existing_json = row[0] if row else None
+    
+    # Parse and merge off the event loop to avoid blocking
+    def merge_inventory(existing_json_str: str | None, new_inventory: dict) -> tuple[str, str]:
+        """Returns (merged_json, content_hash)"""
         existing: dict = {}
-        if row and row[0]:
+        if existing_json_str:
             try:
-                existing = _json.loads(row[0])
-            except (ValueError, TypeError):
+                # Handle both str and bytes
+                json_str = existing_json_str if isinstance(existing_json_str, str) else existing_json_str.decode()
+                existing = _json.loads(json_str)
+            except (ValueError, TypeError, AttributeError):
                 existing = {}
-        for k, v in inventory.items():
+        
+        for k, v in new_inventory.items():
             if v is not None:
                 # 部分心跳只上报用量、不含账户字段，保留已有摘要/配置避免被空覆盖。
                 # accounts_config 仅在字段缺失时保留（旧客户端）；显式带上则用新值。
@@ -3156,9 +3173,31 @@ async def update_device_inventory(device_id: str, user_id: int, inventory: dict)
                     if isinstance(prev, dict) and prev.get("accounts_config") and "accounts_config" not in v:
                         v = {**v, "accounts_config": prev["accounts_config"]}
                 existing[str(k)] = v
+        
+        merged_json = _json.dumps(existing, ensure_ascii=False)
+        # Use hash to detect changes (avoid redundant DB writes)
+        content_hash = hashlib.md5(merged_json.encode()).hexdigest()
+        return merged_json, content_hash
+    
+    merged_json, new_hash = await asyncio.to_thread(merge_inventory, existing_json, inventory)
+    
+    # Skip update if content hasn't changed (avoid redundant DB writes)
+    if existing_json:
+        # Compute hash of existing JSON for comparison
+        try:
+            existing_bytes = existing_json if isinstance(existing_json, bytes) else str(existing_json).encode()
+            old_hash = hashlib.md5(existing_bytes).hexdigest()
+            if old_hash == new_hash:
+                return  # No changes, skip DB write
+        except (AttributeError, TypeError):
+            # If hash comparison fails, proceed with write (safe fallback)
+            pass
+    
+    # Write merged inventory
+    async with connect() as db:
         await db.execute(
             "UPDATE devices SET inventory_json=? WHERE id=? AND user_id=?",
-            (_json.dumps(existing, ensure_ascii=False), device_id, user_id),
+            (merged_json, device_id, user_id),
         )
         await db.commit()
 
