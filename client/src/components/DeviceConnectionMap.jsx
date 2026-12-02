@@ -146,6 +146,8 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
     return out.length ? out : [t('profile.conn.whyUnknown')];
   };
   const whyRow = shown.find((r) => r.key === why);
+  // 已经连上就收起「为什么连不上」，避免线路恢复后还写着「还在连」
+  const whyLive = whyRow && !['direct', 'official', 'device'].includes(kindOf(whyRow)) ? whyRow : null;
   return (
     <div className="space-y-2 min-w-0">
     <div className="flex items-stretch min-w-0">
@@ -196,11 +198,11 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
         </>
       )}
     </div>
-    {whyRow && (
+    {whyLive && (
       <div className="rounded-lg border border-zinc-200 dark:border-zinc-700 px-3 py-2 space-y-1">
-        <p className="m-0 text-xs font-medium text-zinc-700 dark:text-zinc-200">{t('profile.conn.whyOf', { name: whyRow.title })}</p>
+        <p className="m-0 text-xs font-medium text-zinc-700 dark:text-zinc-200">{t('profile.conn.whyOf', { name: whyLive.title })}</p>
         <ul className="m-0 pl-4 space-y-0.5 text-[11px] text-zinc-600 dark:text-zinc-300">
-          {reasonsOf(whyRow, kindOf(whyRow)).map((line, i) => <li key={i}>{line}</li>)}
+          {reasonsOf(whyLive, kindOf(whyLive)).map((line, i) => <li key={i}>{line}</li>)}
         </ul>
       </div>
     )}

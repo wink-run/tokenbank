@@ -312,11 +312,14 @@ const EMPTY_EDITOR = {
   soul: '',
   skills: [],
   prompts: [],
+  // 绑定的工具名（content.mcp）
+  mcp: [],
   runtime_agent: '',
   parameters: null,
   assistantExtra: {},
   skillQuery: '',
   promptQuery: '',
+  toolQuery: '',
   /** 新建智能体两步：brief（先用一句话描述）→ form（确认人设与绑定） */
   asStep: 'brief',
   /** 生成时建议一起纳管的社区技能 [{ catalogId, name, display_name, paid, checked }] */
@@ -554,8 +557,22 @@ export default function Resources() {
   const [visibleMenu, setVisibleMenu] = useState(null);
   const [projectSelected, setProjectSelected] = useState([]);
   const [editorOpen, setEditorOpen] = useState(false);
+  /** 智能体编辑器里可勾选的本机工具（MCP / API / 命令行） */
+  const [assistantTools, setAssistantTools] = useState([]);
   const [skillInstallOpen, setSkillInstallOpen] = useState(false);
   const [editorForm, setEditorForm] = useState(EMPTY_EDITOR);
+  // 打开智能体编辑器时拉一次本机工具，供「绑定工具」勾选
+  useEffect(() => {
+    if (!editorOpen || editorForm.type !== 'assistant') return undefined;
+    const api = window.electronAPI?.mcp;
+    if (!api?.listServers) return undefined;
+    let alive = true;
+    api.listServers().then((r) => {
+      if (!alive || !Array.isArray(r?.servers)) return;
+      setAssistantTools(r.servers.filter((s) => !s.builtin && String(s.name || '') !== 'tokenbank-relay'));
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [editorOpen, editorForm.type]);
   /** 提示词子筛选：'' | 'text' | 'image' */
   const [promptKindFilter, setPromptKindFilter] = useState('');
   /** 用途筛选（空 = 全部；值为 purpose slug） */
@@ -2489,11 +2506,13 @@ export default function Resources() {
       soul: '',
       skills: [],
       prompts: [],
+      mcp: [],
       runtime_agent: '',
       parameters: null,
       assistantExtra: {},
       skillQuery: '',
       promptQuery: '',
+      toolQuery: '',
     };
     if ((resource.type || '') === 'assistant') {
       const parsed = parseAssistantEditorContent(resource.content || '');
@@ -2501,6 +2520,7 @@ export default function Resources() {
         soul: parsed.soul,
         skills: parsed.skills,
         prompts: parsed.prompts,
+        mcp: parsed.mcp || [],
         runtime_agent: parsed.runtime_agent,
         parameters: parsed.parameters,
         assistantExtra: parsed.extra || {},
@@ -2592,6 +2612,16 @@ export default function Resources() {
       const cur = Array.isArray(prev.skills) ? prev.skills : [];
       const next = cur.includes(name) ? cur.filter((s) => s !== name) : [...cur, name];
       return { ...prev, skills: next };
+    });
+  }
+
+  function toggleEditorTool(toolName) {
+    const name = String(toolName || '').trim();
+    if (!name) return;
+    setEditorForm((prev) => {
+      const cur = Array.isArray(prev.mcp) ? prev.mcp : [];
+      const next = cur.includes(name) ? cur.filter((s) => s !== name) : [...cur, name];
+      return { ...prev, mcp: next };
     });
   }
 
@@ -2691,6 +2721,7 @@ export default function Resources() {
           soul,
           skills: [...new Set([...(editorForm.skills || []), ...extraSkills])],
           prompts: editorForm.prompts || [],
+          mcp: editorForm.mcp || [],
           runtime_agent: editorForm.runtime_agent || '',
           parameters: editorForm.parameters,
           extra: editorForm.assistantExtra || {},
@@ -5126,6 +5157,7 @@ export default function Resources() {
                           soul: parsed.soul || prev.soul || '',
                           skills: parsed.skills?.length ? parsed.skills : (prev.skills || []),
                           prompts: parsed.prompts || prev.prompts || [],
+                          mcp: parsed.mcp?.length ? parsed.mcp : (prev.mcp || []),
                           runtime_agent: parsed.runtime_agent || prev.runtime_agent || '',
                           parameters: parsed.parameters || prev.parameters,
                           assistantExtra: parsed.extra || prev.assistantExtra || {},
@@ -5501,6 +5533,87 @@ export default function Resources() {
                       })()}
                     </div>
                     <p className="text-[10px] text-zinc-400">{t('resources.assistantPromptsHint')}</p>
+                    </div>
+                  </details>
+                  <details className="group rounded-lg border border-zinc-200 dark:border-zinc-700 px-2.5 py-2">
+                    <summary className="flex items-center justify-between gap-2 cursor-pointer list-none">
+                      <span className="text-xs text-zinc-600 dark:text-zinc-300">{t('resources.assistantTools')}</span>
+                      <span className="min-w-0 flex items-center gap-1 text-[10px] text-zinc-400">
+                        {(editorForm.mcp || []).length ? (
+                          <span className="truncate max-w-[260px] text-zinc-600 dark:text-zinc-300">
+                            {(editorForm.mcp || []).map((n) => {
+                              const s = assistantTools.find((x) => (x.name || x.id) === n);
+                              return (s && (s.display_name || s.name)) || n;
+                            }).join('、')}
+                          </span>
+                        ) : t('resources.assistantToolsPicked', { n: 0 })}
+                        <span className="ml-1 inline-block transition-transform group-open:rotate-90">›</span>
+                      </span>
+                    </summary>
+                    <div className="space-y-1.5 mt-2">
+                    <input
+                      value={editorForm.toolQuery || ''}
+                      onChange={e => setEditorForm(prev => ({ ...prev, toolQuery: e.target.value }))}
+                      placeholder={t('resources.assistantToolsSearch')}
+                      className="w-full text-xs px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                    />
+                    <div className="max-h-40 overflow-y-auto rounded-lg border border-zinc-200 dark:border-zinc-700 divide-y divide-zinc-100 dark:divide-zinc-800">
+                      {(() => {
+                        const q = String(editorForm.toolQuery || '').trim().toLowerCase();
+                        const known = new Set();
+                        const list = [];
+                        for (const s of assistantTools) {
+                          const name = String(s.name || s.id || '').trim();
+                          if (!name || known.has(name)) continue;
+                          known.add(name);
+                          const hay = `${name} ${s.display_name || ''} ${s.description || ''}`.toLowerCase();
+                          if (q && !hay.includes(q)) continue;
+                          list.push({ name, label: s.display_name || name, kind: s.metadata?.tool_kind || 'mcp', description: s.description || '' });
+                        }
+                        // 配置里有、本机列表里没有的名字也留着，方便取消勾选
+                        for (const n of editorForm.mcp || []) {
+                          if (known.has(n)) continue;
+                          if (q && !String(n).toLowerCase().includes(q)) continue;
+                          list.push({ name: n, label: n, kind: '', description: '' });
+                        }
+                        if (!list.length) {
+                          return (
+                            <p className="px-2.5 py-3 text-[11px] text-zinc-400">{t('resources.assistantToolsEmpty')}</p>
+                          );
+                        }
+                        const picked = new Set(editorForm.mcp || []);
+                        return list.slice(0, 120).map((tool) => (
+                          <label
+                            key={tool.name}
+                            className="flex items-start gap-2 px-2.5 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              className="mt-0.5"
+                              checked={picked.has(tool.name)}
+                              onChange={() => toggleEditorTool(tool.name)}
+                            />
+                            <span className="min-w-0">
+                              <span className="flex items-center gap-1.5 text-xs text-zinc-800 dark:text-zinc-100">
+                                <span className="truncate">{tool.label}</span>
+                                {tool.kind ? (
+                                  <span className="shrink-0 text-[10px] px-1 py-px rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
+                                    {t(`providers.mcp.kind.${tool.kind}`)}
+                                  </span>
+                                ) : null}
+                              </span>
+                              {tool.name !== tool.label ? (
+                                <span className="block text-[10px] font-mono text-zinc-400 truncate">{tool.name}</span>
+                              ) : null}
+                              {tool.description ? (
+                                <span className="block text-[10px] text-zinc-400 line-clamp-1">{tool.description}</span>
+                              ) : null}
+                            </span>
+                          </label>
+                        ));
+                      })()}
+                    </div>
+                    <p className="text-[10px] text-zinc-400">{t('resources.assistantToolsHint')}</p>
                     </div>
                   </details>
                   {asstIsNew() && (editorForm.suggestSkills || []).length > 0 && (

@@ -1143,6 +1143,8 @@ class ResourceManager {
       if (wasNew) {
         installedDependencies = this._installAssistantCatalogDeps({ content });
       }
+      // 已投射的智能体：把配置里勾选的工具绑到那些应用
+      try { this._syncAssistantMcpToProjections(id); } catch { /* 还没投射就跳过 */ }
     } else if (saved?.type === 'skill') {
       this._ensureSkillOnDisk(id);
     } else if (saved?.type === 'prompt') {
@@ -1708,13 +1710,34 @@ class ResourceManager {
     const wantsFetch = config.mcp.includes('fetch');
     const clientIds = [...new Set(
       (resource.projections || [])
-        .map(p => p.agentId)
-        .filter(id => ASSISTANT_RUNTIME_IDS.has(id))
-        .filter(id => !(wantsFetch && BUILTIN_FETCH.has(id))),
+        .map(p => p.agentId || p.agent_id)
+        .filter(id => ASSISTANT_RUNTIME_IDS.has(id)),
     )];
     if (!clientIds.length) return;
+    const mcpManager = require('./mcp-manager');
+    // 按名字把勾选的工具绑到投射到的应用；已经绑过的不动，绑不上的跳过
+    // Claude Code 自带网页抓取，不再给它绑名为 fetch 的工具
     try {
-      require('./mcp-manager').syncToClients({ clientIds });
+      const want = new Set((config.mcp || []).map(s => String(s).trim()).filter(Boolean));
+      for (const s of mcpManager.listManagedServers() || []) {
+        const name = String(s.name || s.id || '').trim();
+        if (!want.has(s.id) && !want.has(name)) continue;
+        if (s.builtin) continue;
+        const targets = (wantsFetch && name === 'fetch')
+          ? clientIds.filter(id => !BUILTIN_FETCH.has(id))
+          : clientIds;
+        if (!targets.length) continue;
+        try { mcpManager.setServerGatewayRouted(s.id, true, targets); } catch (e) {
+          console.warn('[resource-manager] 绑定工具失败:', name, e.message);
+        }
+      }
+    } catch (e) {
+      console.warn('[resource-manager] 读取工具失败:', e.message);
+    }
+    const syncIds = wantsFetch ? clientIds.filter(id => !BUILTIN_FETCH.has(id)) : clientIds;
+    if (!syncIds.length) return;
+    try {
+      mcpManager.syncToClients({ clientIds: syncIds });
     } catch (e) {
       console.warn('[resource-manager] 智能体 MCP 同步失败:', e.message);
     }

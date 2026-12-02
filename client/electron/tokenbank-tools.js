@@ -1050,6 +1050,7 @@ function formatLibraryRecord(r) {
       record.soul = cfg.soul || '';
       record.skills = cfg.skills || [];
       record.prompts = cfg.prompts || [];
+      record.mcp = cfg.mcp || [];
       record.runtime_agent = cfg.runtime_agent || '';
     } catch { /* 正文不是 JSON 时原样留在 content */ }
   }

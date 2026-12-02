@@ -2,6 +2,7 @@
 // 只在本机改；其他设备只看到工作区的名字，看不到路径。
 import React, { useCallback, useEffect, useState } from 'react';
 import { useLang } from '../store/lang';
+import { useAuth } from '../store';
 import { getSelfSettings, updateSelfSettings, addWorkspace, removeWorkspace, useMeshDevices, decidePendingDevice } from '../api/meshDevices';
 
 function Toggle({ on, disabled, onChange, label, hint }) {
@@ -64,6 +65,7 @@ function RelayControls({ s, mesh, busy, t, run }) {
 
 export default function SelfDeviceSettings() {
   const { t } = useLang();
+  const { user } = useAuth();
   const [s, setS] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -93,10 +95,14 @@ export default function SelfDeviceSettings() {
     );
   }
   const cloud = s.cloud || {};
-  const syncText = !cloud.connected ? t('mesh.settings.cloudLocal')
-    : cloud.error ? t('mesh.settings.cloudError', { msg: cloud.error })
-    : cloud.last_sync ? t('mesh.settings.cloudOk', { n: cloud.peers || 0 })
-    : t('mesh.settings.cloudSyncing');
+  // 别的设备已经在线上，就不要再说「正在接入」
+  const peersOnline = (mesh.others || []).some((d) => d.online);
+  const syncText = cloud.connected
+    ? (cloud.error ? t('mesh.settings.cloudError', { msg: cloud.error })
+      : cloud.last_sync ? t('mesh.settings.cloudOk', { n: cloud.peers || 0 })
+      : t('mesh.settings.cloudSyncing'))
+    : peersOnline ? ''
+      : (user ? t('mesh.settings.cloudSignedIn') : t('mesh.settings.cloudLocal'));
   const workspaces = s.workspaces || [];
   const known = new Set(workspaces.map((w) => w.path));
   const recent = (s.recent || []).filter((p) => !known.has(p) && !workspaces.some((w) => p.endsWith(w.path.replace(/^~/, ''))));
@@ -139,7 +145,9 @@ export default function SelfDeviceSettings() {
           className="text-xs text-blue-600 dark:text-blue-400 hover:underline">
           {t('mesh.settings.workspaces', { n: workspaces.length })}
         </button>
-        <span className={`text-[11px] ${cloud.error ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-400 dark:text-zinc-500'}`}>{syncText}</span>
+        {syncText ? (
+          <span className={`text-[11px] ${cloud.connected && cloud.error ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-400 dark:text-zinc-500'}`}>{syncText}</span>
+        ) : null}
         {err && <span className="text-[11px] text-red-500">{err}</span>}
       </div>
       {wsOpen && (

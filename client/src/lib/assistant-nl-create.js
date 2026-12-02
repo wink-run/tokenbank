@@ -18,18 +18,20 @@ export function slugifyAssistantId(raw = '') {
 export function parseAssistantEditorContent(content) {
   const text = String(content || '').trim();
   if (!text) {
-    return { soul: '', skills: [], prompts: [], runtime_agent: '', parameters: null, extra: {} };
+    return { soul: '', skills: [], prompts: [], mcp: [], runtime_agent: '', parameters: null, extra: {} };
   }
   try {
     const obj = JSON.parse(text);
     if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
       const {
-        soul, system_prompt, systemPrompt, skills, prompts, runtime_agent, parameters, ...rest
+        soul, system_prompt, systemPrompt, skills, prompts, mcp, runtime_agent, parameters, ...rest
       } = obj;
       return {
         soul: String(soul || system_prompt || systemPrompt || '').trim(),
         skills: Array.isArray(skills) ? skills.map(String).filter(Boolean) : [],
         prompts: Array.isArray(prompts) ? prompts.map(String).filter(Boolean) : [],
+        // 绑定的工具（MCP / API / 命令行），名字与资产里的工具 name 一致
+        mcp: Array.isArray(mcp) ? mcp.map(String).filter(Boolean) : [],
         runtime_agent: String(runtime_agent || '').trim(),
         parameters: parameters && typeof parameters === 'object' ? parameters : null,
         extra: rest || {},
@@ -40,6 +42,7 @@ export function parseAssistantEditorContent(content) {
     soul: text,
     skills: [],
     prompts: [],
+    mcp: [],
     runtime_agent: '',
     parameters: null,
     extra: {},
@@ -51,17 +54,22 @@ export function buildAssistantContent({
   soul = '',
   skills = [],
   prompts = [],
+  mcp = [],
   runtime_agent = '',
   parameters = null,
   extra = {},
 } = {}) {
-  const payload = { ...(extra && typeof extra === 'object' ? extra : {}) };
+  // mcp 以本次勾选为准，不沿用 extra 里的旧名单
+  const { mcp: _oldMcp, ...restExtra } = (extra && typeof extra === 'object' ? extra : {});
+  const payload = { ...restExtra };
   const s = String(soul || '').trim();
   if (s) payload.soul = s;
   const sk = [...new Set((skills || []).map(String).filter(Boolean))];
   if (sk.length) payload.skills = sk;
   const pr = [...new Set((prompts || []).map(String).filter(Boolean))];
   if (pr.length) payload.prompts = pr;
+  const tools = [...new Set((mcp || []).map(String).filter(Boolean))];
+  if (tools.length) payload.mcp = tools;
   if (runtime_agent) payload.runtime_agent = String(runtime_agent).trim();
   if (parameters && typeof parameters === 'object') payload.parameters = parameters;
   return JSON.stringify(payload, null, 2);

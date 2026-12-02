@@ -15,6 +15,10 @@ function inDocker() {
  * 不用全局 fetch。Docker 里 undici 常走 HTTP/2 或 IPv6，连不上就报 This operation was aborted。
  * 和设备注册同一条 HTTP/1.1；容器里只走 IPv4。
  */
+// 复用已经握过手的连接。每次同步都新建 TLS，在不稳的网络上容易握到一半超时
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 2 });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 2 });
+
 function nodeFetch(url, init = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -36,7 +40,10 @@ function nodeFetch(url, init = {}) {
       path: `${u.pathname}${u.search}`,
       method: init.method || 'GET',
       headers,
-      // 容器里没有 IPv6 出口时，不要先去连一个没有回应的地址
+      agent: mod === https ? httpsAgent : httpAgent,
+      // IPv6 没出口时不要干等整段超时；容器里只走 IPv4
+      autoSelectFamily: !inDocker(),
+      autoSelectFamilyAttemptTimeout: 300,
       family: inDocker() ? 4 : undefined,
     }, (res) => {
       const chunks = [];
@@ -75,6 +82,16 @@ class MeshCloud {
   get ready() { return !!(this.serverUrl && this.token && this.deviceId); }
 
   async call(method, path, body, timeoutMs) {
+    try {
+      return await this._callOnce(method, path, body, timeoutMs);
+    } catch (e) {
+      // 超时、握手被掐断再试一次。认证失败不重试
+      if (e.status !== 0 || !/超时|ECONNRESET|EPIPE|ETIMEDOUT|EAI_AGAIN|socket disconnected|aborted/i.test(String(e.message || ''))) throw e;
+      return this._callOnce(method, path, body, timeoutMs);
+    }
+  }
+
+  async _callOnce(method, path, body, timeoutMs) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs || this.timeoutMs);
     t.unref?.();
@@ -105,6 +122,18 @@ class MeshCloud {
   /** @returns {Promise<{ cert, expires_at, user_id, issuer_keys, relay_urls }>} */
   requestCert({ endpointId, name }) {
     return this.call('POST', '/mesh/cert', { device_id: this.deviceId, endpoint_id: endpointId, name: name || '' });
+  }
+
+  /** 领证书前先在账号下登记这台设备。云端若换了 id（原 id 属于别的账号）用返回的那个 */
+  registerDevice({ name = '', platform = '', version = '' } = {}) {
+    return this.call('POST', '/device/register', {
+      device_id: this.deviceId,
+      type: 'desktop',
+      name,
+      platform,
+      version,
+      gateway_port: 11430,
+    });
   }
 
   publishAddress({ endpointId, relayUrl, directAddrs }) {

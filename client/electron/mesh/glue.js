@@ -152,7 +152,8 @@ let cloud = null;            // MeshCloud：登录后才有
 let cloudTimer = null;
 const cloudState = { lastSync: 0, error: '', peers: 0, awaitingApproval: false, pending: [] };
 let approvalTimer = null;
-const CLOUD_SYNC_MS = 60 * 1000;
+// 设备列表平时不变，不必每分钟报地址。漏一轮也不该让云端把直连地址清掉（服务端保留 2 小时）
+const CLOUD_SYNC_MS = 30 * 60 * 1000;
 
 function logLine(m) {
   (saved.log || ((x) => console.log(x)))(m);
@@ -205,7 +206,21 @@ async function ensureCloudCert({ force = false } = {}) {
   const cur = readConfig() || {};
   const claims = certClaims(cur.cert);
   if (!force && !needsCert(claims, { deviceId: cloud.deviceId, endpointId })) return false;
-  const r = await cloud.requestCert({ endpointId, name: selfName() });
+  const name = selfName();
+  let r;
+  try {
+    r = await cloud.requestCert({ endpointId, name });
+  } catch (e) {
+    // 设备还没登记到这个账号：先注册再领。原 id 属于别的账号时，改用云端发的新 id
+    if (e.status !== 404 || !/没有注册|不属于这个账号/.test(String(e.message || ''))) throw e;
+    const row = await cloud.registerDevice({ name, platform: os.platform() });
+    const id = String(row?.id || '').trim();
+    if (id && id !== cloud.deviceId) {
+      cloud.deviceId = id;
+      try { require('../../shared/device-id').writeDeviceId(id, 'desktop'); } catch { /* 写不了就先用这次的 id 领证书 */ }
+    }
+    r = await cloud.requestCert({ endpointId, name });
+  }
   const switchedUser = !!claims && String(claims.sub) !== String(r.user_id);
   const next = {
     ...cur,
@@ -226,9 +241,12 @@ async function ensureCloudCert({ force = false } = {}) {
   return true;
 }
 
-/** 每分钟：续证书、报地址、拉吊销列表和地址簿 */
+let cloudSyncing = false;
+
+/** 大约每 30 分钟：续证书、报地址、拉吊销列表和地址簿 */
 async function cloudSync() {
-  if (!node || !cloud?.ready) return;
+  if (!node || !cloud?.ready || cloudSyncing) return;
+  cloudSyncing = true;
   try {
     await ensureCloudCert();
     if (!node) return;
@@ -257,6 +275,7 @@ async function cloudSync() {
       if (issuerKeys && issuerKeys.length && !issuerKeys.some((k) => k.kid === certKid(node.opts.cert))) {
         logLine('[mesh] 云端换了签发钥匙，重新领设备证书');
         await ensureCloudCert({ force: true });
+        cloudSyncing = false;
         await stop();
         await startFromConfig({});
         return;
@@ -278,6 +297,8 @@ async function cloudSync() {
   } catch (e) {
     cloudState.error = e.message;
     logLine(`[mesh] 和云端同步失败：${e.message}`);
+  } finally {
+    cloudSyncing = false;
   }
 }
 

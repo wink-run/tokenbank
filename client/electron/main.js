@@ -2240,6 +2240,22 @@ function writeLocalConfig(cfg) {
   fs.writeFileSync(localConfigPath(), JSON.stringify(cfg, null, 2), 'utf8');
 }
 
+/** 把当前登录交给设备网络。没令牌就是退出；有令牌就用本机设备号和云端地址。 */
+function pushMeshCloud(jwt) {
+  const glue = require('./mesh/glue');
+  const token = String(jwt || '').trim();
+  if (!token) {
+    glue.setCloud(null).catch(() => {});
+    return Promise.resolve();
+  }
+  let deviceId = '';
+  try { deviceId = ensureDeviceId('desktop'); } catch { deviceId = ''; }
+  const cfg = readLocalConfig();
+  const serverUrl = String(cfg?.cloud_config?.url || defaultServerUrlFromEnv() || '').replace(/\/+$/, '');
+  if (!deviceId || !serverUrl) return Promise.resolve();
+  return glue.setCloud({ serverUrl, token, deviceId });
+}
+
 /** 智能体 HTTP 的本机钥匙。与网关应用无关，缺了就生成一次并落盘。 */
 function ensureAgentApiKey(cfg) {
   const existing = String(cfg?.agent_api_key || '').trim();
@@ -2869,6 +2885,8 @@ function registerIPC() {
       else delete cfg.user_session;
       writeLocalConfig(cfg);
     } catch {}
+    // 账号已登录就要让设备网络知道，不要等设备注册完才发现「未登录」
+    pushMeshCloud(jwt || null);
     return { ok: true };
   });
   ipcMain.on('app:version', (e) => { e.returnValue = app.getVersion(); });
@@ -6139,8 +6157,12 @@ app.whenReady().then(() => {
     try { require('./guardian/ipc').startGuardian({ gateway }); } catch (e) { console.warn('[guardian] start:', e.message); }
     // 设备网络（原型）：~/.tokenbank/mesh/config.json 里 enabled 为 true 才启动，和 CLI 网关一样
     // 不把公网地址报出去：这台不当互联网中继，局域网里的设备彼此直连
-    require('./mesh/glue').startFromConfig({ gatewayPort: GATEWAY_PORT, publicListen: false })
-      .catch((e) => console.warn('[mesh] start:', e && e.message));
+    // 先带上已保存的登录，再开设备网络。否则页面会把已登录显示成「未登录，只连局域网」
+    (async () => {
+      const glue = require('./mesh/glue');
+      try { await pushMeshCloud(readLocalConfig()?.user_session?.jwt || null); } catch { /* 没配云端地址就先按局域网 */ }
+      return glue.startFromConfig({ gatewayPort: GATEWAY_PORT, publicListen: false });
+    })().catch((e) => console.warn('[mesh] start:', e && e.message));
   })();
 
   // ChatGPT 网页源：仅当用户已启用时自启本地 server（未启用不开浏览器/不占端口）

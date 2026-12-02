@@ -47,6 +47,8 @@ const WS_PATH = '/mesh/ws';
 const DIAL_RETRY_MS = 10000;
 const FALLBACK_DIAL_AFTER_MS = 8000;
 const CONNECT_TIMEOUT_MS = 4000;
+/** 官方中继往往跨公网，4 秒握手经常差一点点，连上又被掐掉 */
+const OFFICIAL_CONNECT_TIMEOUT_MS = 12000;
 const HANDSHAKE_TIMEOUT_MS = 8000;
 const HEAD_TIMEOUT_MS = 120000;
 const RELAY_CHECK_MS = 15000;
@@ -161,13 +163,20 @@ class Link {
     this.closed = false;
   }
 
-  open() {
+  open(timeoutMs = CONNECT_TIMEOUT_MS) {
+    const limit = timeoutMs;
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.url, { handshakeTimeout: CONNECT_TIMEOUT_MS, maxPayload: 16 * 1024 * 1024 });
+      const ws = new WebSocket(this.url, {
+        handshakeTimeout: limit,
+        maxPayload: 16 * 1024 * 1024,
+        // 死掉的 IPv6 不要占满握手时间
+        autoSelectFamily: true,
+        autoSelectFamilyAttemptTimeout: 300,
+      });
       this.ws = ws;
       let settled = false;
       const done = (err, v) => { if (settled) return; settled = true; clearTimeout(t); err ? reject(err) : resolve(v); };
-      const t = setTimeout(() => { done(new Error('连接超时')); try { ws.terminate(); } catch { /* 已断 */ } }, CONNECT_TIMEOUT_MS + 2000);
+      const t = setTimeout(() => { done(new Error('连接超时')); try { ws.terminate(); } catch { /* 已断 */ } }, limit + 2000);
       ws.on('message', (raw) => {
         let msg;
         try { msg = JSON.parse(raw.toString('utf8')); } catch { return; }
@@ -503,9 +512,10 @@ class MeshNode extends EventEmitter {
       for (const url of this.opts.relayUrls || []) {
         const link = new Link(this, url);
         try {
-          await link.open();
+          await link.open(OFFICIAL_CONNECT_TIMEOUT_MS);
           link.isOfficial = true;
           this.official = link;
+          this._officialRetryMs = 2000;
           for (const id of link.peers) this._greet(id);
           return;
         } catch (e) {
@@ -687,7 +697,12 @@ class MeshNode extends EventEmitter {
       this.uplinkTarget = null;
       this.relayStatus = null;
     }
-    if ((official || link.isUplink) && !this.stopped) setTimeout(() => this._evaluateRelay().catch(() => {}), official ? 2000 : 500).unref?.();
+    if ((official || link.isUplink) && !this.stopped) {
+      // 官方中继刚断不要立刻再连：连不上时会越等越久，连上后恢复 2 秒
+      const wait = official ? (this._officialRetryMs || 2000) : 500;
+      if (official) this._officialRetryMs = Math.min(wait * 2, 30000);
+      setTimeout(() => this._evaluateRelay().catch(() => {}), wait).unref?.();
+    }
     for (const d of this.directory.list()) if (!d.self) this._refreshOnline(d.device_id);
   }
 

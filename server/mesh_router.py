@@ -17,6 +17,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+import database as db
 import mesh_cert
 from auth import get_current_user_id
 from pg_compat import connect
@@ -154,6 +155,10 @@ async def request_cert(req: CertRequest, request: Request, uid: int = Depends(ge
     device_id = req.device_id.strip()
     endpoint_id = req.endpoint_id.strip().lower()
     owner, db_name = await _device_owner(device_id)
+    # 登录后领证书可能比 /device/register 更早。还没有这条记录就补上，别报「没有注册」
+    if owner is None:
+        await db.upsert_device(device_id, uid, "desktop", req.name.strip(), "", "", 11430)
+        owner, db_name = uid, req.name.strip() or db_name
     if owner != uid:
         raise HTTPException(404, "设备没有注册，或不属于这个账号")
     if not mesh_cert.ENDPOINT_ID_RE.match(endpoint_id):
@@ -384,7 +389,7 @@ async def _dial_back(addrs: list[str], endpoint_id: str) -> list[str]:
 
 @router.post("/mesh/address")
 async def publish_address(req: AddressRequest, request: Request, uid: int = Depends(get_current_user_id)):
-    """设备每分钟报一次自己在哪；云端回拨验证哪些地址从外面连得到，并告诉设备它的出口 IP"""
+    """设备隔一段时间报一次自己在哪；云端回拨验证哪些地址从外面连得到，并告诉设备它的出口 IP"""
     await ensure_tables()
     endpoint_id = req.endpoint_id.strip().lower()
     addrs = _clean_addrs(req.direct_addrs)
@@ -418,7 +423,8 @@ async def revoked_endpoints(request: Request):
 
 @router.get("/mesh/peers")
 async def list_peers(uid: int = Depends(get_current_user_id)):
-    """本账号所有入网设备（不含已吊销的）。地址超过 10 分钟没更新的不给直连地址，免得白拨"""
+    """本账号所有入网设备（不含已吊销的）。地址超过 2 小时没更新的不给直连地址，免得白拨。
+    设备大约每 30 分钟报一次，漏报一轮仍算新的。"""
     await ensure_tables()
     now = int(time.time())
     async with connect() as db:
@@ -433,7 +439,7 @@ async def list_peers(uid: int = Depends(get_current_user_id)):
             rows = await cur.fetchall()
     peers = []
     for r in rows:
-        fresh = now - int(r[4] or 0) < 600
+        fresh = now - int(r[4] or 0) < 2 * 3600
         try:
             addrs = json.loads(r[3] or "[]") if fresh else []
         except json.JSONDecodeError:
