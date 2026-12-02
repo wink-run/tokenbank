@@ -378,12 +378,13 @@ class MeshNode extends EventEmitter {
     if (this.opts.listen === false) return { endpoint_id: this.key.endpointId, relay_url: this.official?.url || null, direct_addrs: [] };
     // 不对外听时仍报局域网地址，同一网里的设备直连，不绕中继。公网地址只在网关对外开着时才报
     const addrs = new Set();
+    // 手动或访问时记下的公网地址放最前，网卡上别的公网地址不要抢卡片上的位置
+    if (this.opts.publicAddr) addrs.add(this.opts.publicAddr);
     for (const a of localAddrs(this.port)) {
       const kind = addrKind(a);
       if (this.opts.publicListen === false && kind !== 'lan' && kind !== 'tailscale') continue;
       addrs.add(a);
     }
-    if (this.opts.publicAddr) addrs.add(this.opts.publicAddr);
     if (this.opts.publicListen !== false && this.observedIp) {
       addrs.add(this.observedIp.includes(':') ? `[${this.observedIp}]:${this.port}` : `${this.observedIp}:${this.port}`);
     }
@@ -411,7 +412,9 @@ class MeshNode extends EventEmitter {
 
   _relayAddrs() {
     if (!this.relayActive()) return [];
-    return this.cloudMode && this.verifiedAddrs.length ? this.verifiedAddrs : this.addrInfo().direct_addrs;
+    const base = this.cloudMode && this.verifiedAddrs.length ? this.verifiedAddrs : this.addrInfo().direct_addrs;
+    if (!this.opts.publicAddr) return base;
+    return [this.opts.publicAddr, ...base.filter((a) => a !== this.opts.publicAddr)];
   }
 
   /** 手动指定的中继：本机和其他设备里最近一次的为准，大家用同一个 */

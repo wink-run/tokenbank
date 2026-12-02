@@ -37,6 +37,25 @@ function meshRuntimeOpts(cfg, gatewayPort, publicListen) {
   return { listen: 'shared', lanDiscovery, port: gatewayPort, shareHttp: true, publicListen: publicListen !== false };
 }
 
+// 别人打开这台管理页时用的公网 IP。出口 IP、反代看到的地址可能不是这个
+let reachedPublicIp = '';
+let publicAddrManual = false;
+
+function isPublicV4(host) {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host)
+    && !/^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host);
+}
+
+/** Host 头里的公网地址记下来，卡片和地址簿优先用它，不用出口或反代的 IP */
+function noteReachedHost(hostHeader) {
+  let h = String(hostHeader || '').trim();
+  if (!h || h.startsWith('[')) return;
+  h = h.replace(/:\d+$/, '');
+  if (!isPublicV4(h)) return;
+  reachedPublicIp = h;
+  if (node && !publicAddrManual && node.port) node.opts.publicAddr = `${h}:${node.port}`;
+}
+
 function publicAddrOf(cfg, port) {
   const raw = String(process.env.MESH_PUBLIC_ADDR || cfg.public_addr || '').trim();
   if (!raw) return undefined;
@@ -227,7 +246,8 @@ async function cloudSync() {
         pub = await cloud.publishAddress({ endpointId: again.endpoint_id, relayUrl: again.relay_url, directAddrs: again.direct_addrs });
         node.setVerified(pub?.verified || [], pub?.observed_ip || '');
       }
-      rememberAddrs([node.deviceId, a.endpoint_id], [node.observedIp, ...(node.verifiedAddrs || []), ...(node.addrInfo().direct_addrs || [])]);
+      const reached = reachedPublicIp && node.port ? [`${reachedPublicIp}:${node.port}`] : [];
+      rememberAddrs([node.deviceId, a.endpoint_id], [...reached, node.observedIp, ...(node.verifiedAddrs || []), ...(node.addrInfo().direct_addrs || [])]);
     } catch (e) { errors.push(`报地址：${e.message}`); }
     // 按密钥吊销：同一台设备重装后换了密钥，旧密钥作废，新的照常
     try {
@@ -459,6 +479,8 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
     return null;
   }
   const runtime = meshRuntimeOpts(cfg, saved.gatewayPort, saved.publicListen);
+  const manualAddr = publicAddrOf(cfg, runtime.port);
+  publicAddrManual = !!manualAddr;
   const { MeshNode } = require('./node');
   node = new MeshNode({
     dir: meshDir(),
@@ -473,7 +495,7 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
     port: runtime.port,
     shareHttp: runtime.shareHttp,
     publicListen: runtime.publicListen,
-    publicAddr: publicAddrOf(cfg, runtime.port),
+    publicAddr: manualAddr || (reachedPublicIp && runtime.port ? `${reachedPublicIp}:${runtime.port}` : undefined),
     relay: { mode: cfg.relay_mode || 'auto', pref: cfg.relay_pref || 'auto', prefAt: Number(cfg.relay_pref_at) || 0 },
     cloud: !!cloud?.ready,
     relayDumpFile: cfg.relay_dump || undefined,
@@ -575,9 +597,15 @@ function deviceIp(d) {
       if ((p.device_id && p.device_id === d.device_id) || (p.endpoint_id && p.endpoint_id === d.endpoint_id)) known.push(...(p.addrs || []));
     }
   } catch { /* 没有诊断 */ }
-  // 本机：云端看到的出口 IP（容器网卡只有 172.x，地址簿里才有公网地址）
-  const selfAddrs = d.self ? [node.observedIp, ...(node.verifiedAddrs || []), ...(node.addrInfo().direct_addrs || [])] : [d.path?.addr];
-  return pickIp([...selfAddrs, ...bookedAddrs(d), ...known, ...(d.descriptor?.relay?.addrs || [])]);
+  // 本机：手动指定或别人实际访问的公网地址优先，云端看到的出口 IP 可能是反代
+  const configured = hostOf(node.opts?.publicAddr);
+  const prefer = d.self ? (publicAddrManual ? [configured] : [reachedPublicIp, configured]).filter(Boolean) : [];
+  const viaDirect = !d.self && d.path?.kind === 'direct' ? [d.path.addr] : [];
+  const selfAddrs = d.self
+    ? [...prefer, ...(node.verifiedAddrs || []), ...(node.addrInfo().direct_addrs || []), node.observedIp]
+    : [];
+  // 对端自己报的地址比地址簿新：地址簿里可能还是上一次的出口 IP
+  return pickIp([...prefer, ...viaDirect, ...(d.descriptor?.relay?.addrs || []), ...selfAddrs, ...bookedAddrs(d), ...known]);
 }
 
 function devicesView() {
@@ -1349,7 +1377,7 @@ module.exports = {
   submitAgentTask,
   fetchAgentTask,
   parseMeshTaskId,
-  startFromConfig, stop, getNode, logLine, handleHttp, handleUpgrade,
+  startFromConfig, stop, getNode, logLine, handleHttp, handleUpgrade, noteReachedHost,
   isMeshKey, isMeshRequest, isHop, checkIncoming, mapWorkspace, prevOfflineError, pullFile, pullInputs, selfDeviceId,
   devicesView, extraModels, extraHarnesses,
   routeChat, routeAgentCreate, routeAgentById, resolveWorkspace, setName, setSelfName,

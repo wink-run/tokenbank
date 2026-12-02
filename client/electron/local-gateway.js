@@ -4530,7 +4530,9 @@ function buildDefaultModelList() {
 function handleRequest(req, res) {
   // 设备网络挂在这个端口上，不另开端口
   try {
-    if (require('./mesh/glue').handleHttp(req, res)) return;
+    const mesh = require('./mesh/glue');
+    mesh.noteReachedHost(req.headers.host);
+    if (mesh.handleHttp(req, res)) return;
   } catch { /* 设备网络没挂在这个端口上 */ }
   // CORS preflight
   res.setHeader('Access-Control-Allow-Origin',  '*');

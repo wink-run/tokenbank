@@ -327,6 +327,25 @@ def _split_addr(addr: str):
         return None
 
 
+def _ip_global(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(str(ip or "").strip()).is_global
+    except ValueError:
+        return False
+
+
+def _client_ip(request: Request) -> str:
+    """设备出口 IP。前面还有反代时 X-Real-IP 是那一层，真实来源在 X-Forwarded-For 最前面。"""
+    for part in (request.headers.get("x-forwarded-for") or "").split(","):
+        ip = part.strip()
+        if _ip_global(ip):
+            return ip
+    real = (request.headers.get("x-real-ip") or "").strip()
+    if _ip_global(real):
+        return real
+    return request.client.host if request.client else ""
+
+
 def _public(ip) -> bool:
     """云端只回拨公网地址：局域网、运营商 NAT（100.64/10，Tailscale 也在这里）、回环、链路本地都跳过"""
     if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
@@ -380,7 +399,7 @@ async def publish_address(req: AddressRequest, request: Request, uid: int = Depe
         await db.commit()
     if getattr(cur, "rowcount", 1) == 0:
         raise HTTPException(404, "这台设备还没领证书")
-    observed = request.headers.get("x-real-ip") or (request.client.host if request.client else "")
+    observed = _client_ip(request)
     return {"ok": True, "verified": verified, "observed_ip": observed}
 
 

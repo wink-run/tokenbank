@@ -1407,6 +1407,7 @@ function start(port, gatewayInstance, bindHost = '127.0.0.1', opts = {}) {
   applyAgentApiKey(readLocalConfig() || {});
 
   _server = http.createServer((req, res) => {
+    try { require('../electron/mesh/glue').noteReachedHost(req.headers.host); } catch { /* 设备网络还没挂上 */ }
     handleRequest(req, res).catch((err) => {
       console.error('[admin-api] unhandled error:', err.message);
       try { json(res, 500, { error: 'Internal server error' }); } catch (_) {}
