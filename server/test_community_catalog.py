@@ -2,7 +2,10 @@
 # 仅覆盖纯函数 / 默认 YAML 装配，不依赖 PostgreSQL。
 import sys, os
 sys.path.insert(0, os.path.dirname(__file__))
+import asyncio
+import time
 import unittest
+from unittest.mock import AsyncMock, patch
 import community_catalog as cc
 
 
@@ -202,6 +205,167 @@ class TestDefaultDoc(unittest.TestCase):
         content = "---\nname: html2app\n---\n\n# html2app\n\nPackage a local site into an Electron app.\n\n## Steps\n- clone\n"
         desc = cc._extract_description_from_content("skill", content, "html2app")
         self.assertIn("Electron", desc)
+
+
+class TestCacheBehavior(unittest.TestCase):
+    """验证缓存时间戳和单飞加载行为（修复 t399 内存峰值问题）"""
+    
+    def setUp(self):
+        # 清空缓存，重置锁
+        cc._drop_catalog_cache()
+        cc._payload_lock = asyncio.Lock()
+    
+    def test_cache_timestamp_after_completion(self):
+        """缓存时间戳应在加载完成后记录，确保慢速加载不会立即过期"""
+        async def _test():
+            mock_doc = {
+                "version": 1,
+                "mcp": [],
+                "prompts": [],
+                "skills": [{"catalog_id": "test-skill", "name": "test", "content": "# test"}],
+                "assistants": [],
+            }
+            
+            async def slow_load():
+                # 模拟慢速加载（超过 TTL）
+                await asyncio.sleep(0.2)
+                return mock_doc
+            
+            with patch("community_catalog.load_community_catalog_doc", new=slow_load):
+                start = time.monotonic()
+                # 第一次加载
+                result = await cc.community_catalog_payload()
+                load_duration = time.monotonic() - start
+                
+                self.assertGreater(load_duration, 0.2)
+                self.assertIn("skills", result)
+                self.assertEqual(len(result["skills"]), 1)
+                
+                # 验证缓存已设置且时间戳是加载完成后的
+                self.assertIsNotNone(cc._payload_cache)
+                cache_timestamp, cached_payload = cc._payload_cache
+                # 缓存时间戳应该接近当前时间（加载后），而不是加载前
+                age = time.monotonic() - cache_timestamp
+                self.assertLess(age, 0.1, "缓存时间戳应在加载完成后设置")
+                
+                # 第二次请求应命中缓存（不会再等待 0.2 秒）
+                start2 = time.monotonic()
+                result2 = await cc.community_catalog_payload()
+                fetch_duration = time.monotonic() - start2
+                self.assertLess(fetch_duration, 0.05, "第二次请求应命中缓存")
+                self.assertEqual(result2, result)
+        
+        asyncio.run(_test())
+    
+    def test_single_flight_loading(self):
+        """并发请求应只触发一次加载（单飞锁）"""
+        async def _test():
+            load_count = {"n": 0}
+            mock_doc = {
+                "version": 1,
+                "mcp": [],
+                "prompts": [],
+                "skills": [{"catalog_id": "concurrent-test", "name": "test", "content": "# test"}],
+                "assistants": [],
+            }
+            
+            async def counting_load():
+                load_count["n"] += 1
+                await asyncio.sleep(0.1)  # 模拟慢速加载
+                return mock_doc
+            
+            with patch("community_catalog.load_community_catalog_doc", new=counting_load):
+                # 并发发起 5 个请求
+                results = await asyncio.gather(
+                    cc.community_catalog_payload(),
+                    cc.community_catalog_payload(),
+                    cc.community_catalog_payload(),
+                    cc.community_catalog_payload(),
+                    cc.community_catalog_payload(),
+                )
+                
+                # 只应加载一次
+                self.assertEqual(load_count["n"], 1, "并发请求应只触发一次加载")
+                # 所有结果应相同
+                for result in results[1:]:
+                    self.assertEqual(result, results[0])
+        
+        asyncio.run(_test())
+    
+    def test_cache_refresh_after_ttl(self):
+        """缓存过期后应重新加载"""
+        async def _test():
+            mock_doc_v1 = {
+                "version": 1,
+                "mcp": [],
+                "prompts": [],
+                "skills": [{"catalog_id": "v1", "name": "v1", "content": "# v1"}],
+                "assistants": [],
+            }
+            mock_doc_v2 = {
+                "version": 2,
+                "mcp": [],
+                "prompts": [],
+                "skills": [{"catalog_id": "v2", "name": "v2", "content": "# v2"}],
+                "assistants": [],
+            }
+            
+            version = {"current": mock_doc_v1}
+            
+            async def versioned_load():
+                return version["current"]
+            
+            # 临时缩短 TTL 以便测试
+            original_ttl = cc._PAYLOAD_TTL
+            cc._PAYLOAD_TTL = 0.3
+            
+            try:
+                with patch("community_catalog.load_community_catalog_doc", new=versioned_load):
+                    # 第一次加载
+                    result1 = await cc.community_catalog_payload()
+                    self.assertEqual(result1["skills"][0]["catalog_id"], "v1")
+                    
+                    # 未过期时仍返回缓存
+                    await asyncio.sleep(0.1)
+                    result2 = await cc.community_catalog_payload()
+                    self.assertEqual(result2["skills"][0]["catalog_id"], "v1")
+                    
+                    # 过期后应重新加载
+                    await asyncio.sleep(0.3)
+                    version["current"] = mock_doc_v2
+                    result3 = await cc.community_catalog_payload()
+                    self.assertEqual(result3["skills"][0]["catalog_id"], "v2")
+            finally:
+                cc._PAYLOAD_TTL = original_ttl
+        
+        asyncio.run(_test())
+    
+    def test_cards_only_flag(self):
+        """cards_only=True 应只返回 resources 和 resource_count"""
+        async def _test():
+            mock_doc = {
+                "version": 1,
+                "mcp": [],
+                "prompts": [],
+                "skills": [{"catalog_id": "card-test", "name": "card-test", "content": "# test"}],
+                "assistants": [],
+            }
+            
+            with patch("community_catalog.load_community_catalog_doc", new=AsyncMock(return_value=mock_doc)):
+                # 完整payload
+                full = await cc.community_catalog_payload(cards_only=False)
+                self.assertIn("skills", full)
+                self.assertIn("resources", full)
+                self.assertIn("resource_count", full)
+                
+                # 仅卡片
+                cards = await cc.community_catalog_payload(cards_only=True)
+                self.assertNotIn("skills", cards)
+                self.assertNotIn("prompts", cards)
+                self.assertIn("resources", cards)
+                self.assertIn("resource_count", cards)
+        
+        asyncio.run(_test())
 
 
 if __name__ == "__main__":
