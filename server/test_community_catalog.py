@@ -3,6 +3,7 @@
 import sys, os
 sys.path.insert(0, os.path.dirname(__file__))
 import asyncio
+import json
 import time
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -207,6 +208,29 @@ class TestDefaultDoc(unittest.TestCase):
         self.assertIn("Electron", desc)
 
 
+class TestParsingPerformance(unittest.TestCase):
+    """验证 JSON/YAML 解析性能优化"""
+    
+    def test_parse_json_first(self):
+        """JSON 应优先于 YAML 被解析（性能优化）"""
+        json_text = '{"key": "value", "number": 42}'
+        result = cc._parse_json_or_yaml(json_text)
+        self.assertEqual(result, {"key": "value", "number": 42})
+    
+    def test_parse_yaml_fallback(self):
+        """YAML 格式应作为回退（兼容性）"""
+        yaml_text = "key: value\nnumber: 42"
+        result = cc._parse_json_or_yaml(yaml_text)
+        self.assertEqual(result["key"], "value")
+        self.assertEqual(result["number"], 42)
+    
+    def test_parse_invalid_returns_empty(self):
+        """无效输入应返回空字典"""
+        self.assertEqual(cc._parse_json_or_yaml(""), {})
+        self.assertEqual(cc._parse_json_or_yaml("not json or yaml"), {})
+        self.assertEqual(cc._parse_json_or_yaml("123"), {})
+
+
 class TestCacheBehavior(unittest.TestCase):
     """验证缓存时间戳和单飞加载行为（修复 t399 内存峰值问题）"""
     
@@ -364,6 +388,123 @@ class TestCacheBehavior(unittest.TestCase):
                 self.assertNotIn("prompts", cards)
                 self.assertIn("resources", cards)
                 self.assertIn("resource_count", cards)
+        
+        asyncio.run(_test())
+
+
+class TestSerializedResponse(unittest.TestCase):
+    """验证预序列化响应和 HTTP 缓存头（响应速度优化）"""
+    
+    def setUp(self):
+        cc._drop_catalog_cache()
+        cc._payload_lock = asyncio.Lock()
+    
+    def test_response_returns_bytes(self):
+        """响应应返回预序列化的字节，避免每次 json.dumps"""
+        async def _test():
+            mock_doc = {
+                "version": 1,
+                "mcp": [],
+                "prompts": [],
+                "skills": [{"catalog_id": "test", "name": "test", "content": "# test"}],
+                "assistants": [],
+            }
+            
+            with patch("community_catalog.load_community_catalog_doc", new=AsyncMock(return_value=mock_doc)):
+                response = await cc.community_catalog_response(cards_only=False)
+                
+                # 应该是 FastAPI Response 对象
+                self.assertEqual(response.media_type, "application/json")
+                # 应该有 ETag
+                self.assertIn("ETag", response.headers)
+                # 应该有 Cache-Control
+                self.assertIn("Cache-Control", response.headers)
+                # 内容应该是字节
+                self.assertIsInstance(response.body, bytes)
+                # 内容应该可以解析为 JSON
+                data = json.loads(response.body.decode("utf-8"))
+                self.assertIn("skills", data)
+        
+        asyncio.run(_test())
+    
+    def test_serialized_cache_avoids_rebuild(self):
+        """序列化缓存应避免重复 json.dumps"""
+        async def _test():
+            serialize_count = {"n": 0}
+            original_dumps = json.dumps
+            
+            def counting_dumps(*args, **kwargs):
+                serialize_count["n"] += 1
+                return original_dumps(*args, **kwargs)
+            
+            mock_doc = {
+                "version": 1,
+                "mcp": [],
+                "prompts": [],
+                "skills": [{"catalog_id": "serial-test", "name": "test", "content": "# test"}],
+                "assistants": [],
+            }
+            
+            with patch("community_catalog.load_community_catalog_doc", new=AsyncMock(return_value=mock_doc)):
+                with patch("json.dumps", side_effect=counting_dumps):
+                    # 第一次请求：需要序列化（full + cards 两个版本）
+                    await cc.community_catalog_response(cards_only=False)
+                    first_count = serialize_count["n"]
+                    self.assertGreaterEqual(first_count, 1, "首次请求应序列化")
+                    
+                    # 第二次请求：应该命中序列化缓存
+                    await cc.community_catalog_response(cards_only=False)
+                    second_count = serialize_count["n"]
+                    self.assertEqual(second_count, first_count, "第二次请求应命中序列化缓存，不再序列化")
+                    
+                    # cards_only 请求：也应该命中缓存
+                    await cc.community_catalog_response(cards_only=True)
+                    third_count = serialize_count["n"]
+                    self.assertEqual(third_count, first_count, "cards 请求也应命中缓存")
+        
+        asyncio.run(_test())
+    
+    def test_etag_consistency(self):
+        """相同内容应生成相同的 ETag"""
+        async def _test():
+            mock_doc = {
+                "version": 1,
+                "mcp": [],
+                "prompts": [],
+                "skills": [{"catalog_id": "etag-test", "name": "test", "content": "# test"}],
+                "assistants": [],
+            }
+            
+            with patch("community_catalog.load_community_catalog_doc", new=AsyncMock(return_value=mock_doc)):
+                response1 = await cc.community_catalog_response(cards_only=False)
+                etag1 = response1.headers.get("ETag")
+                
+                response2 = await cc.community_catalog_response(cards_only=False)
+                etag2 = response2.headers.get("ETag")
+                
+                self.assertEqual(etag1, etag2, "相同内容应生成相同 ETag")
+                self.assertTrue(etag1.startswith('W/"'), "应使用弱 ETag")
+        
+        asyncio.run(_test())
+    
+    def test_cache_control_header(self):
+        """响应应包含适当的 Cache-Control 头"""
+        async def _test():
+            mock_doc = {
+                "version": 1,
+                "mcp": [],
+                "prompts": [],
+                "skills": [],
+                "assistants": [],
+            }
+            
+            with patch("community_catalog.load_community_catalog_doc", new=AsyncMock(return_value=mock_doc)):
+                response = await cc.community_catalog_response()
+                cache_control = response.headers.get("Cache-Control")
+                
+                self.assertIsNotNone(cache_control)
+                self.assertIn("public", cache_control, "应允许公共缓存")
+                self.assertIn("max-age", cache_control, "应设置缓存时间")
         
         asyncio.run(_test())
 

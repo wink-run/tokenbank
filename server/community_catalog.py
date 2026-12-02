@@ -47,20 +47,23 @@ def _read_yaml(path: Path) -> dict:
 
 
 def _parse_json_or_yaml(text: str) -> dict:
+    """解析 JSON 或 YAML 文本。优先尝试 JSON（更快，且数据库存储的是 JSON）。"""
     text = (text or "").strip()
     if not text:
         return {}
-    try:
-        parsed = yaml.safe_load(text)
-        if isinstance(parsed, dict):
-            return parsed
-    except yaml.YAMLError:
-        pass
+    # 优先尝试 JSON（数据库存储用 json.dumps，解析比 YAML 快很多）
     try:
         parsed = json.loads(text)
         if isinstance(parsed, dict):
             return parsed
     except json.JSONDecodeError:
+        pass
+    # 回退到 YAML（兼容手动编辑或迁移场景）
+    try:
+        parsed = yaml.safe_load(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except yaml.YAMLError:
         pass
     return {}
 
@@ -308,10 +311,15 @@ _PAYLOAD_TTL = 15.0
 _payload_cache: tuple[float, dict] | None = None
 _payload_lock = asyncio.Lock()
 
+# 缓存序列化的 JSON 字节，避免每次请求重新序列化 ~84.5 MiB
+# 结构：(timestamp, full_json_bytes, cards_json_bytes, etag)
+_serialized_cache: tuple[float, bytes, bytes, str] | None = None
+
 
 def _drop_catalog_cache() -> None:
-    global _payload_cache
+    global _payload_cache, _serialized_cache
     _payload_cache = None
+    _serialized_cache = None
 
 
 async def save_catalog_doc(doc: dict) -> None:
@@ -332,6 +340,9 @@ async def community_catalog_payload(*, cards_only: bool = False) -> dict:
     cards_only 只给列表卡片，不带各段原文。市场页用这个，避免把整份技能正文再传一遍。
     
     使用单飞锁避免并发请求重复加载；缓存时间戳在加载完成后记录，确保慢速加载不会立即过期。
+    
+    注意：此函数返回 Python dict，由 FastAPI 每次序列化。对于高性能场景，
+    应使用 community_catalog_response() 直接返回预序列化的字节。
     """
     global _payload_cache
     
@@ -361,6 +372,80 @@ async def community_catalog_payload(*, cards_only: bool = False) -> dict:
     if cards_only:
         return {"resources": full["resources"], "resource_count": full["resource_count"]}
     return full
+
+
+async def community_catalog_response(*, cards_only: bool = False):
+    """返回预序列化的 JSON 响应，避免每次请求重新序列化 ~84.5 MiB。
+    
+    相比 community_catalog_payload()，此函数：
+    - 缓存序列化后的 JSON 字节（full 和 cards 两个版本）
+    - 返回 FastAPI Response，附带 ETag 和 Cache-Control 头
+    - 避免每次请求调用 json.dumps()
+    """
+    from fastapi.responses import Response
+    import hashlib
+    
+    global _payload_cache, _serialized_cache
+    
+    # Fast path: check serialized cache
+    now = time.monotonic()
+    cached = _serialized_cache
+    if cached and now - cached[0] < _PAYLOAD_TTL:
+        _, full_bytes, cards_bytes, etag = cached
+        content = cards_bytes if cards_only else full_bytes
+        return Response(
+            content=content,
+            media_type="application/json",
+            headers={
+                "ETag": etag,
+                "Cache-Control": "public, max-age=10",
+            },
+        )
+    
+    # Slow path: build and serialize
+    async with _payload_lock:
+        # Double-check
+        now = time.monotonic()
+        cached = _serialized_cache
+        if cached and now - cached[0] < _PAYLOAD_TTL:
+            _, full_bytes, cards_bytes, etag = cached
+        else:
+            # Get or build payload
+            payload_cached = _payload_cache
+            if payload_cached and now - payload_cached[0] < _PAYLOAD_TTL:
+                full = payload_cached[1]
+            else:
+                doc_raw = await load_community_catalog_doc()
+                doc = await asyncio.to_thread(catalog_payload_from_doc, doc_raw, public=True)
+                resources = await asyncio.to_thread(flatten_public_resources, doc)
+                full = {**doc, "resources": resources, "resource_count": len(resources)}
+                payload_time = time.monotonic()
+                _payload_cache = (payload_time, full)
+            
+            # Serialize both versions off the event loop
+            cards_dict = {"resources": full["resources"], "resource_count": full["resource_count"]}
+            full_bytes, cards_bytes = await asyncio.to_thread(
+                lambda: (
+                    json.dumps(full, ensure_ascii=False).encode("utf-8"),
+                    json.dumps(cards_dict, ensure_ascii=False).encode("utf-8"),
+                )
+            )
+            
+            # Generate ETag from full content
+            etag = f'W/"{hashlib.md5(full_bytes).hexdigest()[:16]}"'
+            
+            completion_time = time.monotonic()
+            _serialized_cache = (completion_time, full_bytes, cards_bytes, etag)
+        
+        content = cards_bytes if cards_only else full_bytes
+        return Response(
+            content=content,
+            media_type="application/json",
+            headers={
+                "ETag": etag,
+                "Cache-Control": "public, max-age=10",
+            },
+        )
 
 
 async def publish_community_catalog() -> dict:
