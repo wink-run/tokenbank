@@ -738,13 +738,13 @@ export default function UserAccountsPanel({
         <div className="flex border-b border-zinc-100 dark:border-zinc-800">
           {tabs.map(tabItem => (
             <button key={tabItem.id} type="button" onClick={() => setTab(tabItem.id)}
-              className={`flex-1 px-4 py-3 text-left transition-colors ${
+              className={`flex-1 min-w-0 px-2 py-3 sm:px-4 text-left transition-colors ${
                 tab === tabItem.id
                   ? 'bg-zinc-50 dark:bg-zinc-800/80 border-b-2 border-zinc-900 dark:border-zinc-100'
                   : 'hover:bg-zinc-50/50 dark:hover:bg-zinc-800/40'
               }`}>
-              <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{tabItem.label}</div>
-              <div className="text-xs text-zinc-400 mt-0.5">{tabItem.sub}</div>
+              <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200 truncate">{tabItem.label}</div>
+              <div className="text-xs text-zinc-400 mt-0.5 truncate">{tabItem.sub}</div>
             </button>
           ))}
         </div>

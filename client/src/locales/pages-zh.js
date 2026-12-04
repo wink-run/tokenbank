@@ -980,7 +980,7 @@ export default {
   'profile.conn.addr.lan': "局域网",
   'profile.conn.addr.tailscale': "Tailscale",
   'profile.conn.addr.ipv6': "IPv6",
-  'profile.conn.addr.public': "公网",
+  'profile.conn.addr.public': "公网直连",
   'profile.conn.viaDevice': "经 {name} 中转",
   'profile.conn.official': "官方中继",
   'profile.conn.offline': "离线",

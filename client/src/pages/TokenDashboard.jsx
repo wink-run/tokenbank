@@ -691,7 +691,7 @@ function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', mesh
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${on ? 'bg-green-500' : 'bg-zinc-400'}`} />
-          <span className="text-sm font-medium text-zinc-800 dark:text-zinc-100 break-words" title={name}>{name}</span>
+          <span className="text-sm font-medium text-zinc-800 dark:text-zinc-100 truncate" title={name}>{name}</span>
           {self && <span className="shrink-0 text-[10px] leading-4 px-1.5 rounded-full bg-zinc-200/80 dark:bg-zinc-600 text-zinc-600 dark:text-zinc-200">{t('profile.thisDevice')}</span>}
           {ver && <span className="text-[11px] text-zinc-400 shrink-0">v{ver}</span>}
         </div>

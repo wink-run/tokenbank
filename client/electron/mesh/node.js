@@ -426,11 +426,11 @@ class MeshNode extends EventEmitter {
     return [this.opts.publicAddr, ...base.filter((a) => a !== this.opts.publicAddr)];
   }
 
-  /** 手动指定的中继：本机和其他设备里最近一次的为准，大家用同一个 */
+  /** 手动指定的中继：本机和其他设备里最近一次的为准，大家用同一个。掉线也算，否则一对端断开就把全账号打回自动，中继来回切。 */
   _relayPref() {
     let best = { value: this.opts.relay?.pref || 'auto', at: Number(this.opts.relay?.prefAt) || 0 };
     for (const d of this.directory.list()) {
-      if (d.self || !d.online) continue;
+      if (d.self) continue;
       const p = d.descriptor?.relay?.pref;
       if (p && Number(p.at) > best.at) best = { value: String(p.value), at: Number(p.at) };
     }
@@ -498,14 +498,19 @@ class MeshNode extends EventEmitter {
     }
     // 已经直连着那台：直接把这条当中继用（同一台设备上不能有两条连接）
     const existing = this.links.get(pick.target);
-    if (existing && !existing.closed) { this._setUplink(existing, pick.target); return; }
+    if (existing && !existing.closed) { this._relayHoldUntil = 0; this._setUplink(existing, pick.target); return; }
+    // 官方兜底还通着，手里又没有到这台的连接：先别拨。每几秒拨一次会把对端上现有的连接挤掉，人就反复掉线。
+    if (this.uplinkTarget === 'official' && this.official && !this.official.closed && this._relayHoldUntil > Date.now()) return;
     for (const addr of pick.addrs || []) {
       const link = await this._dial(addr).catch(() => null);
-      if (link && link.info?.device_id === pick.target) { this._setUplink(link, pick.target); return; }
+      if (link && link.info?.device_id === pick.target) { this._relayHoldUntil = 0; this._setUplink(link, pick.target); return; }
       if (link && !this.links.has(link.info?.device_id)) link.close();
     }
-    // 自己的中继暂时连不上：已经在用官方兜底就先留着，否则才去连
-    if (this.uplinkTarget === 'official' && this.official && !this.official.closed) return;
+    // 自己的中继暂时连不上：已经在用官方兜底就先留着，过一会儿再试，否则才去连
+    if (this.uplinkTarget === 'official' && this.official && !this.official.closed) {
+      this._relayHoldUntil = Date.now() + RELAY_CHECK_MS * 2;
+      return;
+    }
     this._dropUplink();
     const ok = await this._useOfficialFallback();
     if (!ok) {
@@ -701,10 +706,14 @@ class MeshNode extends EventEmitter {
     const id = info.device_id;
     if (!id || id === this.deviceId) { link.close(); throw new Error('不是另一台设备'); }
     const prev = this.links.get(id);
-    if (prev && !prev.closed) { link.close(); return prev; }
+    // 先占住这条新连接。后拨通的会把对端上一条挤掉，这时关掉新的、留旧的，两条就都没了。
     link.direct = true;
     this.links.set(id, link);
     link.peers.add(id);
+    if (prev && prev !== link && !prev.closed) {
+      prev.replaced = true;
+      try { prev.close(); } catch { /* 已经断了 */ }
+    }
     this.log(`[mesh] 直连 ${this._label(id)}（${addr}）`);
     this._greet(id);
     return link;
@@ -1087,6 +1096,7 @@ class MeshNode extends EventEmitter {
   /** 改手动指定的中继：记下时间，经描述发给其他设备，大家都换过去 */
   setRelayPref(value) {
     this.opts.relay = { ...(this.opts.relay || {}), pref: value || 'auto', prefAt: Date.now() };
+    this._relayHoldUntil = 0;
     return this.tick();
   }
 

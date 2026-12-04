@@ -154,3 +154,19 @@ test('自动时自己的设备优先，指定官方中转时用官方', () => {
   chosen.directory.applyPresence({}, peer);
   assert.strictEqual(chosen._pickRelay().target, 'official', '手动指定官方中转');
 });
+
+test('对端掉线后仍沿用它同步过来的中继选择，避免一断开就改回自动', () => {
+  const dev = device('pref', 'p-a', '3');
+  const n = new MeshNode({
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: false, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    relay: { pref: 'auto', prefAt: 1 },
+  });
+  n.directory.applyPresence({}, {
+    device_id: 'p-b', name: 'macbookair', seq: 1,
+    relay: { enabled: true, addrs: ['127.0.0.1:9'], verified: true, pref: { value: 'official', at: 50 } },
+  });
+  n.directory.markOffline('p-b');
+  assert.strictEqual(n._relayPref().value, 'official');
+  assert.strictEqual(n._pickRelay().target, 'official', '掉线不应把全账号打回自动');
+});

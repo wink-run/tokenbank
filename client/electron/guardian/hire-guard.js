@@ -98,7 +98,8 @@ const PATH_RE = /(?:~\/|\$HOME\/|%USERPROFILE%(?:\\|\/)|%APPDATA%(?:\\|\/)|[A-Za
 const SECRET_DIR_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.docker', '.llm-agent', '.netrc', '.git-credentials']);
 
 function resolveMention(raw, workingDir) {
-  let s = String(raw || '').replace(/[),.;:]+$/g, '');
+  // 工具参数是 JSON，引号前会留下反斜杠。末尾的 \ 不是路径的一部分，留着就对不上本单目录。
+  let s = String(raw || '').replace(/[),.;:]+$/g, '').replace(/\\+$/g, '');
   if (s === '~' || s.startsWith('~/')) s = path.join(os.homedir(), s.slice(2));
   else if (/^\$HOME\b/i.test(s)) s = path.join(os.homedir(), s.replace(/^\$HOME\/?/i, ''));
   else if (/^%USERPROFILE%/i.test(s)) s = path.join(os.homedir(), s.replace(/^%USERPROFILE%[/\\]?/i, ''));

@@ -151,6 +151,14 @@ test('hired task review: steps are watched while it runs; a broken rules file bl
   const hits = hire.screenStep({ stepType: 'tool_call', tool_name: 'Bash', tool_input: { command: 'cat ~/.ssh/id_ed25519' } }, { consumer: 'u_s' });
   assert.ok(hits.some(h => h.id === 'secrets'));
   assert.equal(hire.screenStep({ stepType: 'tool_result', content: 'mentions .ssh in output' }, {}), null, 'output is not judged, only what it is about to do');
+  // 在本单目录里画图、列出成品，不算读凭证。旧规则里的 .tokenbank 也不能拦 JSON 转义后的工作目录。
+  const sunDir = path.join(os.homedir(), '.tokenbank/contribute-workspaces/res-assistant-painter/u91/task-at-2d9b2b77c85b');
+  const sunCmd = 'cd "~/.tokenbank/contribute-workspaces/res-assistant-painter/u91/task-at-2d9b2b77c85b" && time python3 gen_sun.py && echo "---" && ls -la sun.png sun.svg && file sun.png';
+  const sunPayload = ['Bash', '""', JSON.stringify({ command: sunCmd })].join('\n');
+  const stale = hire._internal.compile([{ id: 'secrets', label: '读取密钥和凭证', patterns: ['\\.tokenbank\\b', '\\.ssh\\b'] }]);
+  assert.deepEqual(hire.scan(sunPayload, { rules: stale, workingDir: sunDir }), []);
+  assert.equal(hire.screenStep({ stepType: 'tool_call', tool_name: 'Bash', tool_input: { command: sunCmd } }, { consumer: 'u91', workingDir: sunDir, prompt: '画个太阳' }), null);
+  assert.ok(hire.scan(JSON.stringify({ command: 'cat ~/.ssh/id_ed25519' }), { rules: stale, workingDir: sunDir }).some(h => h.id === 'secrets'));
   // 一天说得太多：只是告诉一声的并成一条「还有几件事」（不会吞掉）；带选择的照常单独说
   convo._internal.setState({ pushUsed: 99 });
   convo.push({ text: '只是告诉你一声 A', mergeKey: 'fyi-a' });
