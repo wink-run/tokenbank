@@ -149,7 +149,7 @@ export function remoteOnly(devices, kind, localIds) {
 export function remoteProviders(devices) {
   const out = [];
   for (const d of devices || []) {
-    if (d.self || !d.accepts?.model_requests) continue;
+    if (d.self) continue;
     for (const p of d.providers || []) {
       out.push({ key: `${d.device_id}:${p.id}`, id: p.id, name: p.name, type: p.type, models: p.models,
         device: { label: deviceLabel(d), self: false, online: !!d.online, device_id: d.device_id } });

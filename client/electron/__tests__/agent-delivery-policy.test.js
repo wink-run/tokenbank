@@ -17,6 +17,7 @@ test('内置 CLI id 直接认出，不因列表缓存报未知', async () => {
   assert.equal(agentExecutor.canonicalBuiltinAgentId('app:claude-code'), 'claude-code');
   assert.equal(agentExecutor.canonicalBuiltinAgentId('community:claude-code@ada'), '');
   assert.equal(await agentExecutor.resolveAgentId('claude-code'), 'claude-code');
+  assert.equal(await agentExecutor.resolveAgentId('mine:claude-code@49gateway'), 'mine:claude-code@49gateway');
 });
 
 test('DELIVERY_POLICY forbids paste-script and internal cache paths', () => {

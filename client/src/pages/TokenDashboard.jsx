@@ -15,6 +15,7 @@ import { getReportedDeviceId, requestAccountsHeartbeat } from '../hooks/useDevic
 import { renameDevice, deviceNameError } from '../api/deviceName';
 import SelfDeviceSettings from '../components/SelfDeviceSettings';
 import DeviceConnectionMap, { DeviceConnectionMapLoading } from '../components/DeviceConnectionMap';
+import { useMeshDevices } from '../api/meshDevices';
 import { isAppIcon, appIconSvg } from '../lib/appIcons';
 
 /** 从云端拉取各设备聚合盘点；失败时回退本机数据，并合并订阅折算 + 按量费用 */
@@ -674,13 +675,15 @@ function isCurrentDevice(device, currentId) {
   return ids.includes(currentId);
 }
 
-/** 连接图里的一张设备卡片：名字、版本、系统和设备号、今日调用，带改名 / 移除。高度固定，线才对得上 */
-function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', editing = false, onRename, onRemove, t }) {
-  const name = d ? formatDeviceTitle(d) : title;
+/** 连接图里的一张设备卡片：名字、版本、地址、系统和设备号、今日调用，带改名 / 移除。高度固定，线才对得上 */
+function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', meshName = '', platform = '', version = '', editing = false, onRename, onRemove, t }) {
+  const name = (d && formatDeviceTitle(d)) || meshName || title;
   const on = d ? (self ? true : (online ?? !!d.online)) : !!online;
   const ids = d ? (d.device_ids?.length ? d.device_ids : [d.device_id]).filter(Boolean).join(' · ') : '';
+  const plat = formatLegacyPlatform(d?.platform || platform);
+  const ver = d?.version || version;
   return (
-    <div className={`h-[76px] flex items-center gap-2 px-2.5 rounded-xl border min-w-0 ${self}
+    <div className={`h-[100px] flex items-center gap-2 px-2.5 rounded-xl border min-w-0 ${self
       ? 'bg-blue-50/70 border-blue-200 dark:bg-blue-950/30 dark:border-blue-800'
       : editing ? 'bg-white border-blue-300 dark:bg-zinc-800 dark:border-blue-700'
         : 'bg-white border-zinc-200 dark:bg-zinc-800/60 dark:border-zinc-700'} ${on ? '' : 'opacity-70'}`}>
@@ -688,21 +691,23 @@ function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', edit
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${on ? 'bg-green-500' : 'bg-zinc-400'}`} />
-          <span className="text-sm font-medium text-zinc-800 dark:text-zinc-100 truncate">{name}</span>
+          <span className="text-sm font-medium text-zinc-800 dark:text-zinc-100 break-words" title={name}>{name}</span>
           {self && <span className="shrink-0 text-[10px] leading-4 px-1.5 rounded-full bg-zinc-200/80 dark:bg-zinc-600 text-zinc-600 dark:text-zinc-200">{t('profile.thisDevice')}</span>}
-          {d?.version && <span className="text-[11px] text-zinc-400 shrink-0">v{d.version}</span>}
+          {ver && <span className="text-[11px] text-zinc-400 shrink-0">v{ver}</span>}
         </div>
-        {ip && <div className="font-mono text-[11px] leading-4 text-zinc-400 truncate" title={ip}>{ip}</div>}
-        <div className="flex items-center gap-2 mt-0.5 min-w-0 text-[11px] text-zinc-400">
-          {d && <span className="truncate shrink-0 max-w-[40%]">{formatLegacyPlatform(d.platform)}</span>}
-          {/* 设备号：两台同名 Mac 才能对上是不是同一条记录 */}
-          {ids && <span className="font-mono text-[10px] truncate">{ids}</span>}
-          {serving > 0 && <span className="shrink-0">{t('profile.conn.serving', { n: serving })}</span>}
-          {d && d.today_calls > 0 && <span className="shrink-0">{t('profile.todayCalls', { n: d.today_calls })}</span>}
-        </div>
+        {ip && <div className="font-mono text-[11px] leading-4 text-zinc-400 break-all" title={ip}>{ip}</div>}
+        {plat && <div className="text-[11px] leading-4 text-zinc-400 break-words" title={plat}>{plat}</div>}
+        {/* 设备号一行，今日用量另起一行，避免挤在一起被拆开 */}
+        {ids && <div className="font-mono text-[10px] leading-4 text-zinc-400 truncate" title={ids}>{ids}</div>}
+        {(serving > 0 || (d && d.today_calls > 0)) && (
+          <div className="flex items-center gap-2 text-[11px] leading-4 text-zinc-400">
+            {serving > 0 && <span className="shrink-0">{t('profile.conn.serving', { n: serving })}</span>}
+            {d && d.today_calls > 0 && <span className="shrink-0">{t('profile.todayCalls', { n: d.today_calls })}</span>}
+          </div>
+        )}
       </div>
       {onRename && (
-        <button type="button" onClick={onRename} className="shrink-0 text-xs text-blue-600 dark:text-blue-400 hover:underline px-1">
+        <button type="button" onClick={onRename} className="shrink-0 whitespace-nowrap text-xs text-blue-600 dark:text-blue-400 hover:underline px-1">
           {t('dashboard.rename')}
         </button>
       )}
@@ -722,6 +727,8 @@ function DevicesSection() {
   const [currentId, setCurrentId] = useState(() => getReportedDeviceId());
   const [renaming, setRenaming] = useState(null);   // { key, id, draft, error, saving }
   const [tick, setTick] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const mesh = useMeshDevices();
 
   useEffect(() => {
     let alive = true;
@@ -773,9 +780,22 @@ function DevicesSection() {
     } catch {}
   }
 
+  async function refreshDevices() {
+    setRefreshing(true);
+    setTick((n) => n + 1);
+    try { await mesh.refresh(); } catch { /* 连接图下次轮询再补 */ }
+    setRefreshing(false);
+  }
+
   return (
     <section id="devices" className={`${PROFILE_CARD} p-5 space-y-3 scroll-mt-3`}>
-      <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('profile.devicesTitle')}</h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('profile.devicesTitle')}</h2>
+        <button type="button" onClick={refreshDevices} disabled={refreshing}
+          className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">
+          {refreshing ? t('profile.devicesRefreshing') : t('profile.devicesRefresh')}
+        </button>
+      </div>
       {/* 本机：批准新设备、设备网络、接活、开放模型、中转、工作区 */}
       <div className="tb-soft-tile rounded-xl px-3 py-3 space-y-2">
         <p className="m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t('profile.thisDeviceSettings')}</p>
@@ -789,19 +809,21 @@ function DevicesSection() {
       )}
       {/* 我的设备和它们现在怎么连：一张图，不另外列表（卡片上改名 / 移除） */}
       {devices && devices.length > 0 && (
-        <div className="tb-soft-tile rounded-xl px-3 py-3 space-y-2 overflow-x-auto">
+        <div className="tb-soft-tile rounded-xl px-3 py-3 space-y-2 min-w-0 overflow-x-hidden">
           <DeviceConnectionMap
             devices={devices}
             isSelf={(d) => isCurrentDevice(d, currentId)}
             titleOf={formatDeviceTitle}
             onCleanStale={async (list) => { for (const d of list) await handleRemove(d); }}
-            renderSelf={(d, { serving, ip }) => (
-              <DeviceCard d={d} title={t('profile.thisDevice')} self serving={serving} ip={ip} t={t}
+            renderSelf={(d, info) => (
+              <DeviceCard d={d} title={t('profile.thisDevice')} self serving={info.serving} ip={info.ip}
+                meshName={info.meshName} platform={info.platform} version={info.version} t={t}
                 editing={!!d && renaming?.key === d.device_id}
                 onRename={d ? () => setRenaming({ key: d.device_id, id: d.device_id, self: true, title: formatDeviceTitle(d), draft: '', error: '', saving: false }) : null} />
             )}
             renderCard={(r) => (
-              <DeviceCard d={r.device} title={r.title} online={r.online} ip={r.m?.ip || ''} t={t}
+              <DeviceCard d={r.device} title={r.title} online={r.online} ip={r.m?.ip || ''}
+                meshName={r.m?.label || r.m?.name || ''} platform={r.m?.platform || ''} version={r.m?.version || ''} t={t}
                 editing={!!r.device && renaming?.key === r.key}
                 onRename={r.device ? () => setRenaming({ key: r.key, id: r.device.device_id, self: false, title: r.title, draft: '', error: '', saving: false }) : null}
                 onRemove={r.device && !r.online ? () => handleRemove(r.device) : null} />

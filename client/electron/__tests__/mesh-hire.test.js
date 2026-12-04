@@ -38,6 +38,9 @@ async function setup() {
   const worker = mk(W);
   await hirer.start();
   await worker.start();
+  // 个人组网不再自动连官方。雇佣协议仍可用这条临时连接，测试里两边按需连上
+  await hirer._ensureOfficial();
+  await worker._ensureOfficial();
   await wait(() => hirer.official && worker.official);
   const ticket = (over = {}) => identity.issueHireTicket(issuer, {
     tid: 'at-1', aid: 'claude-code', sub: H.userId, hd: H.deviceId, he: H.endpointId,

@@ -663,6 +663,12 @@ class AgentExecutor extends EventEmitter {
     const raw = String(agentId || '').trim();
     if (!raw) throw new Error('缺少 agent_id');
 
+    // 我其他设备上的：mine:<智能体>@<设备>。列表在界面侧拼出来，本机名单里没有，按原样认
+    if (isMeshTarget(raw)) {
+      const parsed = require('./mesh/scheduler').parseMineHarness(raw);
+      if (parsed?.id) return parsed.device ? `mine:${parsed.id}@${parsed.device}` : `mine:${parsed.id}`;
+    }
+
     // 内置 CLI（claude-code 等）不依赖列表缓存。缓存里暂时没有时也不应报未知。
     const builtin = canonicalBuiltinAgentId(raw);
     if (builtin) return builtin;

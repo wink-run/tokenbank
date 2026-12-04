@@ -88,10 +88,9 @@ function getNode() { return node; }
 
 // ── 本机描述 ─────────────────────────────────────────────────────────────────
 
-/** 同时接几个其他设备派来的任务（max_tasks，默认 2，1–16） */
+/** 同时接几个其他设备派来的任务。固定 5 个，满了就派到别的设备 */
 function maxTasks() {
-  const n = Number(readConfig()?.max_tasks);
-  return Number.isInteger(n) && n >= 1 && n <= 16 ? n : 2;
+  return 5;
 }
 
 /** 本机负载：正在跑的智能体任务（不含派到别的设备的镜像） */
@@ -127,14 +126,12 @@ async function describeSelf() {
       }
     }
   } catch { /* 执行器不可用时只报模型 */ }
-  const accepts = { agent_tasks: cfg?.accept_agent_tasks !== false, model_requests: !!cfg?.accept_model_requests };
+  // 接活和本地模型都默认开着，没有单独开关。model_requests / agent_tasks 保持 true，旧版本还看这两个标记
+  const accepts = { agent_tasks: true, model_requests: true };
   out.accepts = accepts;
-  // 默认不把本机模型借给别的设备用，设备页打开后才上报
-  if (accepts.model_requests) {
-    try { out.models = require('../local-gateway').localModelNames(); } catch { out.models = []; }
-    try { out.providers = require('../local-gateway').localProviderSummary(); } catch { out.providers = []; }
-  }
-  if (!accepts.agent_tasks) { out.apps = []; out.assistants = []; out.externals = []; }
+  // 只上报跑在这台电脑上的（本机或局域网地址）。云端账户不经这里转发
+  try { out.models = require('../local-gateway').localModelNames({ hostedOnly: true }); } catch { out.models = []; }
+  try { out.providers = require('../local-gateway').localProviderSummary({ hostedOnly: true }); } catch { out.providers = []; }
   try { out.workspaces = workspaces.listPublic(meshDir()); } catch { out.workspaces = []; }
   // 设备名称：和交易页「设备名称」同一个字段（~/.llm-agent/config.json 的 name）。派活时 @名称 就认它
   out.aliases = [];
@@ -150,7 +147,7 @@ async function describeSelf() {
 const saved = { gatewayPort: null, publicListen: true, log: null };
 let cloud = null;            // MeshCloud：登录后才有
 let cloudTimer = null;
-const cloudState = { lastSync: 0, error: '', peers: 0, awaitingApproval: false, pending: [] };
+const cloudState = { lastSync: 0, error: '', peers: 0, addressBook: [], awaitingApproval: false, pending: [] };
 let approvalTimer = null;
 // 设备列表平时不变，不必每分钟报地址。漏一轮也不该让云端把直连地址清掉（服务端保留 2 小时）
 const CLOUD_SYNC_MS = 30 * 60 * 1000;
@@ -285,13 +282,15 @@ async function cloudSync() {
     let peers = [];
     try { peers = await cloud.peers(); } catch (e) { errors.push(`地址簿：${e.message}`); }
     let n = 0;
+    const book = [];
     for (const p of peers) {
       rememberAddrs([p.device_id, p.endpoint_id], p.direct_addrs || []);
       if (!p.endpoint_id || p.endpoint_id === a.endpoint_id) continue;
       node.ensurePeer({ endpoint_id: p.endpoint_id, device_id: p.device_id, relay_url: p.relay_url, direct_addrs: p.direct_addrs || [], name: p.name }, 'cloud');
+      book.push({ name: String(p.name || '').trim(), device_id: String(p.device_id || '') });
       n += 1;
     }
-    Object.assign(cloudState, { lastSync: Date.now(), error: errors.join('；'), peers: n });
+    Object.assign(cloudState, { lastSync: Date.now(), error: errors.join('；'), peers: n, addressBook: book });
     if (errors.length) logLine(`[mesh] 和云端同步有一步失败：${errors.join('；')}`);
     try { require('../agent-worker').refreshMeshHireCap(); } catch { /* 没开出租 */ }
   } catch (e) {
@@ -847,10 +846,7 @@ async function checkIncoming({ harnessId, workspace } = {}) {
     const self = await describeSelf();
     const all = [...self.apps, ...self.assistants, ...self.externals];
     const hit = all.find((a) => a.id === id);
-    if (!hit) {
-      if (!self.accepts?.agent_tasks) return { ok: false, message: '这台设备没打开「接我其他设备派来的活」' };
-      return { ok: false, message: `这台设备上没有 ${id}（没装或已经删了）` };
-    }
+    if (!hit) return { ok: false, message: `这台设备上没有 ${id}（没装或已经删了）` };
     if (hit.ready === false) return { ok: false, message: `${hit.name} 在这台设备上暂时跑不了：${hit.why}` };
   } catch { /* 查不了就不拦，照常执行 */ }
   return { ok: true };
@@ -1202,23 +1198,23 @@ function getSelfSettings() {
   const c = readConfig();
   const cloudInfo = {
     connected: !!cloud?.ready, last_sync: cloudState.lastSync || null, error: cloudState.error || null, peers: cloudState.peers,
+    address_book: cloudState.addressBook || [],
     awaiting_approval: !!cloudState.awaitingApproval, pending: pendingDevices(),
   };
   // can_enable：登录了就能一键开（证书自动领）；没登录时要有手写的证书
   if (!c || !c.enabled) return { enabled: false, can_enable: !!cloud?.ready || !!c?.cert, cloud: cloudInfo };
   const ws = workspaces.read(meshDir());
+  try { workspaces.ensureBuiltinDefault(); } catch { /* 建不了目录时仍把路径显示出来 */ }
   return {
     enabled: true,
     running: !!node,
-    accept_agent_tasks: c.accept_agent_tasks !== false,
-    accept_model_requests: !!c.accept_model_requests,
-    max_tasks: maxTasks(),
     load: selfLoad(),
     // 中继：本机当不当（auto / on / off）；用哪个（auto / official / 某台设备的 device_id），全账号同一个
     relay_mode: c.relay_mode || 'auto',
     relay_pref: node ? node.relayInfo().pref.value : (c.relay_pref || 'auto'),
     relay: node ? node.relayInfo() : null,
     default_workspace: ws.default || '',
+    builtin_workspace: { path: workspaces.BUILTIN_DISPLAY },
     workspaces: Object.entries(ws.workspaces).map(([name, w]) => {
       const p = workspaces.expandHome(w && w.path);
       let exists = false;
@@ -1231,7 +1227,7 @@ function getSelfSettings() {
   };
 }
 
-/** 改接活 / 开放模型 / 默认工作区；改完马上推给其他设备 */
+/** 改接活 / 中继 / 默认工作区；改完马上推给其他设备 */
 async function updateSelfSettings(patch = {}) {
   // 开关设备网络本身：开了就领证书、入网；关了就断开
   if (typeof patch.enabled === 'boolean') {
@@ -1253,8 +1249,6 @@ async function updateSelfSettings(patch = {}) {
   const c = readConfig();
   if (!c || !c.enabled) throw meshOff();
   const next = { ...c };
-  if (typeof patch.accept_agent_tasks === 'boolean') next.accept_agent_tasks = patch.accept_agent_tasks;
-  if (typeof patch.accept_model_requests === 'boolean') next.accept_model_requests = patch.accept_model_requests;
   if (patch.relay_mode !== undefined) {
     if (!['auto', 'on', 'off'].includes(patch.relay_mode)) throw Object.assign(new Error('relay_mode 只能是 auto、on、off'), { status: 400 });
     next.relay_mode = patch.relay_mode;
@@ -1267,16 +1261,27 @@ async function updateSelfSettings(patch = {}) {
     next.relay_pref = v;
     next.relay_pref_at = Date.now();
   }
-  if (patch.max_tasks !== undefined) {
-    const n = Number(patch.max_tasks);
-    if (!Number.isInteger(n) || n < 1 || n > 16) throw Object.assign(new Error('同时接的任务数要在 1 到 16 之间'), { status: 400 });
-    next.max_tasks = n;
-  }
   writeConfig(next);
   if (typeof patch.default_workspace === 'string') {
     const ws = workspaces.read(meshDir());
     const name = patch.default_workspace.trim();
     if (name && !ws.workspaces[name]) throw Object.assign(new Error(`没有工作区 ${name}`), { status: 404 });
+    ws.default = name;
+    workspaces.write(meshDir(), ws);
+  }
+  // 改当前默认目录的路径，不另加一条工作区
+  if (typeof patch.default_path === 'string') {
+    const raw = patch.default_path.trim();
+    if (!raw) throw Object.assign(new Error('缺少目录'), { status: 400 });
+    const abs = path.resolve(workspaces.expandHome(raw));
+    try { if (!fs.statSync(abs).isDirectory()) throw new Error(); } catch {
+      throw Object.assign(new Error(`目录不存在：${raw}`), { status: 400 });
+    }
+    const home = os.homedir();
+    const stored = abs === home ? '~' : abs.startsWith(home + path.sep) ? '~' + abs.slice(home.length) : abs;
+    const ws = workspaces.read(meshDir());
+    let name = ws.default && ws.workspaces[ws.default] ? ws.default : 'default';
+    ws.workspaces[name] = { path: stored };
     ws.default = name;
     workspaces.write(meshDir(), ws);
   }
@@ -1325,12 +1330,12 @@ async function removeWorkspace(name) {
 
 function meshDirPath() { return meshDir(); }
 
-/** 降级链里的「我的设备」层：每台开放了模型的在线设备一个虚拟源 */
+/** 降级链里的「我的设备」层：每台报了本地模型的在线设备一个虚拟源 */
 function meshProviders() {
   if (!node) return [];
   const out = [];
   for (const d of node.directory.list()) {
-    if (d.self || !d.online || !d.descriptor?.accepts?.model_requests) continue;
+    if (d.self || !d.online) continue;
     const models = d.descriptor?.models || [];
     if (!models.length) continue;
     const label = deviceLabel(d);

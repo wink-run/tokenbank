@@ -4175,6 +4175,8 @@ async function route(model, reqPath, body, res, callerKey, skipP2P = false, user
   // 还没配任何供给源时 enabledProviders 会抛错：这时也可能有我的其他设备能做
   let ownProviders = [];
   try { ownProviders = enabledProviders(); } catch { ownProviders = []; }
+  // 别的设备转来的：云端模型让它自己调，这里只代跑本机或局域网里的模型
+  if (extra.meshFrom) ownProviders = ownProviders.filter(providerHostedHere);
   const allEnabled = withMeshProviders(ownProviders, callerKey).filter(p => !skipP2P || p.type !== 'p2p');
   const modelMatch = { strict: skipP2P }; // 贡献节点 P2P hop：禁止空 models 列表兜底匹配
 
@@ -4922,13 +4924,19 @@ function handleRequest(req, res) {
   });
 }
 
-/** 设备网络用：本机直连供给源（不含社区 P2P）能服务的对话模型名 */
-function localModelNames() {
+/** 地址在本机或局域网：模型跑在这台电脑上，别的设备自己访问不到，才值得经设备网络转过去 */
+function providerHostedHere(p) {
+  return !!(p && p.base_url && _LOCAL_URL.test(String(p.base_url)) && p.type !== 'p2p' && p.type !== 'mesh');
+}
+
+/** 设备网络用：本机直连供给源（不含社区 P2P）能服务的对话模型名。hostedOnly 时只留跑在这台电脑上的 */
+function localModelNames(opts = {}) {
   const names = new Set();
   let list = [];
   try { list = enabledProviders(); } catch { list = []; }
   for (const p of list) {
     if (p.type === 'p2p' || p.type === 'mesh') continue;
+    if (opts.hostedOnly && !providerHostedHere(p)) continue;
     for (const m of p.models || []) {
       if (m && typeof m === 'object' && (m.type === 'image' || m.type === 'embedding')) continue;
       const id = typeof m === 'string' ? m : (m && (m.name || m.id));
@@ -4939,12 +4947,13 @@ function localModelNames() {
 }
 
 /** 设备网络：本机开放给其他设备的模型供给源（只有名字、类型和模型数，不带地址和密钥） */
-function localProviderSummary() {
+function localProviderSummary(opts = {}) {
   let list = [];
   try { list = enabledProviders(); } catch { list = []; }
   const out = [];
   for (const p of list) {
     if (!p || p.type === 'p2p' || p.type === 'mesh') continue;
+    if (opts.hostedOnly && !providerHostedHere(p)) continue;
     const models = (p.models || []).filter((m) => !(m && typeof m === 'object' && (m.type === 'image' || m.type === 'embedding')));
     out.push({ id: String(p.id || p.name || ''), name: String(p.name || p.id || ''), type: String(p.type || ''), models: models.length });
   }

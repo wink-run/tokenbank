@@ -1,9 +1,10 @@
-// 设置页「我的设备」里的本机设置：批准新设备、接不接我其他设备派来的活、开不开放本机模型、中转、工作区（名字 → 本机目录）。
+// 设置页「我的设备」里的本机设置：批准新设备、中转、工作区（名字 → 本机目录）。
+// 其他设备派来的活默认就接，同时最多 5 个。跑在这台电脑上的模型默认共享。都没有单独开关。
 // 只在本机改；其他设备只看到工作区的名字，看不到路径。
 import React, { useCallback, useEffect, useState } from 'react';
 import { useLang } from '../store/lang';
 import { useAuth } from '../store';
-import { getSelfSettings, updateSelfSettings, addWorkspace, removeWorkspace, useMeshDevices, decidePendingDevice } from '../api/meshDevices';
+import { getSelfSettings, updateSelfSettings, removeWorkspace, useMeshDevices, decidePendingDevice } from '../api/meshDevices';
 
 function Toggle({ on, disabled, onChange, label, hint }) {
   return (
@@ -17,9 +18,18 @@ function Toggle({ on, disabled, onChange, label, hint }) {
   );
 }
 
+/** 这条选择有没有已经落到现在的通路上。自动和「不转发」改完设置就算完成 */
+function relaySettled(value, using, selfId) {
+  if (!value || value === 'auto' || value === 'off') return true;
+  if (value === 'official') return using === 'official';
+  if (selfId && value === selfId) return using === 'self';
+  return using === value;
+}
+
 /**
- * 中转只留一个选择：自动、某一台（含本机）、官方，或本机不参与。
- * 「用哪台」和「本机帮不帮忙」合成一次提交，避免两个都叫「自动」的下拉。
+ * 中转：自动、某一台（含本机）、官方中转，或本机不参与。
+ * 官方和自己的设备同一类选项，自动时自己的设备优先。
+ * 切换先改下拉并写出「正在改为 / 已改为」，避免请求没回来时看起来没选中。
  */
 function RelayControls({ s, mesh, busy, t, run }) {
   const relay = s.relay || {};
@@ -27,17 +37,34 @@ function RelayControls({ s, mesh, busy, t, run }) {
   const mode = s.relay_mode || 'auto';
   const selfId = mesh.self?.device_id || '';
   const choice = mode === 'off' ? 'off' : pref;
+  const [draft, setDraft] = useState(null);
+  const [ack, setAck] = useState(null);
+  const shown = draft || choice;
   const options = [];
   if (selfId) options.push({ id: selfId, label: t('mesh.self') });
   for (const d of mesh.others) {
     if (d.device_id === selfId) continue;
-    if (d.relay?.enabled || d.device_id === pref) options.push({ id: d.device_id, label: d.label + (d.online ? '' : ` · ${t('mesh.statusOffline')}`) });
+    if (d.relay?.enabled || d.device_id === pref || d.device_id === shown) options.push({ id: d.device_id, label: d.label + (d.online ? '' : ` · ${t('mesh.statusOffline')}`) });
   }
-  if (choice !== 'auto' && choice !== 'official' && choice !== 'off' && !options.some((o) => o.id === choice)) {
-    options.push({ id: choice, label: choice });
+  if (shown !== 'auto' && shown !== 'official' && shown !== 'off' && !options.some((o) => o.id === shown)) {
+    options.push({ id: shown, label: shown });
   }
-  const using = relay.using === 'self' ? t('mesh.self') : relay.using_label;
-  const serving = (relay.serving || []).length;
+  const labelOf = (value) => {
+    if (value === 'auto') return t('mesh.settings.relayAuto');
+    if (value === 'official') return t('mesh.settings.relayOfficial');
+    if (value === 'off') return t('mesh.settings.relayOff');
+    return options.find((o) => o.id === value)?.label || value;
+  };
+  const live = mesh.relay || relay;
+  const using = live.using === 'self' ? t('mesh.self') : live.using === 'official' ? t('mesh.settings.relayOfficial') : live.using_label;
+  const settled = relaySettled(ack || shown, live.using, selfId);
+  const serving = (live.serving || relay.serving || []).length;
+  // 已经连上后，「已改为」再留几秒，然后回到「现在用」
+  useEffect(() => {
+    if (!ack || !relaySettled(ack, live.using, selfId)) return undefined;
+    const timer = setTimeout(() => setAck(null), 4000);
+    return () => clearTimeout(timer);
+  }, [ack, live.using, selfId]);
   const apply = (value) => {
     if (value === 'off') return updateSelfSettings({ relay_mode: 'off', relay_pref: 'auto' });
     if (value === 'auto') return updateSelfSettings({ relay_mode: 'auto', relay_pref: 'auto' });
@@ -46,18 +73,36 @@ function RelayControls({ s, mesh, busy, t, run }) {
     if (selfId && value === selfId) return updateSelfSettings({ relay_mode: 'on', relay_pref: selfId });
     return updateSelfSettings({ relay_mode: 'auto', relay_pref: value });
   };
+  const onPick = (value) => {
+    if (!value || value === shown) return;
+    setAck(null);
+    setDraft(value);
+    run(() => apply(value)).then((ok) => {
+      if (ok) setAck(value);
+      setDraft(null);
+    });
+  };
+  const name = labelOf(draft || ack || shown);
+  const status = draft
+    ? t('mesh.settings.relaySwitching', { name })
+    : ack
+      ? (settled ? t('mesh.settings.relaySwitched', { name }) : t('mesh.settings.relaySwitchWait', { name }))
+      : '';
   return (
     <label className="inline-flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-300" title={t('mesh.settings.relayHint')}>
       {t('mesh.settings.relay')}
-      <select value={choice} disabled={busy} onChange={(e) => run(() => apply(e.target.value))}
+      <select value={shown} disabled={busy} onChange={(e) => onPick(e.target.value)}
         className="tb-soft-field text-xs px-1.5 py-0.5 rounded-md max-w-[11rem]">
         <option value="auto">{t('mesh.settings.relayAuto')}</option>
         {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
         <option value="official">{t('mesh.settings.relayOfficial')}</option>
         <option value="off">{t('mesh.settings.relayOff')}</option>
       </select>
-      {choice !== 'off' && using && <span className="text-zinc-400 dark:text-zinc-500">{t('mesh.settings.relayUsing', { name: using })}</span>}
-      {relay.unavailable && <span className="text-amber-600 dark:text-amber-400">{t('mesh.settings.relayUnavailable')}</span>}
+      {status && (
+        <span className={draft || !settled ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}>{status}</span>
+      )}
+      {!status && shown !== 'off' && using && <span className="text-zinc-400 dark:text-zinc-500">{t('mesh.settings.relayUsing', { name: using })}</span>}
+      {!draft && live.unavailable && <span className="text-amber-600 dark:text-amber-400">{t('mesh.settings.relayUnavailable')}</span>}
       {serving > 0 && <span className="text-violet-600 dark:text-violet-300">{t('mesh.settings.relayServing', { n: serving })}</span>}
     </label>
   );
@@ -70,17 +115,23 @@ export default function SelfDeviceSettings() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [wsOpen, setWsOpen] = useState(false);
-  const [draft, setDraft] = useState({ path: '', name: '' });
+  const [bookOpen, setBookOpen] = useState(false);
+  const [pathDraft, setPathDraft] = useState('');
   const mesh = useMeshDevices();
 
   const load = useCallback(async () => { setS(await getSelfSettings()); }, []);
   useEffect(() => { load(); }, [load]);
+  // 打开或保存之后，输入框跟当前默认目录，改的是这一条而不是再加一条
+  useEffect(() => {
+    if (!s?.enabled) return;
+    const cur = (s.workspaces || []).find((w) => w.default);
+    setPathDraft(cur?.path || s.builtin_workspace?.path || '~/.tokenbank/mesh-workspaces/default');
+  }, [s]);
 
   const run = async (fn) => {
     setBusy(true); setErr('');
-    try { setS(await fn()); } catch (e) { setErr(e.message || String(e)); }
-    setBusy(false);
-    mesh.refresh();
+    try { setS(await fn()); return true; } catch (e) { setErr(e.message || String(e)); return false; }
+    finally { setBusy(false); mesh.refresh(); }
   };
 
   if (!s) return null;
@@ -104,6 +155,9 @@ export default function SelfDeviceSettings() {
     : peersOnline ? ''
       : (user ? t('mesh.settings.cloudSignedIn') : t('mesh.settings.cloudLocal'));
   const workspaces = s.workspaces || [];
+  const current = workspaces.find((w) => w.default);
+  const builtinPath = s.builtin_workspace?.path || '~/.tokenbank/mesh-workspaces/default';
+  const effectivePath = current?.path || builtinPath;
   const known = new Set(workspaces.map((w) => w.path));
   const recent = (s.recent || []).filter((p) => !known.has(p) && !workspaces.some((w) => p.endsWith(w.path.replace(/^~/, ''))));
 
@@ -126,41 +180,62 @@ export default function SelfDeviceSettings() {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Toggle on disabled={busy} label={t('mesh.settings.network')} hint={t('mesh.settings.networkHint')}
           onChange={() => run(() => updateSelfSettings({ enabled: false }))} />
-        <Toggle on={s.accept_agent_tasks} disabled={busy} label={t('mesh.settings.acceptTasks')} hint={t('mesh.settings.acceptTasksHint')}
-          onChange={(v) => run(() => updateSelfSettings({ accept_agent_tasks: v }))} />
-        {s.accept_agent_tasks && (
-          <label className="inline-flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-300" title={t('mesh.settings.maxTasksHint')}>
-            {t('mesh.settings.maxTasks')}
-            <select value={s.max_tasks || 2} disabled={busy} onChange={(e) => run(() => updateSelfSettings({ max_tasks: Number(e.target.value) }))}
-              className="tb-soft-field text-xs px-1.5 py-0.5 rounded-md">
-              {[1, 2, 3, 4, 6, 8].map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
-            {s.load?.running > 0 ? <span className="text-zinc-400 dark:text-zinc-500">{t('mesh.settings.running', { n: s.load.running })}</span> : null}
-          </label>
-        )}
-        <Toggle on={s.accept_model_requests} disabled={busy} label={t('mesh.settings.shareModels')} hint={t('mesh.settings.shareModelsHint')}
-          onChange={(v) => run(() => updateSelfSettings({ accept_model_requests: v }))} />
         <RelayControls s={s} mesh={mesh} busy={busy} t={t} run={run} />
         <button type="button" onClick={() => setWsOpen((v) => !v)} aria-expanded={wsOpen}
           className="text-xs text-blue-600 dark:text-blue-400 hover:underline">
-          {t('mesh.settings.workspaces', { n: workspaces.length })}
+          {t('mesh.settings.workspaces', { n: workspaces.filter((w) => !w.default).length ? workspaces.length : t('mesh.settings.wsBuiltin') })}
         </button>
-        {syncText ? (
+        {syncText && cloud.last_sync && !cloud.error ? (
+          <button type="button" onClick={() => setBookOpen((v) => !v)} aria-expanded={bookOpen}
+            className="text-[11px] text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-300 hover:underline">
+            {syncText}
+          </button>
+        ) : syncText ? (
           <span className={`text-[11px] ${cloud.connected && cloud.error ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-400 dark:text-zinc-500'}`}>{syncText}</span>
         ) : null}
         {err && <span className="text-[11px] text-red-500">{err}</span>}
       </div>
+      {bookOpen && cloud.last_sync && !cloud.error && (
+        <ul className="m-0 pl-0 list-none flex flex-col gap-1 max-w-2xl">
+          {(cloud.address_book || []).length === 0 ? (
+            <li className="text-[11px] text-zinc-400 dark:text-zinc-500">{(cloud.peers || 0) > 0 ? t('mesh.settings.cloudBookWait') : t('mesh.settings.cloudBookEmpty')}</li>
+          ) : (cloud.address_book || []).map((d) => (
+            <li key={d.device_id || d.name} className="text-xs text-zinc-600 dark:text-zinc-300 truncate" title={d.device_id || ''}>
+              {d.name || d.device_id}
+              {d.name && d.device_id ? <span className="ml-2 font-mono text-[10px] text-zinc-400">{d.device_id}</span> : null}
+            </li>
+          ))}
+        </ul>
+      )}
       {wsOpen && (
         <div className="tb-soft-tile rounded-xl px-3 py-2.5 flex flex-col gap-2 max-w-2xl">
           <p className="m-0 text-[11px] text-zinc-400 dark:text-zinc-500">{t('mesh.settings.wsHint')}</p>
-          {workspaces.length === 0 && <p className="m-0 text-xs text-zinc-400">{t('mesh.settings.wsEmpty')}</p>}
-          {workspaces.map((w) => (
+          <form className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const next = pathDraft.trim();
+              if (!next || next === effectivePath) return;
+              run(() => updateSelfSettings({ default_path: next }));
+            }}>
+            <span className="shrink-0 text-xs font-medium text-zinc-800 dark:text-zinc-100">{t('mesh.settings.wsBuiltin')}</span>
+            {recent.length > 0 && (
+              <select value="" disabled={busy} onChange={(e) => e.target.value && setPathDraft(e.target.value)}
+                className="tb-soft-field text-xs px-2 py-1.5 rounded-lg max-w-[14rem]" aria-label={t('mesh.settings.wsRecent')}>
+                <option value="">{t('mesh.settings.wsRecent')}</option>
+                {recent.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            )}
+            <input value={pathDraft} onChange={(e) => setPathDraft(e.target.value)} placeholder={t('mesh.settings.wsPathPh')}
+              className="tb-soft-field flex-1 min-w-[12rem] text-xs px-3 py-1.5 rounded-lg font-mono" />
+            <button type="submit" disabled={busy || !pathDraft.trim() || pathDraft.trim() === effectivePath}
+              className="min-h-[28px] px-3 rounded-lg text-xs font-medium bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-60">
+              {t('mesh.settings.wsAdd')}
+            </button>
+          </form>
+          {workspaces.filter((w) => !w.default).map((w) => (
             <div key={w.name} className="flex items-center gap-2 text-xs min-w-0">
-              <label className="inline-flex items-center gap-1 shrink-0 cursor-pointer" title={t('mesh.settings.wsDefaultHint')}>
-                <input type="radio" name="tb-ws-default" checked={w.default} disabled={busy}
-                  onChange={() => run(() => updateSelfSettings({ default_workspace: w.name }))} />
-                <span className="font-medium text-zinc-800 dark:text-zinc-100">{w.name}</span>
-              </label>
+              <button type="button" disabled={busy} onClick={() => run(() => updateSelfSettings({ default_workspace: w.name }))}
+                className="shrink-0 text-xs text-blue-600 dark:text-blue-400 hover:underline">{w.name}</button>
               <span className={`font-mono truncate min-w-0 ${w.exists ? 'text-zinc-500 dark:text-zinc-400' : 'text-red-500'}`} title={w.path}>
                 {w.path}{w.exists ? '' : ` · ${t('mesh.settings.wsMissing')}`}
               </span>
@@ -168,28 +243,6 @@ export default function SelfDeviceSettings() {
                 className="ml-auto shrink-0 text-[11px] text-zinc-400 hover:text-red-500">{t('mesh.settings.wsRemove')}</button>
             </div>
           ))}
-          <form className="flex flex-wrap items-center gap-2 pt-1 border-t border-zinc-100 dark:border-white/[0.06]"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!draft.path.trim()) return;
-              run(async () => { const r = await addWorkspace(draft.name.trim(), draft.path.trim()); setDraft({ path: '', name: '' }); return r; });
-            }}>
-            {recent.length > 0 && (
-              <select value="" disabled={busy} onChange={(e) => e.target.value && setDraft({ path: e.target.value, name: '' })}
-                className="tb-soft-field text-xs px-2 py-1.5 rounded-lg max-w-[14rem]" aria-label={t('mesh.settings.wsRecent')}>
-                <option value="">{t('mesh.settings.wsRecent')}</option>
-                {recent.map((p) => <option key={p} value={p}>{p}</option>)}
-              </select>
-            )}
-            <input value={draft.path} onChange={(e) => setDraft({ ...draft, path: e.target.value })} placeholder={t('mesh.settings.wsPathPh')}
-              className="tb-soft-field flex-1 min-w-[12rem] text-xs px-3 py-1.5 rounded-lg font-mono" />
-            <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder={t('mesh.settings.wsNamePh')}
-              className="tb-soft-field w-32 text-xs px-3 py-1.5 rounded-lg" />
-            <button type="submit" disabled={busy || !draft.path.trim()}
-              className="min-h-[28px] px-3 rounded-lg text-xs font-medium bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-60">
-              {t('mesh.settings.wsAdd')}
-            </button>
-          </form>
         </div>
       )}
     </div>

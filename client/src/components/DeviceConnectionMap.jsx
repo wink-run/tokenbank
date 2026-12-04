@@ -9,7 +9,7 @@ import React, { useState } from 'react';
 import { useLang } from '../store/lang';
 import { useMeshDevices } from '../api/meshDevices';
 
-const ROW = 92;          // 每台设备一行的高度（卡片高度固定，线才对得上）
+const ROW = 112;         // 每台设备一行的高度（卡片要放下名字、地址、系统、设备号，线才对得上）
 const LINK_W = 72;       // 这台电脑到标签之间画曲线的宽度
 const ADDR = { lan: 'lan', tailscale: 'tailscale', ipv6: 'ipv6', public: 'public' };
 const norm = (x) => String(x || '').trim().toLowerCase();
@@ -152,8 +152,14 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
     <div className="space-y-2 min-w-0">
     <div className="flex items-stretch min-w-0">
       {/* 这台电脑 */}
-      <div className="shrink-0 w-56 sm:w-64 flex items-center" style={{ minHeight: ROW }}>
-        <div className="w-full">{renderSelf?.(selfAcc || null, { serving, ip: self?.ip || '' })}</div>
+      <div className="w-64 sm:w-72 min-w-0 shrink flex items-center" style={{ minHeight: ROW }}>
+        <div className="w-full">{renderSelf?.(selfAcc || null, {
+          serving,
+          ip: self?.ip || '',
+          meshName: self?.label || self?.name || '',
+          platform: self?.platform || '',
+          version: self?.version || '',
+        })}</div>
       </div>
       {shown.length === 0 ? (
         <div className="flex items-center pl-4 text-xs text-zinc-400 dark:text-zinc-500">{t('profile.conn.empty')}</div>

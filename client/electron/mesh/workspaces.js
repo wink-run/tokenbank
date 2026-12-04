@@ -11,6 +11,19 @@ const { execFileSync } = require('child_process');
 
 function file(dir) { return path.join(dir, 'workspaces.json'); }
 
+const BUILTIN_DISPLAY = '~/.tokenbank/mesh-workspaces/default';
+
+/** 没单独设置工作区时用的专有目录，和出租共享一样放在 ~/.tokenbank 下，不落在家目录 */
+function builtinDefaultAbs() {
+  return path.join(os.homedir(), '.tokenbank', 'mesh-workspaces', 'default');
+}
+
+function ensureBuiltinDefault() {
+  const abs = builtinDefaultAbs();
+  fs.mkdirSync(abs, { recursive: true });
+  return abs;
+}
+
 function expandHome(p) {
   const s = String(p || '');
   if (s === '~') return os.homedir();
@@ -53,13 +66,13 @@ function listPublic(dir) {
 
 /**
  * 名字 → 本机路径。
- * 没传名字时用默认工作区；都没有返回 null（调用方决定用家目录还是报错）。
+ * 没传名字、也没有默认工作区时，用专有目录 ~/.tokenbank/mesh-workspaces/default。
  * 传了名字但没配，抛错。
  */
 function resolve(dir, name) {
   const cfg = read(dir);
   const wanted = String(name || '').trim() || cfg.default;
-  if (!wanted) return null;
+  if (!wanted) return ensureBuiltinDefault();
   const hit = cfg.workspaces[wanted];
   if (!hit || !hit.path) {
     const err = new Error(`这台设备没有工作区 ${wanted}`);
@@ -75,4 +88,4 @@ function resolve(dir, name) {
   return p;
 }
 
-module.exports = { read, write, listPublic, resolve, repoSlug, expandHome };
+module.exports = { read, write, listPublic, resolve, repoSlug, expandHome, ensureBuiltinDefault, BUILTIN_DISPLAY };

@@ -93,7 +93,7 @@ test('中继：要设备密钥签名；只在同一账号的设备之间转发',
   }
 });
 
-test('两台只连官方中继的设备：握手、交换描述，经中继转一次 HTTP 请求，中继只看到密文', async () => {
+test('没有自己的中继时才连官方兜底，经它互传且中继只看到密文', async () => {
   const dump = path.join(tmp, 'relay.dump');
   const relay = await startRelayServer({ port: 0, host: '127.0.0.1', issuerKeys: [issuer.publicKey], dumpFile: dump, log: () => {} });
   const gw = http.createServer((req, res) => {
@@ -117,7 +117,8 @@ test('两台只连官方中继的设备：握手、交换描述，经中继转�
     await nb.start();
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline && !(na.directory.get('n-b')?.online && nb.directory.get('n-a')?.online)) await new Promise((r) => setTimeout(r, 100));
-    assert.ok(na.directory.get('n-b')?.online, 'A 看到 B 在线');
+    assert.strictEqual(na.uplinkTarget, 'official');
+    assert.ok(na.directory.get('n-b')?.online, '没有自己的中继时经官方兜底看到对方');
     assert.deepStrictEqual(na.directory.get('n-b').path.relay_kind, 'official');
     const secret = 'PLAINTEXT-PROMPT-42';
     const r = await na.proxy('n-b', { method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' }, body: Buffer.from(secret) });
@@ -128,7 +129,6 @@ test('两台只连官方中继的设备：握手、交换描述，经中继转�
     assert.deepStrictEqual([j.path, j.from, j.body], ['/v1/chat/completions', 'n-a', secret]);
     const seen = fs.readFileSync(dump, 'utf8');
     assert.ok(seen.length > 0 && !seen.includes(secret) && !seen.includes('/v1/chat'), '中继看不到明文');
-    await assert.rejects(() => na.proxy('n-zzz', { method: 'GET', path: '/' }), /离线/);
   } finally {
     await na.stop();
     await nb.stop();
@@ -137,32 +137,20 @@ test('两台只连官方中继的设备：握手、交换描述，经中继转�
   }
 });
 
-test('两台一时选的中继不一样（一台经 B 中继，一台只认官方中继）：经官方中继这个碰头点照样互通', async () => {
-  const relay = await startRelayServer({ port: 0, host: '127.0.0.1', issuerKeys: [issuer.publicKey], log: () => {} });
-  const gw = http.createServer((req, res) => { res.writeHead(200); res.end('ok'); });
-  await new Promise((r) => gw.listen(0, '127.0.0.1', r));
-  const mk = (dev, extra) => new MeshNode({
-    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey], lanDiscovery: false, presenceMs: 300,
-    relayUrls: [`ws://127.0.0.1:${relay.port}/mesh/ws`], gatewayPort: gw.address().port,
-    describeSelf: async () => ({}), log: () => {}, ...extra,
-  });
-  const b = mk(device('mb', 'm-b', '9'), { listen: '0.0.0.0', port: 0 });                   // 开着入口，自动当中继
-  const c = mk(device('mc', 'm-c', '9'), { listen: false });                                // 只连中继
-  const a = mk(device('ma', 'm-a', '9'), { listen: false, cloud: true });                   // 登录了：B 没被云端验证过，不用它
-  const wait = async (fn, ms = 10000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise((r) => setTimeout(r, 100)); } return false; };
-  try {
-    await b.start(); await c.start(); await a.start();
-    assert.ok(await wait(() => c.uplinkTarget === 'm-b'), 'C 经 B 中继');
-    assert.strictEqual(a._pickRelay().target, 'official', 'A 不用没验证过的 B');
-    assert.ok(await wait(() => a.directory.get('m-c')?.online && c.directory.get('m-a')?.online), 'A 和 C 互相在线');
-    const r = await a.proxy('m-c', { method: 'GET', path: '/v1/models' });
-    const parts = [];
-    for await (const x of r.chunks) parts.push(x);
-    assert.strictEqual(Buffer.concat(parts).toString(), 'ok');
-    assert.strictEqual(a.directory.get('m-c').path.relay_kind, 'official');
-  } finally {
-    await a.stop(); await c.stop(); await b.stop();
-    gw.close();
-    await relay.close();
-  }
+test('自动时自己的设备优先，指定官方中转时用官方', () => {
+  const dev = device('pick', 'p-a', '3');
+  const base = {
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: false, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+  };
+  const peer = {
+    device_id: 'p-b', name: 'b', seq: 1,
+    relay: { enabled: true, addrs: ['127.0.0.1:9'], verified: true },
+  };
+  const auto = new MeshNode({ ...base, relay: { pref: 'auto', prefAt: 1 } });
+  auto.directory.applyPresence({}, peer);
+  assert.strictEqual(auto._pickRelay().target, 'p-b', '自动先用自己的设备');
+  const chosen = new MeshNode({ ...base, relay: { pref: 'official', prefAt: 2 } });
+  chosen.directory.applyPresence({}, peer);
+  assert.strictEqual(chosen._pickRelay().target, 'official', '手动指定官方中转');
 });

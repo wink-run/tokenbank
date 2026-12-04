@@ -3,11 +3,11 @@
 //
 // 设备之间只有一种通道：WebSocket。
 //   · 入口挂在网关已有端口的 /mesh/ws 上，不另开端口。开了中继时别的设备连进来，由这台转发。
-//   · 本机连出去：能直接连到对方就直连；连不到就经「我的中继」（我名下的某台设备，或官方中继），消息写上 to。
+//   · 本机连出去：能直接连到对方就直连；连不到就经我名下的一台设备中继，消息写上 to。
 //   · 两台设备之间端到端加密（keys.js），中继只看到密文。
-// 一个账号同一时间用同一个中继：手动指定的以最近一次为准，自动时大家挑同一台，都没有就用官方中继。
-// 另外每台都尝试挂一条到官方中继的空闲连接当「碰头点」：哪怕两台一时选的中继不一样（比如一台还没登录），也总能互相找到。
-// 这条连不上不影响服务：已经有自己的中继时，数据照旧先直连、再经那台设备，都不通才经官方中继。
+// 一个账号同一时间用同一个中继：手动指定的以最近一次为准，自动时大家挑同一台。
+// 官方中继和自己的设备是同一类通路，只是优先级更低：自动先用自己的设备，转不了才连官方。
+// 手动指定官方中转时就走官方。自己的设备通着时不占着官方连接。跨账号雇佣仍可按需连同一条。
 // 上层只用 proxy(device, httpRequest)：把一次 HTTP 请求交给那台设备的本机网关，接口和以前一样。
 'use strict';
 
@@ -232,7 +232,7 @@ class MeshNode extends EventEmitter {
     this.inbound = new Map();      // device_id → 连进来的连接（RelayHub 的 conn）
     this.uplink = null;            // 经我的哪台设备中继（Link）；用官方中继时为空
     this.uplinkTarget = null;      // 'official' | device_id | 'self'
-    this.official = null;          // 到官方中继的连接：一直挂着，当碰头点和最后的通路
+    this.official = null;          // 跨账号雇佣临时用。个人设备的数据不走这里，官方只做注册中心
     this.pending = new Map();      // req_id → 等对端响应
     this.serving = new Map();      // `${from}:${req_id}` → 本机正在处理
     this.knownPeers = new Map();   // 直连候选地址
@@ -437,7 +437,7 @@ class MeshNode extends EventEmitter {
     return best;
   }
 
-  /** 选中继：手动的那台；自动时在能当中继的设备里挑 device_id 最小的（大家算出来是同一台）；都没有用官方中继 */
+  /** 选中继：手动指定的那台（含官方）；自动时自己的设备优先，没有才用官方 */
   _pickRelay() {
     const cands = [];
     if (this.relayActive()) cands.push({ device_id: this.deviceId, self: true, addrs: [] });
@@ -448,31 +448,54 @@ class MeshNode extends EventEmitter {
     }
     const pref = this._relayPref();
     if (pref.value === 'official') return { target: 'official', pref };
+    let missed = null;
     if (pref.value && pref.value !== 'auto') {
       const hit = cands.find((c) => c.device_id === pref.value);
-      return hit ? { target: hit.self ? 'self' : hit.device_id, addrs: hit.addrs, pref } : { target: 'official', pref, unavailable: pref.value };
+      if (hit) return { target: hit.self ? 'self' : hit.device_id, addrs: hit.addrs, pref };
+      missed = pref.value;
     }
     const pool = this.cloudMode ? cands.filter((c) => c.self || c.verified) : cands;
     pool.sort((a, b) => (a.device_id < b.device_id ? -1 : a.device_id > b.device_id ? 1 : 0));
     const hit = pool[0];
-    if (!hit) return { target: 'official', pref };
-    return { target: hit.self ? 'self' : hit.device_id, addrs: hit.addrs, pref };
+    if (!hit) return { target: 'official', pref, unavailable: missed };
+    return { target: hit.self ? 'self' : hit.device_id, addrs: hit.addrs, pref, unavailable: missed };
   }
 
   async _evaluateRelay() {
     if (this.stopped) return;
+    // 定时检查和断线重连会叠在一起。叠上时等这一轮结束再补一次，避免同时拨出两条
+    if (this._relayBusy) { this._relayAgain = true; return; }
+    this._relayBusy = true;
+    try {
+      do {
+        this._relayAgain = false;
+        await this._evaluateRelayOnce();
+      } while (this._relayAgain && !this.stopped);
+    } finally {
+      this._relayBusy = false;
+    }
+  }
+
+  async _evaluateRelayOnce() {
+    if (this.stopped) return;
     const pick = this._pickRelay();
     this.relayPick = pick;
-    // 选的是自己的中继：先接上它。官方中继只在后台补连，超时或失败不挡这条路
-    if (pick.target === 'official') await this._ensureOfficial();
-    else this._ensureOfficial().catch(() => {});
-    if (pick.target === 'self' || pick.target === 'official') {
-      // 本机就是中继（别的设备连进来），或者用官方中继：都不需要再经我的设备
+    if (pick.target === 'self') {
+      // 本机当中继：等别人连进来，不占着官方连接
+      this.uplinkTarget = 'self';
       this._dropUplink();
-      this.uplinkTarget = pick.target === 'self' || this.official ? pick.target : null;
+      this._releaseOfficial();
       return;
     }
-    if (this.uplink && !this.uplink.closed && this.uplinkTarget === pick.target) return;
+    if (pick.target === 'official') {
+      // 手动指定官方，或自动时没有自己的设备：连官方。指定时不算「转不了才改走」
+      await this._useOfficialFallback(pick.pref?.value === 'official' ? 'chosen' : 'fallback');
+      return;
+    }
+    if (this.uplink && !this.uplink.closed && this.uplinkTarget === pick.target) {
+      this._releaseOfficial();
+      return;
+    }
     // 已经直连着那台：直接把这条当中继用（同一台设备上不能有两条连接）
     const existing = this.links.get(pick.target);
     if (existing && !existing.closed) { this._setUplink(existing, pick.target); return; }
@@ -481,15 +504,40 @@ class MeshNode extends EventEmitter {
       if (link && link.info?.device_id === pick.target) { this._setUplink(link, pick.target); return; }
       if (link && !this.links.has(link.info?.device_id)) link.close();
     }
+    // 自己的中继暂时连不上：已经在用官方兜底就先留着，否则才去连
+    if (this.uplinkTarget === 'official' && this.official && !this.official.closed) return;
     this._dropUplink();
-    if (this.official && !this.official.closed) {
-      this.log(`[mesh] 连不上中继 ${this._label(pick.target)}，改用官方中继`);
-      this.uplinkTarget = 'official';
-      return;
+    const ok = await this._useOfficialFallback();
+    if (!ok) {
+      this.log(`[mesh] 连不上中继 ${this._label(pick.target)}，过一会儿再试`);
+      this.uplinkTarget = null;
     }
-    // 官方中继也没连上：留空，下一轮再试自己的中继，不把服务停在官方中继上
-    this.log(`[mesh] 连不上中继 ${this._label(pick.target)}，过一会儿再试`);
-    this.uplinkTarget = null;
+  }
+
+  /** 连官方中继。reason=chosen 是手动指定，fallback 是自己的设备优先级更高但现在走不通 */
+  async _useOfficialFallback(reason = 'fallback') {
+    if (this.uplinkTarget === 'official' && this.official && !this.official.closed) return true;
+    this._dropUplink();
+    await this._ensureOfficial();
+    if (!this.official || this.official.closed) {
+      this.uplinkTarget = null;
+      return false;
+    }
+    this.log(reason === 'chosen' ? '[mesh] 中继：官方中继' : '[mesh] 自己的设备转不了，改用官方中继');
+    this.uplinkTarget = 'official';
+    for (const id of this.official.peers) this._greet(id);
+    return true;
+  }
+
+  /** 自己的路通了就断开官方，避免一直占着、也避免私人数据从那里过。雇佣还在进行时先留着 */
+  _releaseOfficial() {
+    if (this.hire?.sessions?.size) return;
+    const link = this.official;
+    if (!link || link.closed) { this.official = null; return; }
+    this._droppingOfficial = true;
+    try { link.close(); } catch { /* 已经断了 */ }
+    this.official = null;
+    this._droppingOfficial = false;
   }
 
   /** 不再经我的设备中继；那条连接要是同时是直连就留着 */
@@ -503,7 +551,7 @@ class MeshNode extends EventEmitter {
     }
   }
 
-  /** 到官方中继的连接：没有就连上 */
+  /** 到官方中继的连接。个人组网只在兜底时打开；雇佣也会按需打开同一条 */
   async _ensureOfficial() {
     if (this.official && !this.official.closed) return;
     if (this._officialBusy) return;
@@ -516,17 +564,13 @@ class MeshNode extends EventEmitter {
           link.isOfficial = true;
           this.official = link;
           this._officialRetryMs = 2000;
-          for (const id of link.peers) this._greet(id);
           return;
         } catch (e) {
-          // 有自己的中继时，官方中继只是碰头点，连不上不重复报成故障
+          // 连不上时一分钟内不重复记
           const now = Date.now();
           if (this._officialFailLogAt && now - this._officialFailLogAt < 60000) continue;
           this._officialFailLogAt = now;
-          const own = this._pickRelay().target !== 'official';
-          this.log(own
-            ? `[mesh] 官方中继连不上（${e.message}）。本账号已有中继，设备之间照常走`
-            : `[mesh] 官方中继连不上：${e.message}`);
+          this.log(`[mesh] 官方中继连不上：${e.message}`);
         }
       }
     } finally { this._officialBusy = false; }
@@ -537,6 +581,7 @@ class MeshNode extends EventEmitter {
     this.uplink = link;
     this.uplinkTarget = target;
     link.isUplink = true;
+    this._releaseOfficial();
     this.log(`[mesh] 中继：${this._label(target)}`);
     // 经这个中继能到的设备：握手、交换描述
     for (const id of link.peers) this._greet(id);
@@ -636,8 +681,21 @@ class MeshNode extends EventEmitter {
     return { official, peers };
   }
 
-  /** 直连一个地址；连上的是本账号的另一台设备才留下 */
-  async _dial(addr) {
+  /** 直连一个地址；连上的是本账号的另一台设备才留下。同一地址只拨一次，避免后一条把前一条挤掉 */
+  _dial(addr) {
+    const key = wsUrl(addr);
+    for (const link of this.links.values()) {
+      if (!link.closed && link.url === key) return Promise.resolve(link);
+    }
+    if (!this._dialing) this._dialing = new Map();
+    const inflight = this._dialing.get(key);
+    if (inflight) return inflight;
+    const p = this._dialOnce(addr).finally(() => { this._dialing.delete(key); });
+    this._dialing.set(key, p);
+    return p;
+  }
+
+  async _dialOnce(addr) {
     const link = new Link(this, addr);
     const info = await link.open();
     const id = info.device_id;
@@ -675,7 +733,8 @@ class MeshNode extends EventEmitter {
     if (msg.type === 'peers') {
       link.peers = new Set((msg.devices || []).map((d) => String(d.device_id)));
       if (link.direct && link.info?.device_id) link.peers.add(link.info.device_id);
-      for (const id of link.peers) this._greet(id);
+      // 官方连接上的个人设备，只有兜底时才打招呼。自己的中继通着时不把数据放上去
+      if (link !== this.official || this.uplinkTarget === 'official') for (const id of link.peers) this._greet(id);
       for (const d of this.directory.list()) if (!d.self) this._refreshOnline(d.device_id);
       return;
     }
@@ -689,19 +748,33 @@ class MeshNode extends EventEmitter {
   }
 
   _onLinkClose(link) {
-    for (const [id, l] of this.links) if (l === link) this.links.delete(id);
+    const id = link.info?.device_id;
+    for (const [k, l] of this.links) if (l === link) this.links.delete(k);
     const official = this.official === link;
     if (official) this.official = null;
     if (this.uplink === link) {
-      this.uplink = null;
-      this.uplinkTarget = null;
-      this.relayStatus = null;
+      // 同一台已经有新连接：沿用它，不要清掉中继再拨一次
+      const live = id && this.links.get(id);
+      if (live && !live.closed) {
+        this.uplink = live;
+        live.isUplink = true;
+        this.uplinkTarget = id;
+      } else {
+        this.uplink = null;
+        this.uplinkTarget = null;
+        this.relayStatus = null;
+      }
     }
-    if ((official || link.isUplink) && !this.stopped) {
-      // 官方中继刚断不要立刻再连：连不上时会越等越久，连上后恢复 2 秒
-      const wait = official ? (this._officialRetryMs || 2000) : 500;
-      if (official) this._officialRetryMs = Math.min(wait * 2, 30000);
-      setTimeout(() => this._evaluateRelay().catch(() => {}), wait).unref?.();
+    const uplinkGone = !this.uplink || this.uplink.closed;
+    if (!this.stopped && !this._droppingOfficial) {
+      // 兜底用的官方断了：隔一会儿再连，连不上就越等越久
+      if (official && this.uplinkTarget === 'official') {
+        const wait = this._officialRetryMs || 2000;
+        this._officialRetryMs = Math.min(wait * 2, 30000);
+        setTimeout(() => this._evaluateRelay().catch(() => {}), wait).unref?.();
+      } else if (link.isUplink && uplinkGone) {
+        setTimeout(() => this._evaluateRelay().catch(() => {}), 500).unref?.();
+      }
     }
     for (const d of this.directory.list()) if (!d.self) this._refreshOnline(d.device_id);
   }
@@ -716,8 +789,11 @@ class MeshNode extends EventEmitter {
     }
     const up = this.uplink;
     if (up && !up.closed && up.peers.has(id)) return { kind: 'relay', send: (data) => up.send(id, data), buffered: () => up.buffered, link: up };
+    // 只有自己的设备转不了、已经改走官方兜底时，才把个人数据放到官方连接上
     const of = this.official;
-    if (of && !of.closed && of.peers.has(id)) return { kind: 'relay', official: true, send: (data) => of.send(id, data), buffered: () => of.buffered, link: of };
+    if (this.uplinkTarget === 'official' && of && !of.closed && of.peers.has(id)) {
+      return { kind: 'relay', official: true, send: (data) => of.send(id, data), buffered: () => of.buffered, link: of };
+    }
     return null;
   }
 
@@ -958,9 +1034,7 @@ class MeshNode extends EventEmitter {
     }
     // 中继选择跟着描述变（谁开了中继、谁改了手动指定）
     const pick = this._pickRelay();
-    if (pick.target !== this.uplinkTarget && !(pick.target === 'official' && !this.official)) await this._evaluateRelay();
-    else if (pick.target === 'official' && (this.opts.relayUrls || []).length && !this.official) await this._ensureOfficial();
-    else if ((this.opts.relayUrls || []).length && !this.official) this._ensureOfficial().catch(() => {});
+    if (pick.target !== this.uplinkTarget) await this._evaluateRelay();
   }
 
   _pathFor(id) {
