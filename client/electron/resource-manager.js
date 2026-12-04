@@ -27,6 +27,7 @@ const {
   copyDirRecursive,
   materializeSkillDir,
   fillMissingSkillFiles,
+  isRealSkillDir,
 } = require('./resource-canonical');
 
 /** Token Bank 落盘 skill 的默认权威根（agents-hub，已被 Skill 扫描器覆盖） */
@@ -1071,6 +1072,11 @@ class ResourceManager {
     return installed;
   }
 
+  /**
+   * 新增或更新资产。
+   * data.create：界面「新建」。同名（同 id）已存在时报错，不覆盖旧资产。
+   * data.writeBack：界面编辑 Skill 正文。改动写回本机 SKILL.md，复制型投射一起刷新。
+   */
   saveResource(data = {}) {
     this.init();
     const db = this._getDb();
@@ -1093,7 +1099,12 @@ class ResourceManager {
       name,
     });
 
-    const existing = db.prepare('SELECT id, source FROM resources WHERE id = ?').get(id);
+    const existing = db.prepare('SELECT id, source, hash FROM resources WHERE id = ?').get(id);
+    if (existing && data.create && !data.id) {
+      const err = new Error(`同名资产已存在: ${name}`);
+      err.code = 'name_taken';
+      throw err;
+    }
     if (!existing) {
       const nameTaken = db.prepare('SELECT id FROM resources WHERE type = ? AND name = ?').get(type, name);
       if (nameTaken) throw new Error(`同名资产已存在: ${name}`);
@@ -1137,6 +1148,7 @@ class ResourceManager {
 
     const saved = this.getResource(id);
     let installedDependencies = [];
+    let writtenBack = null;
     if (saved?.type === 'assistant') {
       this._invalidateAgentList();
       // 新建智能体时级联纳管 content 中声明的目录技能/提示词,便于在技能列表可见
@@ -1147,10 +1159,32 @@ class ResourceManager {
       try { this._syncAssistantMcpToProjections(id); } catch { /* 还没投射就跳过 */ }
     } else if (saved?.type === 'skill') {
       this._ensureSkillOnDisk(id);
+      if (!wasNew && data.writeBack && existing.hash !== this._hashContent(content)) {
+        writtenBack = this._writeSkillBodyBack(id);
+      }
     } else if (saved?.type === 'prompt') {
       // 权威源=DB:MCP 调用时实时读库,编辑后无需重刷任何文件
     }
-    return { success: true, resource: this.getResource(id), installedDependencies };
+    return {
+      success: true,
+      resource: this.getResource(id),
+      installedDependencies,
+      ...(writtenBack ? { writtenBack } : {}),
+    };
+  }
+
+  /**
+   * 把库里的 SKILL.md 正文写回本机权威目录。只写 SKILL.md，不动 scripts / references 等配套文件。
+   * @returns {{ path: string, resynced: number } | null}
+   */
+  _writeSkillBodyBack(resourceId) {
+    const resource = this.getResource(resourceId);
+    if (!resource || resource.type !== 'skill') return null;
+    const authorityDir = resolveAuthorityDir(resource);
+    if (!authorityDir || !isRealSkillDir(authorityDir)) return null;
+    fs.writeFileSync(path.join(authorityDir, 'SKILL.md'), resource.content || '', 'utf8');
+    const { resynced } = this._resyncCopyProjections(resource);
+    return { path: path.resolve(authorityDir), resynced };
   }
 
   /** 升级 Skill：同步到已有权威目录的 SKILL.md（软链自动生效） */

@@ -281,7 +281,7 @@ function registerResourceHandlers() {
       return resourceManager.saveResource(data);
     } catch (error) {
       console.error('[IPC] resource:saveResource error:', error);
-      return { success: false, error: error.message };
+      return { success: false, error: error.message, ...(error.code ? { code: error.code } : {}) };
     }
   });
 

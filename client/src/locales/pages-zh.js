@@ -2271,6 +2271,8 @@ export default {
   'resources.editorNameRequired': '请填写英文标识（name）',
   'resources.contentChanged': '内容已变更',
   'resources.emptyDiscovered': '没发现可以加入的新技能',
+  'resources.editorNameTaken': '标识「{name}」已被同类资产占用，换一个名字再保存',
+  'resources.skillWrittenBack': '已保存，并写回 {path}/SKILL.md',
   'resources.emptyDiscoveredFiltered': '这个应用下没有可以加入的技能',
   'resources.appFilter': '应用筛选',
   'resources.appFilterAll': '全部应用',

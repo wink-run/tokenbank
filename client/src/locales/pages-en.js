@@ -2264,6 +2264,8 @@ export default {
   'resources.editorNameRequired': 'Please enter an English ID (name)',
   'resources.contentChanged': 'Content changed',
   'resources.emptyDiscovered': 'No new skills to add',
+  'resources.editorNameTaken': 'ID "{name}" is already used by another asset of this type. Pick a different name.',
+  'resources.skillWrittenBack': 'Saved and written back to {path}/SKILL.md',
   'resources.emptyDiscoveredFiltered': 'No skills to add for this app',
   'resources.appFilter': 'App',
   'resources.appFilterAll': 'All apps',

@@ -2635,14 +2635,37 @@ export default function Resources() {
     });
   }
 
+  /** 同类型里已被占用的英文标识 */
+  function takenNames(type, exceptId) {
+    return new Set((resources || [])
+      .filter((r) => r.type === type && r.id !== exceptId)
+      .map((r) => String(r.name || '').trim())
+      .filter(Boolean));
+  }
+
+  /** 自动起的名字撞了就加 -2、-3… */
+  function uniqueName(base, type) {
+    const taken = takenNames(type);
+    if (!taken.has(base)) return base;
+    for (let i = 2; i < 1000; i++) {
+      const cand = `${base}-${i}`;
+      if (!taken.has(cand)) return cand;
+    }
+    return `${base}-${Date.now().toString(36)}`;
+  }
+
   async function saveEditor() {
+    const isNew = !editorForm.id;
     let name = String(editorForm.name || '').trim();
-    if (!name && editorForm.type === 'assistant' && !editorForm.id) {
+    // 名字是自动起的（没手动改过）：撞名就换一个，不覆盖已有资产
+    let autoName = isNew && !editorForm.nameTouched;
+    if (!name && editorForm.type === 'assistant' && isNew) {
       name = slugifyAssistantId(editorForm.display_name || editorForm.description || '', 'assistant-' + Date.now().toString(36));
+      autoName = true;
     }
     // 新建提示词：只写内容也能保存，名称 / 标识 / 简介从内容推出
     let derived = {};
-    if (editorForm.type === 'prompt' && !editorForm.id) {
+    if (editorForm.type === 'prompt' && isNew) {
       const body = String(editorForm.content || '').trim();
       if (!body) {
         setError(t('resources.promptContentRequired'));
@@ -2653,6 +2676,7 @@ export default function Resources() {
       if (!name) {
         const ascii = display.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
         name = ascii.length >= 3 ? ascii : `prompt-${Date.now().toString(36)}`;
+        autoName = true;
       }
       derived = {
         display_name: display,
@@ -2662,6 +2686,35 @@ export default function Resources() {
     if (!name) {
       setError(t('resources.editorNameRequired'));
       return;
+    }
+    if (isNew) {
+      // 技能名就是目录名，不能悄悄改；其它类型自动起的名字撞了换一个
+      if (autoName && editorForm.type !== 'skill') name = uniqueName(name, editorForm.type);
+      else if (takenNames(editorForm.type).has(name)) {
+        setError(t('resources.editorNameTaken', { name }));
+        return;
+      }
+    }
+    // 智能体：先查人设，免得装完付费技能才发现存不了
+    const soul = String(editorForm.soul || '').trim();
+    if (editorForm.type === 'assistant' && !soul) {
+      setError(t('resources.assistantSoulRequired'));
+      return;
+    }
+    const picked = editorForm.type === 'assistant' && isNew
+      ? (editorForm.suggestSkills || []).filter((c) => c.checked)
+      : [];
+    const paid = picked.filter((c) => c.paid);
+    if (paid.length && !localStorage.getItem('token')) {
+      setError(t('resources.recommendNeedLogin'));
+      return;
+    }
+    if (paid.length) {
+      const total = editorForm.installCost != null ? editorForm.installCost * paid.length : null;
+      const ok = window.confirm(total != null
+        ? t('resources.assistantPaidConfirm', { n: paid.length, cost: total })
+        : t('resources.assistantPaidConfirmUnknown', { n: paid.length }));
+      if (!ok) return;
     }
     setBusy('editor');
     try {
@@ -2681,55 +2734,21 @@ export default function Resources() {
         content = header + (content.trim() || `# ${editorForm.display_name || name}\n`);
       }
       // 智能体：用人设 + 勾选 skill / prompt 拼 JSON
-      let extraSkills = [];
-      let skillInstallNote = '';
-      if (editorForm.type === 'assistant' && !editorForm.id) {
-        const picked = (editorForm.suggestSkills || []).filter((c) => c.checked);
-        const paid = picked.filter((c) => c.paid);
-        if (paid.length && !localStorage.getItem('token')) {
-          setError(t('resources.recommendNeedLogin'));
-          setBusy('');
-          return;
-        }
-        if (paid.length) {
-          const total = editorForm.installCost != null ? editorForm.installCost * paid.length : null;
-          const ok = window.confirm(total != null
-            ? t('resources.assistantPaidConfirm', { n: paid.length, cost: total })
-            : t('resources.assistantPaidConfirmUnknown', { n: paid.length }));
-          if (!ok) { setBusy(''); return; }
-        }
-        const failed = [];
-        for (const c of picked) {
-          const r = await installCatalogQuiet(c);
-          if (r.ok) extraSkills.push(r.name || c.name);
-          else failed.push(c.display_name || c.name);
-        }
-        if (picked.length) {
-          skillInstallNote = failed.length
-            ? t('resources.assistantSkillsPartial', { ok: extraSkills.length, failed: failed.join('、') })
-            : t('resources.assistantSkillsInstalled', { n: extraSkills.length });
-        }
-      }
+      const assistantContent = (extraSkills = []) => buildAssistantContent({
+        soul,
+        skills: [...new Set([...(editorForm.skills || []), ...extraSkills])],
+        prompts: editorForm.prompts || [],
+        mcp: editorForm.mcp || [],
+        runtime_agent: editorForm.runtime_agent || '',
+        parameters: editorForm.parameters,
+        extra: editorForm.assistantExtra || {},
+      });
       if (editorForm.type === 'assistant') {
-        const soul = String(editorForm.soul || '').trim();
-        if (!soul) {
-          setError(t('resources.assistantSoulRequired'));
-          setBusy('');
-          return;
-        }
-        content = buildAssistantContent({
-          soul,
-          skills: [...new Set([...(editorForm.skills || []), ...extraSkills])],
-          prompts: editorForm.prompts || [],
-          mcp: editorForm.mcp || [],
-          runtime_agent: editorForm.runtime_agent || '',
-          parameters: editorForm.parameters,
-          extra: editorForm.assistantExtra || {},
-        });
+        content = assistantContent();
         metadata.source = metadata.source || (editorForm.id ? metadata.source : 'composed');
-        if (!editorForm.id) metadata.composed = true;
+        if (isNew) metadata.composed = true;
       }
-      const res = await window.electronAPI.resource.saveResource({
+      const payload = {
         id: editorForm.id || undefined,
         type: editorForm.type,
         name,
@@ -2737,19 +2756,51 @@ export default function Resources() {
         description: derived.description ?? (editorForm.description || ''),
         content,
         metadata,
-      });
+        // 新建遇到同名报错，不覆盖；编辑技能把正文写回本机 SKILL.md
+        create: isNew,
+        writeBack: !isNew && editorForm.type === 'skill',
+      };
+      let res = await window.electronAPI.resource.saveResource(payload);
       if (!res.success) {
-        setError(res.error || t('resources.saveFailed'));
+        setError(res.code === 'name_taken'
+          ? t('resources.editorNameTaken', { name })
+          : (res.error || t('resources.saveFailed')));
         return;
       }
+      // 模板已存下来，再纳管建议的社区技能（付费的此时才扣分），装好的补进技能清单
+      let skillInstallNote = '';
+      if (picked.length && res.resource?.id) {
+        const extraSkills = [];
+        const failed = [];
+        for (const c of picked) {
+          const r = await installCatalogQuiet(c);
+          if (r.ok) extraSkills.push(r.name || c.name);
+          else failed.push(c.display_name || c.name);
+        }
+        if (extraSkills.length) {
+          const again = await window.electronAPI.resource.saveResource({
+            ...payload,
+            id: res.resource.id,
+            content: assistantContent(extraSkills),
+            metadata: res.resource.metadata || metadata,
+            create: false,
+          });
+          // 技能已装好，只是没写进清单：如实报错，用户可以在编辑里再勾上
+          if (again.success) res = again;
+          else setError(again.error || t('resources.saveFailed'));
+        }
+        skillInstallNote = failed.length
+          ? t('resources.assistantSkillsPartial', { ok: extraSkills.length, failed: failed.join('、') })
+          : t('resources.assistantSkillsInstalled', { n: extraSkills.length });
+      }
       setEditorOpen(false);
-      setMsg(t('resources.saveOk'));
+      setMsg(res.writtenBack ? t('resources.skillWrittenBack', { path: res.writtenBack.path }) : t('resources.saveOk'));
       changeViewTab('managed');
       if (res.resource) upsertResourceLocally(res.resource);
       // 智能体技能清单、技能本身一改，缺技能状态就要按库重算
       if (editorForm.type === 'assistant' || editorForm.type === 'skill') loadAssetFlags();
       // 新建：保存后直接启用（投射到常用应用 + 复制调用口令），并在对应类型列表里选中
-      if (res.resource && !editorForm.id) {
+      if (res.resource && isNew) {
         focusResource(res.resource);
         const note = await enableResource(res.resource);
         if (note || skillInstallNote) setMsg([skillInstallNote, note].filter(Boolean).join(' · '));
@@ -5253,7 +5304,7 @@ export default function Resources() {
                 <input
                   value={editorForm.name}
                   disabled={!!editorForm.id}
-                  onChange={e => setEditorForm(prev => ({ ...prev, name: e.target.value }))}
+                  onChange={e => setEditorForm(prev => ({ ...prev, name: e.target.value, nameTouched: true }))}
                   placeholder="code-review"
                   className="mt-1 w-full text-xs px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 font-mono"
                 />
@@ -5704,7 +5755,7 @@ export default function Resources() {
                         <input
                           value={editorForm.name}
                           disabled={!!editorForm.id}
-                          onChange={e => setEditorForm(prev => ({ ...prev, name: e.target.value }))}
+                          onChange={e => setEditorForm(prev => ({ ...prev, name: e.target.value, nameTouched: true }))}
                           placeholder={t('resources.editorNameAuto')}
                           className="mt-1 w-full text-xs px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 font-mono"
                         />

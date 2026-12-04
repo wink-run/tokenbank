@@ -346,6 +346,7 @@ function saveManagedResource(args = {}) {
       content,
       metadata: args.metadata || {},
       source: args.source || 'local',
+      create: true,
     }));
   }
 
@@ -367,6 +368,8 @@ function saveManagedResource(args = {}) {
     content,
     metadata: args.metadata != null ? args.metadata : (resource.metadata || {}),
     source: resource.source,
+    // 技能正文改了要写回磁盘，应用读的是 SKILL.md
+    writeBack: true,
   }));
 }
 
