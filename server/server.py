@@ -454,6 +454,33 @@ async def public_community_catalog(cards: int = 0):
     return await cc.community_catalog_response(cards_only=bool(cards))
 
 
+@app.get("/api/community-catalog/assets/{catalog_id}/{file_path:path}")
+async def get_community_catalog_asset(catalog_id: str, file_path: str):
+    """公开接口：下载社区技能配套资产。
+    
+    客户端纳管技能时，metadata.files 仅含清单（path + size + sha256），
+    需按清单逐个下载资产并校验完整性。
+    """
+    import catalog_assets
+    from fastapi.responses import Response
+    
+    content = catalog_assets.load_skill_asset(catalog_id, file_path)
+    if content is None:
+        raise HTTPException(404, "asset not found")
+    
+    # 检测 MIME type
+    mime = "application/octet-stream"
+    if file_path.endswith((".md", ".txt")):
+        mime = "text/plain; charset=utf-8"
+    elif file_path.endswith(".json"):
+        mime = "application/json"
+    elif file_path.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+        ext = file_path.rsplit(".", 1)[-1].lower()
+        mime = f"image/{ext}"
+    
+    return Response(content=content, media_type=mime)
+
+
 @app.get("/public/studio")
 async def public_studio():
     """公开接口：社区圈官方场景 + 插件（无 content；社区页「可用资源」用）"""

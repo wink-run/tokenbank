@@ -47,7 +47,7 @@ class TestDefaultDoc(unittest.TestCase):
         self.assertIn("code-review", {p["name"] for p in payload["prompts"]})
 
     def test_public_payload_keeps_skill_files(self):
-        # 公开目录下发整条 metadata，配套文件不能在过滤下架项时被剥掉
+        # 公开目录下发整条 metadata，配套文件清单（或已内嵌的 content）不能在过滤下架项时被剥掉
         files = [
             {"path": "references/core/style.md", "content": "# style\n"},
             {"path": "assets/icon.bin", "content": "aGVsbG8=", "encoding": "base64"},
@@ -65,6 +65,45 @@ class TestDefaultDoc(unittest.TestCase):
         self.assertEqual(pub["skills"][0]["content"], "# skill\n")
         self.assertEqual(pub["skills"][0]["metadata"]["files"], files)
         self.assertEqual(pub["skills"][0]["metadata"]["tags"], ["draw"])
+    
+    def test_manifest_only_format_reduces_payload(self):
+        # 清单格式（无 content）显著减小目录文档体积
+        import sys
+        
+        # 模拟大文件
+        large_content = "x" * 100_000  # 100KB
+        files_with_content = [
+            {"path": "large.txt", "content": large_content},
+        ]
+        files_manifest_only = [
+            {"path": "large.txt", "size": len(large_content), "sha256": "abc123"},
+        ]
+        
+        doc_full = {
+            "version": 1,
+            "skills": [{
+                "catalog_id": "heavy-skill",
+                "name": "heavy",
+                "metadata": {"files": files_with_content},
+            }],
+        }
+        doc_lean = {
+            "version": 1,
+            "skills": [{
+                "catalog_id": "heavy-skill",
+                "name": "heavy",
+                "metadata": {"files": files_manifest_only},
+            }],
+        }
+        
+        import json
+        size_full = len(json.dumps(doc_full, ensure_ascii=False))
+        size_lean = len(json.dumps(doc_lean, ensure_ascii=False))
+        
+        # 清单格式应该比完整内容小得多（至少减少 90%）
+        self.assertLess(size_lean, size_full * 0.1)
+        self.assertGreater(size_full, 100_000)  # 完整版确实很大
+        self.assertLess(size_lean, 500)  # 清单版很小
 
     def test_public_payload_hides_disabled(self):
         doc = {

@@ -323,7 +323,11 @@ def _drop_catalog_cache() -> None:
 
 
 async def save_catalog_doc(doc: dict) -> None:
-    payload = normalize_catalog_doc(doc)
+    """保存目录文档，自动卸载技能配套文件到独立存储。"""
+    import catalog_assets
+    # 卸载资产：metadata.files 仅保留清单（path + size + sha256）
+    prepared = catalog_assets.prepare_catalog_for_publish(doc)
+    payload = normalize_catalog_doc(prepared)
     await db.set_config(CONFIG_KEY, json.dumps(payload, ensure_ascii=False, indent=2))
     _drop_catalog_cache()
 
@@ -805,6 +809,7 @@ def is_paid_community_item(item: dict | None) -> bool:
 
 async def settle_community_install(*, installer_id: int, catalog_id: str) -> dict:
     """纳管结算：用户推荐项扣安装人积分、奖推荐人；内置/官方免费；同用户重复不重复扣。"""
+    import catalog_assets
     cid = str(catalog_id or "").strip()
     if not cid:
         raise ValueError("catalog_id 不能为空")
@@ -816,6 +821,9 @@ async def settle_community_install(*, installer_id: int, catalog_id: str) -> dic
     meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
     if meta.get("enabled") is False:
         raise ValueError("该推荐已下架")
+    
+    # 纳管时补齐配套文件内容（客户端需要完整 content 落盘）
+    item = catalog_assets.catalog_item_for_install(item)
 
     pricing = await get_pricing()
     install_cost = float(pricing["install_cost"])
