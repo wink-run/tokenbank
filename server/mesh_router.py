@@ -155,7 +155,8 @@ async def request_cert(req: CertRequest, request: Request, uid: int = Depends(ge
     device_id = req.device_id.strip()
     endpoint_id = req.endpoint_id.strip().lower()
     owner, db_name = await _device_owner(device_id)
-    # 登录后领证书可能比 /device/register 更早。还没有这条记录就补上，别报「没有注册」
+    # 登录后领证书可能比 /device/register 更早。还没有这条记录就补上，别报「没有注册」。
+    # 连接不能也叫 db：赋值出现在函数里，Python 会把这里的 db 当成还没绑上的局部变量，直接 500。
     if owner is None:
         await db.upsert_device(device_id, uid, "desktop", req.name.strip(), "", "", 11430)
         owner, db_name = uid, req.name.strip() or db_name
@@ -163,35 +164,44 @@ async def request_cert(req: CertRequest, request: Request, uid: int = Depends(ge
         raise HTTPException(404, "设备没有注册，或不属于这个账号")
     if not mesh_cert.ENDPOINT_ID_RE.match(endpoint_id):
         raise HTTPException(400, "endpoint_id 不对")
-    async with connect() as db:
-        async with db.execute("SELECT 1 FROM mesh_revocations WHERE endpoint_id=?", (endpoint_id,)) as cur:
+    async with connect() as conn:
+        async with conn.execute("SELECT 1 FROM mesh_revocations WHERE endpoint_id=?", (endpoint_id,)) as cur:
             if await cur.fetchone():
                 raise HTTPException(403, "这把设备密钥已经吊销，请在设备上重置设备网络")
-        async with db.execute(
+        # 同一把密钥已经在本账号的另一个设备号上：本机换了设备号。挪过去即可，不能吊销这把密钥，也不必再等批准。
+        async with conn.execute(
+            "SELECT device_id FROM mesh_endpoints WHERE endpoint_id=? AND user_id=? AND device_id<>?",
+            (endpoint_id, uid, device_id),
+        ) as cur:
+            moved = await cur.fetchall()
+        for row in moved:
+            await conn.execute("DELETE FROM mesh_endpoints WHERE device_id=? AND user_id=?", (row[0], uid))
+            await conn.execute("DELETE FROM mesh_approvals WHERE device_id=? AND user_id=?", (row[0], uid))
+        async with conn.execute(
             "SELECT endpoint_id, user_id FROM mesh_endpoints WHERE device_id=?", (device_id,)
         ) as cur:
             old = await cur.fetchone()
-        if not old and not await _approved(db, uid, device_id, endpoint_id, req.name.strip() or (db_name or "")):
-            await db.commit()
+        if not moved and not old and not await _approved(conn, uid, device_id, endpoint_id, req.name.strip() or (db_name or "")):
+            await conn.commit()
             raise HTTPException(403, {"code": "approval_pending", "message": "等我已入网的设备批准"})
         if old and old[0] != endpoint_id:
-            await _revoke(db, user_id=uid, device_id=device_id, endpoint_id=old[0])
-        # 同一把密钥只能属于一台设备
-        async with db.execute(
+            await _revoke(conn, user_id=uid, device_id=device_id, endpoint_id=old[0])
+        # 同一把密钥只能属于一台设备（别的账号占着时不挪）
+        async with conn.execute(
             "SELECT device_id FROM mesh_endpoints WHERE endpoint_id=? AND device_id<>?", (endpoint_id, device_id)
         ) as cur:
             if await cur.fetchone():
                 raise HTTPException(409, "这把设备密钥已经被另一台设备用了")
         cert, exp = mesh_cert.issue_cert(issuer(), user_id=uid, device_id=device_id, endpoint_id=endpoint_id,
                                          name=req.name.strip() or (db_name or ""))
-        await db.execute(
+        await conn.execute(
             """INSERT INTO mesh_endpoints (device_id, user_id, endpoint_id, cert_exp, updated_at)
                VALUES (?, ?, ?, ?, ?)
                ON CONFLICT (device_id) DO UPDATE SET user_id=excluded.user_id, endpoint_id=excluded.endpoint_id,
                  cert_exp=excluded.cert_exp, updated_at=excluded.updated_at""",
             (device_id, uid, endpoint_id, exp, int(time.time())),
         )
-        await db.commit()
+        await conn.commit()
     iss = issuer()
     return {
         "cert": cert,
