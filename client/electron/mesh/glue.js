@@ -16,6 +16,7 @@ const { MeshCloud, needsCert } = require('./cloud');
 
 let node = null;
 let cfg = null;
+let startChain = Promise.resolve();
 
 function meshDir() { return path.join(os.homedir(), '.tokenbank', 'mesh'); }
 
@@ -467,91 +468,114 @@ async function setCloud(ctx) {
 }
 
 async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
+  // 先同步应用保存的参数
   if (gatewayPort) saved.gatewayPort = gatewayPort;
   if (typeof publicListen === 'boolean') saved.publicListen = publicListen;
   if (log) saved.log = log;
-  if (node) return node;
-  // 网关还没起来：等它起来时再来
-  if (!saved.gatewayPort) return null;
-  cfg = readConfig();
-  if (!cfg || !cfg.enabled) return null;
-  if (cloud?.ready) {
-    try {
-      await ensureCloudCert();
-      cloudState.awaitingApproval = false;
-    } catch (e) {
-      if (e.code === 'approval_pending') {
-        // 新设备：等一台已入网的设备批准，批准后自动入网
-        if (!cloudState.awaitingApproval) logLine('[mesh] 新设备，等我已入网的设备批准');
-        cloudState.awaitingApproval = true;
-        scheduleApprovalRetry();
-        return null;
-      }
-      cloudState.error = e.message;
-      logLine(`[mesh] 领设备证书失败：${e.message}`);
-    }
-    cfg = readConfig();
-  }
-  if (!cfg.cert) {
-    if (!cloudState.error) cloudState.error = '还没有设备证书：登录后自动领取';
-    logLine(`[mesh] ${cloudState.error}`);
-    if (cloud?.ready) scheduleApprovalRetry();
-    return null;
-  }
-  const runtime = meshRuntimeOpts(cfg, saved.gatewayPort, saved.publicListen);
-  const manualAddr = publicAddrOf(cfg, runtime.port);
-  publicAddrManual = !!manualAddr;
-  const { MeshNode } = require('./node');
-  // 判断是否为桌面版：非 Docker 环境即为桌面版
-  const isDesktop = !runningInDocker();
-  node = new MeshNode({
-    dir: meshDir(),
-    userId: cfg.user_id,
-    cert: cfg.cert,
-    issuerKeys: cfg.issuer_keys || [],
-    peers: cfg.peers || [],
-    revoked: cfg.revoked || [],
-    relayUrls: cfg.relay_urls || [],
-    // 挂在网关已有端口上，不另开。publicListen 为假时不把这个端口报给别人（网关只绑在本机）
-    listen: runtime.listen === 'shared' ? '0.0.0.0' : runtime.listen,
-    port: runtime.port,
-    shareHttp: runtime.shareHttp,
-    publicListen: runtime.publicListen,
-    publicAddr: manualAddr || (reachedPublicIp && runtime.port ? `${reachedPublicIp}:${runtime.port}` : undefined),
-    relay: { mode: cfg.relay_mode || 'auto', pref: cfg.relay_pref || 'auto', prefAt: Number(cfg.relay_pref_at) || 0 },
-    cloud: !!cloud?.ready,
-    relayDumpFile: cfg.relay_dump || undefined,
-    gatewayPort: saved.gatewayPort,
-    describeSelf,
-    presenceMs: cfg.presence_ms || 5000,
-    lanDiscovery: runtime.lanDiscovery,
-    lanPort: cfg.lan_port,
-    log: logLine,
-    isDesktop,
-  });
+  
+  // 启动锁：所有调用都排队，确保串行执行
+  let release;
+  const prev = startChain;
+  startChain = new Promise((r) => { release = r; });
+  await prev;
+  
   try {
-    await node.start();
-    cloudState.error = '';
-  } catch (e) {
-    logLine(`[mesh] 启动失败：${e.message}`);
-    cloudState.error = e.message;
-    try { await node?.stop(); } catch { /* 没开起来 */ }
-    node = null;
-    if (cloud?.ready) scheduleApprovalRetry();
-    return null;
+    // 已经有运行中的 node，直接返回
+    if (node) return node;
+    
+    // 网关还没起来：等它起来时再来
+    if (!saved.gatewayPort) return null;
+    cfg = readConfig();
+    if (!cfg || !cfg.enabled) return null;
+    
+    if (cloud?.ready) {
+      try {
+        await ensureCloudCert();
+        cloudState.awaitingApproval = false;
+      } catch (e) {
+        if (e.code === 'approval_pending') {
+          // 新设备：等一台已入网的设备批准，批准后自动入网
+          if (!cloudState.awaitingApproval) logLine('[mesh] 新设备，等我已入网的设备批准');
+          cloudState.awaitingApproval = true;
+          scheduleApprovalRetry();
+          return null;
+        }
+        cloudState.error = e.message;
+        logLine(`[mesh] 领设备证书失败：${e.message}`);
+      }
+      cfg = readConfig();
+    }
+    if (!cfg.cert) {
+      if (!cloudState.error) cloudState.error = '还没有设备证书：登录后自动领取';
+      logLine(`[mesh] ${cloudState.error}`);
+      if (cloud?.ready) scheduleApprovalRetry();
+      return null;
+    }
+    
+    // 如果已有 node（例如重建场景），先停止旧实例
+    if (node) {
+      logLine('[mesh] 检测到已有节点，停止旧实例');
+      await stop();
+    }
+    
+    const runtime = meshRuntimeOpts(cfg, saved.gatewayPort, saved.publicListen);
+    const manualAddr = publicAddrOf(cfg, runtime.port);
+    publicAddrManual = !!manualAddr;
+    const { MeshNode } = require('./node');
+    // 判断是否为桌面版：非 Docker 环境即为桌面版
+    const isDesktop = !runningInDocker();
+    node = new MeshNode({
+      dir: meshDir(),
+      userId: cfg.user_id,
+      cert: cfg.cert,
+      issuerKeys: cfg.issuer_keys || [],
+      peers: cfg.peers || [],
+      revoked: cfg.revoked || [],
+      relayUrls: cfg.relay_urls || [],
+      // 挂在网关已有端口上，不另开。publicListen 为假时不把这个端口报给别人（网关只绑在本机）
+      listen: runtime.listen === 'shared' ? '0.0.0.0' : runtime.listen,
+      port: runtime.port,
+      shareHttp: runtime.shareHttp,
+      publicListen: runtime.publicListen,
+      publicAddr: manualAddr || (reachedPublicIp && runtime.port ? `${reachedPublicIp}:${runtime.port}` : undefined),
+      relay: { mode: cfg.relay_mode || 'auto', pref: cfg.relay_pref || 'auto', prefAt: Number(cfg.relay_pref_at) || 0 },
+      cloud: !!cloud?.ready,
+      relayDumpFile: cfg.relay_dump || undefined,
+      gatewayPort: saved.gatewayPort,
+      describeSelf,
+      presenceMs: cfg.presence_ms || 5000,
+      lanDiscovery: runtime.lanDiscovery,
+      lanPort: cfg.lan_port,
+      log: logLine,
+      isDesktop,
+    });
+    try {
+      await node.start();
+      cloudState.error = '';
+    } catch (e) {
+      logLine(`[mesh] 启动失败：${e.message}`);
+      cloudState.error = e.message;
+      try { await node?.stop(); } catch { /* 没开起来 */ }
+      node = null;
+      if (cloud?.ready) scheduleApprovalRetry();
+      return null;
+    }
+    attachHireHandlers(node);
+    // 接着跟上次没做完的远端任务
+    try { require('../agent-executor').resumeMeshTasks(); } catch { /* 执行器没就绪 */ }
+    // 某台设备重新上线：它身上没做完的、标过失联的任务再查一次
+    node.on('peer', ({ device_id: id }) => {
+      try { require('../agent-executor').resumeMeshTasks(id); } catch { /* 执行器没就绪 */ }
+    });
+    if (cloud?.ready) startCloudSync();
+    // 连上官方中继后，出租时告诉云端「本机能接设备通道的雇佣」
+    const t = setTimeout(() => { try { require('../agent-worker').refreshMeshHireCap(); } catch { /* 没开出租 */ } }, 3000);
+    t.unref?.();
+    return node;
+  } finally {
+    // 释放锁
+    release();
   }
-  attachHireHandlers(node);
-  // 接着跟上次没做完的远端任务
-  try { require('../agent-executor').resumeMeshTasks(); } catch { /* 执行器没就绪 */ }
-  // 某台设备重新上线：它身上没做完的、标过失联的任务再查一次
-  node.on('peer', ({ device_id: id }) => {
-    try { require('../agent-executor').resumeMeshTasks(id); } catch { /* 执行器没就绪 */ }
-  });
-  if (cloud?.ready) startCloudSync();
-  // 连上官方中继后，出租时告诉云端「本机能接设备通道的雇佣」
-  const t = setTimeout(() => { try { require('../agent-worker').refreshMeshHireCap(); } catch { /* 没开出租 */ } }, 3000);
-  t.unref?.();
-  return node;
 }
 
 async function stop() {
