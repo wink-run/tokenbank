@@ -158,7 +158,8 @@ function scan(text, { rules, sandbox = hasSandbox(), workingDir } = {}) {
   if (secretDirectoryOutside(s, workingDir) && !hits.some(h => h.id === 'secrets')) {
     hits.push({ id: 'secrets', label: '读取密钥和凭证' });
   }
-  if (!sandbox && OUTSIDE_PATTERNS.some(p => new RegExp(p, 'i').test(s))) hits.push({ id: 'outside', label: '涉及工作目录之外的路径' });
+  // 没有沙箱时才查有没有跑出工作目录。本单目录里的路径已经拿掉，写着 ~/ 但其实就是这一单的，不算越界。
+  if (!sandbox && OUTSIDE_PATTERNS.some(p => new RegExp(p, 'i').test(outsideText))) hits.push({ id: 'outside', label: '涉及工作目录之外的路径' });
   return hits;
 }
 
