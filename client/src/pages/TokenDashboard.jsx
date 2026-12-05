@@ -15,7 +15,7 @@ import { getReportedDeviceId, requestAccountsHeartbeat } from '../hooks/useDevic
 import { renameDevice, deviceNameError } from '../api/deviceName';
 import SelfDeviceSettings from '../components/SelfDeviceSettings';
 import DeviceConnectionMap, { DeviceConnectionMapLoading } from '../components/DeviceConnectionMap';
-import { useMeshDevices } from '../api/meshDevices';
+import { reconnectDevices, useMeshDevices } from '../api/meshDevices';
 import { isAppIcon, appIconSvg } from '../lib/appIcons';
 
 /** 从云端拉取各设备聚合盘点；失败时回退本机数据，并合并订阅折算 + 按量费用 */
@@ -784,6 +784,9 @@ function DevicesSection() {
   async function refreshDevices() {
     setRefreshing(true);
     setTick((n) => n + 1);
+    // 先重连没握上手的设备，再重画。云端慢就先把页面更新出来，重连在后台继续
+    const reconnect = reconnectDevices().catch(() => {});
+    try { await Promise.race([reconnect, new Promise((r) => setTimeout(r, 8000))]); } catch { /* 重连失败时仍刷新画面 */ }
     try { await mesh.refresh(); } catch { /* 连接图下次轮询再补 */ }
     setRefreshing(false);
   }

@@ -62,6 +62,8 @@ const LINK_IDLE_MS = 45000;
 const HANDSHAKE_FAILS_REDIAL = 2;
 /** 云端回拨偶尔失败：上次验证过的地址先留着，这么久都没再验证过才撤掉中继资格，免得全账号来回切 */
 const VERIFIED_GRACE_MS = 45 * 60 * 1000;
+/** 一台设备这么久还没握上手：重新拉地址、拆掉卡住的连接再拨。平时每 10 秒仍会拨，这一轮是为了换掉已经过期的地址 */
+const STUCK_REDIAL_MS = 2 * 60 * 1000;
 const HIGH_WATER = 4 * 1024 * 1024;
 
 function stableJson(d) {
@@ -1379,10 +1381,59 @@ class MeshNode extends EventEmitter {
       this._refreshOnline(id);
     }
     this._regreet();
+    this._noteStuck(now);
     // 中继选择跟着描述变（谁开了中继、谁改了手动指定）
     const pick = this._pickRelay();
     if (pick.target !== this.uplinkTarget) await this._evaluateRelay();
     else if (this.uplinkTarget !== 'official') await this._syncOfficial();
+  }
+
+  /**
+   * 还没握上手的记一笔。超过两分钟仍没连上就喊一次，让上层重新拉地址簿再拨。
+   * 已经连上的清掉计时。同一台两分钟内只喊一次，避免每 5 秒都重来一遍。
+   */
+  _noteStuck(now = Date.now()) {
+    const wait = this.opts.stuckRedialMs || STUCK_REDIAL_MS;
+    let stuck = false;
+    for (const entry of this.knownPeers.values()) {
+      const id = entry.device_id;
+      const ready = !!(id && this.sessions.get(id)?.ready && (this.links.has(id) || this.inbound.has(id)));
+      if (ready) { entry.downSince = 0; continue; }
+      if (!entry.downSince) { entry.downSince = now; continue; }
+      if (now - entry.downSince < wait) continue;
+      if (now - (entry.stuckNoted || 0) < wait) continue;
+      entry.stuckNoted = now;
+      stuck = true;
+    }
+    if (stuck) this.emit('stuck');
+  }
+
+  /**
+   * 手动刷新或长时间连不上：拆掉还没握上手的连接，马上再拨。
+   * 已经端到端连上的不动，避免把正在用的路掐掉。
+   * @returns {number} 重新拨了几台
+   */
+  reconnectStuck() {
+    const now = Date.now();
+    let n = 0;
+    for (const entry of this.knownPeers.values()) {
+      const id = entry.device_id;
+      const ready = !!(id && this.sessions.get(id)?.ready && (this.links.has(id) || this.inbound.has(id)));
+      if (ready) { entry.downSince = 0; continue; }
+      if (id) {
+        const link = this.links.get(id);
+        const s = this.sessions.get(id);
+        if (s && !s.ready) this._abandonDirect(id, link);
+        else if (link && !link.closed) link.terminate();
+      }
+      entry.waiting = false;
+      entry.stuckNoted = now;
+      if (!entry.downSince) entry.downSince = now;
+      if (typeof entry.nudge === 'function') entry.nudge();
+      n += 1;
+    }
+    if (n) this.log(`[mesh] 重新连接 ${n} 台还没握上手的设备`);
+    return n;
   }
 
   /** 有路但没会话的设备：重新握手。以前只在连接或设备列表变化时打一次招呼，失败一次就一直连不上 */

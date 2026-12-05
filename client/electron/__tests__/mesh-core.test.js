@@ -228,3 +228,40 @@ test('aliases: 别名能指定设备，重名时给出原因', () => {
   const r = designation.resolveDesignation('/codex@studio 修一下', { agents: AGENTS, devices: [{ ...b, descriptor: { ...b.descriptor, apps: [{ id: 'codex' }] } }] });
   assert.equal(r.harnessId, 'mine:codex@studio');
 });
+
+test('刷新重连：没握上手的拆掉再拨，已经连上的不动；刚发现的先计时，满两分钟才再喊一次', () => {
+  const { MeshNode } = require('../mesh/node');
+  const node = new MeshNode({ log() {}, stuckRedialMs: 1000 });
+  let stuck = 0;
+  node.on('stuck', () => { stuck += 1; });
+  let terminated = 0;
+  const live = { device_id: 'dev-live', nudge() { throw new Error('不该重拨已经连上的'); } };
+  const dead = {
+    device_id: 'dev-dead',
+    downSince: Date.now() - 5000,
+    waiting: true,
+    nudge() { this.nudged = (this.nudged || 0) + 1; },
+  };
+  node.knownPeers.set('live', live);
+  node.knownPeers.set('dead', dead);
+  node.sessions.set('dev-live', { ready: true });
+  node.links.set('dev-live', { closed: false });
+  node.sessions.set('dev-dead', { ready: false, timer: null, reject() {} });
+  node.links.set('dev-dead', { closed: false, terminate() { terminated += 1; } });
+  const now = Date.now();
+  node._noteStuck(now);
+  assert.equal(stuck, 1);
+  node._noteStuck(now);
+  assert.equal(stuck, 1, '同一轮不要连着喊');
+  const fresh = { device_id: 'dev-new' };
+  node.knownPeers.set('new', fresh);
+  node._noteStuck(now);
+  assert.ok(fresh.downSince, '刚发现的先记时间');
+  assert.equal(stuck, 1, '刚发现的还不到两分钟');
+  assert.equal(node.reconnectStuck(), 2);
+  assert.equal(dead.nudged, 1);
+  assert.equal(dead.waiting, false);
+  assert.equal(terminated, 1);
+  assert.equal(node.sessions.has('dev-live'), true);
+  assert.equal(node.links.get('dev-live').closed, false);
+});

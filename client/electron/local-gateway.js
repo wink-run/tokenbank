@@ -4594,7 +4594,7 @@ function handleRequest(req, res) {
   }
 
   // 本机设置（盘点页选中本机）：接活、开放模型、工作区。只在本机改，不走设备网络；要网关 Key 或智能体 Key
-  if (cleanPath === '/v1/devices/self/settings' || cleanPath.startsWith('/v1/devices/self/workspaces') || cleanPath.startsWith('/v1/devices/pending')) {
+  if (cleanPath === '/v1/devices/self/settings' || cleanPath.startsWith('/v1/devices/self/workspaces') || cleanPath.startsWith('/v1/devices/pending') || cleanPath === '/v1/devices/reconnect') {
     const meshGlue = require('./mesh/glue');
     const authRaw = String(req.headers['authorization'] || req.headers['x-api-key'] || '');
     const key = authRaw.startsWith('Bearer ') ? authRaw.slice(7).trim() : authRaw.trim();
@@ -4613,6 +4613,7 @@ function handleRequest(req, res) {
         if (cleanPath === '/v1/devices/self/settings' && method === 'PUT') return reply(200, await meshGlue.updateSelfSettings(body));
         if (wsMatch && !wsMatch[1] && method === 'POST') return reply(200, await meshGlue.addWorkspace(body));
         // 新设备入网：本机（已入网）批准或拒绝
+        if (cleanPath === '/v1/devices/reconnect' && method === 'POST') return reply(200, await meshGlue.reconnectNow());
         if (cleanPath === '/v1/devices/pending' && method === 'GET') return reply(200, { data: meshGlue.pendingDevices() });
         const pendMatch = cleanPath.match(/^\/v1\/devices\/pending\/([^/]+)$/);
         if (pendMatch && method === 'POST') return reply(200, await meshGlue.decidePending(decodeURIComponent(pendMatch[1]), body?.approve !== false));

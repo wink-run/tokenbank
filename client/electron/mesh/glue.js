@@ -449,11 +449,11 @@ async function publishOwnAddress() {
 }
 
 let peerBookAt = 0;
-/** 直连的局域网地址握不上手：拉一次地址簿，换掉对方已经不用的 IP */
-async function refreshPeerBook() {
+/** 直连的局域网地址握不上手：拉一次地址簿，换掉对方已经不用的 IP。force 时不等 20 秒，手动刷新要用。 */
+async function refreshPeerBook({ force = false } = {}) {
   if (!node || !cloud?.ready) return;
   const now = Date.now();
-  if (now - peerBookAt < 20000) return;
+  if (!force && now - peerBookAt < 20000) return;
   peerBookAt = now;
   try {
     const peers = await cloud.peers();
@@ -466,6 +466,24 @@ async function refreshPeerBook() {
   } catch (e) {
     logLine(`[mesh] 刷新地址簿失败：${e.message}`);
   }
+}
+
+let reconnecting = null;
+/**
+ * 刷新按钮，或某台设备两分钟还没握上手：重新报本机地址、拉地址簿，再拨那些没连上的。
+ * 已经连上的不拆。云端慢时这一轮仍会把卡住的连接拆掉重拨。
+ */
+async function reconnectNow(why = '手动刷新') {
+  if (!node) return { ok: false, error: '设备网络没开' };
+  if (reconnecting) return reconnecting;
+  reconnecting = (async () => {
+    logLine(`[mesh] ${why}，重新连接还没握上手的设备`);
+    await publishOwnAddress();
+    await refreshPeerBook({ force: true });
+    const redialed = node ? node.reconnectStuck() : 0;
+    return { ok: true, redialed };
+  })().finally(() => { reconnecting = null; });
+  return reconnecting;
 }
 
 function startCloudSync() {
@@ -608,6 +626,7 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
     });
     node.on('addrs', () => { publishOwnAddress().catch(() => {}); });
     node.on('need-peers', () => { refreshPeerBook().catch(() => {}); });
+    node.on('stuck', () => { reconnectNow('长时间连不上').catch(() => {}); });
     if (cloud?.ready) startCloudSync();
     // 连上官方中继后，出租时告诉云端「本机能接设备通道的雇佣」
     const t = setTimeout(() => { try { require('../agent-worker').refreshMeshHireCap(); } catch { /* 没开出租 */ } }, 3000);
@@ -1475,7 +1494,7 @@ module.exports = {
   parseMeshTaskId,
   startFromConfig, stop, getNode, logLine, handleHttp, handleUpgrade, noteReachedHost,
   isMeshKey, isMeshRequest, isHop, checkIncoming, mapWorkspace, prevOfflineError, pullFile, pullInputs, selfDeviceId,
-  devicesView, extraModels, extraHarnesses,
+  devicesView, extraModels, extraHarnesses, reconnectNow,
   routeChat, routeAgentCreate, routeAgentById, resolveWorkspace, setName, setSelfName,
   _internal: { sseRewriter, rewriteResponse, parseMeshTaskId, describeSelf },
 };

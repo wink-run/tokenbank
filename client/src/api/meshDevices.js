@@ -177,6 +177,11 @@ export function removeWorkspace(name) {
   return gatewayJson('DELETE', `/devices/self/workspaces/${encodeURIComponent(name)}`).finally(() => load(true));
 }
 
+/** 我的设备页的刷新：拆掉还没握上手的连接，重新拉地址再拨。已经连上的不动。 */
+export function reconnectDevices() {
+  return gatewayJson('POST', '/devices/reconnect', {});
+}
+
 /** 批准 / 拒绝一台等入网的新设备（本机要已入网） */
 export function decidePendingDevice(deviceId, approve) {
   return gatewayJson('POST', `/devices/pending/${encodeURIComponent(deviceId)}`, { approve: !!approve }).finally(() => load(true));
