@@ -6,18 +6,25 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+// 用临时 HOME 和独立数据库：不碰本机真实的 ~/.agents 和资产库，也不和别的测试抢同一份数据
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-materialize-'));
+process.env.HOME = HOME;
+process.env.USERPROFILE = HOME;
+process.env.LLM_AGENT_CONFIG_DIR = path.join(HOME, '.llm-agent');
+
+const localStats = require('../local-stats');
+assert.ok(localStats.init(path.join(HOME, '.tokenbank'), { force: true }));
 const rm = require('../resource-manager');
+rm.init();
 
 const NAME = 'tb-materialize-test-skill';
-const HUB_DIR = path.join(os.homedir(), '.agents', 'skills', NAME);
+const HUB_DIR = path.join(HOME, '.agents', 'skills', NAME);
 
 function cleanup(id) {
   try { fs.rmSync(HUB_DIR, { recursive: true, force: true }); } catch {}
   if (id) {
     try {
-      const localStats = require('../local-stats');
-      const { STATS_DIR } = require('../../shared/telemetry');
-      const db = localStats.requireDb(STATS_DIR);
+      const db = localStats.getDb();
       db.prepare('DELETE FROM resource_projections WHERE resource_id = ?').run(id);
       db.prepare('DELETE FROM resources WHERE id = ?').run(id);
     } catch {}

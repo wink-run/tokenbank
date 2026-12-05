@@ -509,7 +509,8 @@ export default function Resources() {
   /** 资产编辑器：null = 关；{ form, key } = 打开，key 变了就是新的一轮编辑 */
   const [editor, setEditor] = useState(null);
   const editorOpen = !!editor;
-  const openEditor = (form) => setEditor({ form, key: Date.now() });
+  // backTo：从网关「新建专业智能体」跳来新建的，保存后回网关并选好这个模板
+  const openEditor = (form, backTo = null) => setEditor({ form, key: Date.now(), backTo });
   const closeEditor = () => setEditor(null);
   const [skillInstallOpen, setSkillInstallOpen] = useState(false);
   /** 提示词子筛选：'' | 'text' | 'image' */
@@ -1089,7 +1090,8 @@ export default function Resources() {
     const wantTab = location.state?.viewTab;
     const wantQuery = location.state?.query;
     const wantApp = location.state?.app;
-    if (!want && !selectKey && !wantTab && wantQuery == null && !wantApp) return;
+    const wantCreate = location.state?.create;
+    if (!want && !selectKey && !wantTab && wantQuery == null && !wantApp && !wantCreate) return;
     // 看护「能力缺口」跳来：打开发现页，并按推荐条目名搜索
     if (wantTab === 'recommend' || wantTab === 'managed') changeViewTab(wantTab);
     // 要选中某条 / 按应用筛：先切到资产库，再设类型（切页签会重置类型，顺序不能反）
@@ -1100,6 +1102,11 @@ export default function Resources() {
     if (wantApp) changeAppFilter(wantApp);
     // 从供给源「谁在用它」、交易页上架的智能体跳来：选中该条
     if (selectKey) setTimeout(() => setSelectedKey(selectKey), 0);
+    // 网关里还没有模板时点「一句话生成」：直接打开智能体的一句话生成
+    if (wantCreate === 'assistant') {
+      changeViewTab('managed');
+      openEditor(createForm({ presetType: 'assistant', typeFilter, promptKindFilter, tagFilter }), location.state?.backTo || null);
+    }
     navigate(location.pathname, { replace: true, state: null });
   }, [location.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -2403,7 +2410,13 @@ export default function Resources() {
 
   /** 编辑器保存成功：关窗、提示、切到资产列表；新建的直接启用并选中 */
   async function handleEditorSaved({ resource, type, isNew, writtenBack, skillInstallNote }) {
+    const backTo = editor?.backTo;
     closeEditor();
+    if (backTo === 'gateway-pro' && resource && isNew && type === 'assistant') {
+      upsertResourceLocally(resource);
+      runInGateway(resource.id);
+      return;
+    }
     setMsg(writtenBack ? t('resources.skillWrittenBack', { path: writtenBack.path }) : t('resources.saveOk'));
     changeViewTab('managed');
     if (resource) upsertResourceLocally(resource);

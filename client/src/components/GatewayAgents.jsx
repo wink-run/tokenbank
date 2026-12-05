@@ -583,7 +583,7 @@ function NewProDialog({ onClose, onDone, t, preselect = '' }) {
             ) : templates.length === 0 ? (
               <div className="rounded-xl border border-dashed border-zinc-200 dark:border-zinc-700 px-3 py-4 text-center space-y-2">
                 <p className="m-0 text-xs text-zinc-500 dark:text-zinc-400">{t('gw2.proNew.noTemplates')}</p>
-                <button type="button" className={BTN} onClick={() => { onClose(); navigate('/resources', { state: { resourceType: 'assistant' } }); }}>{t('gw2.pro.templates')}</button>
+                <button type="button" className={BTN} onClick={() => { onClose(); navigate('/resources', { state: { resourceType: 'assistant', create: 'assistant', backTo: 'gateway-pro' } }); }}>{t('gw2.proNew.createFirst')}</button>
               </div>
             ) : (
               <ul className="m-0 p-0 list-none max-h-72 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700 divide-y divide-zinc-100 dark:divide-zinc-700/60">

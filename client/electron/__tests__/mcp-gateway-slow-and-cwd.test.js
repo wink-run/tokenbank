@@ -15,7 +15,7 @@ const sync = require('../mcp-client-sync');
 
 let slow;
 let url;
-let delay = 5000;
+let delay = 7000; // 比列表最多等的 3 秒长得多，机器忙时也分得清
 test.before(async () => {
   slow = http.createServer((req, res) => {
     let b = '';
@@ -40,12 +40,17 @@ test('慢的第三方 MCP 不拖住工具列表：先给 Token Bank 自己的；
   relay.attachToGateway({ port: 1, listRoutedFn: () => [{ id: 'mcp-slow', name: 'slow', type: 'http', url, status: 'active', metadata: {}, gateway_clients: ['cursor'], sync_clients: [] }] });
   const t0 = Date.now();
   const first = await names('cursor');
-  assert.ok(Date.now() - t0 < 4500, `等了 ${Date.now() - t0}ms`);
+  assert.ok(Date.now() - t0 < 6000, `等了 ${Date.now() - t0}ms`);
   assert.ok(first.includes('tb_list_agents'));
   assert.ok(!first.includes('slow__look'), '还没起来的先不列');
   assert.ok(!first.includes('tb_gateway_status'), '不塞占位工具');
-  await new Promise((r) => setTimeout(r, 2600));   // 后台起来了
-  assert.ok((await names('cursor')).includes('slow__look'));
+  // 后台起来了（机器忙时可能晚一点，轮询着等）
+  let up = false;
+  for (let i = 0; i < 50 && !up; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    up = (await names('cursor')).includes('slow__look');
+  }
+  assert.ok(up, '后台拉到工具后应列出来');
   // 换一个进程（后端都重建）：缓存马上给
   relay.stopMcpGateway();
   delay = 8000;

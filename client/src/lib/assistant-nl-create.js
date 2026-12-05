@@ -83,20 +83,14 @@ function extractJsonObject(text) {
   try { return JSON.parse(m[0]); } catch { return null; }
 }
 
-/**
- * @param {string} brief 自然语言需求
- * @param {{ name: string, display_name?: string, description?: string }[]} skillCandidates
- * @param {{ name: string, display_name?: string, description?: string }[]} [promptCandidates]
- * @returns {Promise<{ name: string, display_name: string, description: string, soul: string, skills: string[], prompts: string[], tags: string[] }>}
- */
-/** 按与需求的相关度给候选排序，避免超过上限时把相关的截掉 */
-function rankByBrief(list, brief) {
+/** 按与需求的字面重合度给候选排序（没有向量模型时用） */
+export function rankByBrief(list, brief) {
   const q = String(brief || '').toLowerCase();
   const grams = new Set();
   for (let i = 0; i < q.length - 1; i++) grams.add(q.slice(i, i + 2));
   q.split(/[^a-z0-9]+/).filter((w) => w.length > 2).forEach((w) => grams.add(w));
   const score = (s) => {
-    const hay = `${s.name || ''} ${s.display_name || ''} ${s.description || ''}`.toLowerCase();
+    const hay = candidateText(s).toLowerCase();
     let n = 0;
     grams.forEach((g) => { if (hay.includes(g)) n += 1; });
     return n;
@@ -104,6 +98,87 @@ function rankByBrief(list, brief) {
   return [...(list || [])].map((s, i) => ({ s, i, k: score(s) }))
     .sort((a, b) => b.k - a.k || a.i - b.i)
     .map((x) => x.s);
+}
+
+const candidateText = (s) => `${s.name || ''} ${s.display_name || ''} ${s.description || ''}`.trim();
+
+function cosine(a, b) {
+  let dot = 0; let na = 0; let nb = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return na && nb ? dot / Math.sqrt(na * nb) : 0;
+}
+
+/** 按向量相似度排序；vectors[i] 对应 list[i]，缺向量的排在后面、保持字面排序 */
+export function rankByVectors(list, queryVec, vectors) {
+  return list.map((s, i) => ({ s, i, k: vectors[i] ? cosine(queryVec, vectors[i]) : -2 }))
+    .sort((a, b) => b.k - a.k || a.i - b.i)
+    .map((x) => x.s);
+}
+
+/** 网关里第一个向量模型；没有就返回空串。可以换掉，测试用 */
+let pickEmbeddingModel = async () => {
+  const { loadGatewayAvailableModels, peekGatewayAvailableModels } = await import('../api/gatewayModels.js');
+  let models = peekGatewayAvailableModels();
+  if (!models) models = await loadGatewayAvailableModels().catch(() => []);
+  const isEmb = (m) => m && typeof m === 'object' && m.type === 'embedding';
+  const list = (models || []).filter(isEmb);
+  // 本机和自己的供给源优先，社区分享的放最后
+  const own = list.find((m) => !/p2p/.test(String(m.owner || '')));
+  const m = own || list[0];
+  return m ? String(m.id || m.name || '') : '';
+};
+export function setEmbeddingModelPicker(fn) { pickEmbeddingModel = fn; }
+
+const vecCache = new Map(); // `${model}\n${text}` → 向量，同一会话里多次生成不重复算
+const VEC_CACHE_MAX = 2000;
+const EMBED_MAX = 400; // 一次最多算这么多候选（先按字面排好再截）
+
+async function embed(base, model, texts) {
+  const res = await window.electronAPI.llm.fetch(`${base}/v1/embeddings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, input: texts }),
+    timeoutMs: 15000,
+  });
+  if (!res || res.status >= 400) throw new Error(`embed_http_${res?.status || 0}`);
+  const data = JSON.parse(res.body || '{}');
+  const rows = Array.isArray(data?.data) ? data.data : [];
+  const out = new Array(texts.length).fill(null);
+  rows.forEach((r, i) => {
+    const idx = Number.isInteger(r?.index) ? r.index : i;
+    if (Array.isArray(r?.embedding) && idx < out.length) out[idx] = r.embedding;
+  });
+  return out;
+}
+
+/**
+ * 候选多到要截断时，先按语义相关度排序，免得把相关的截掉。
+ * 有向量模型就用向量，没有或出错就用字面重合度；候选不超过 limit 时不排（反正全给模型看）。
+ */
+async function rankCandidates(list, brief, limit) {
+  const all = list || [];
+  if (all.length <= limit) return all;
+  const lexical = rankByBrief(all, brief);
+  try {
+    const model = await pickEmbeddingModel();
+    if (!model) return lexical;
+    const base = await resolveGatewayBase();
+    const pool = lexical.slice(0, EMBED_MAX);
+    const texts = pool.map((s) => candidateText(s).slice(0, 300));
+    const key = (t) => `${model}\n${t}`;
+    const todo = [...new Set([brief, ...texts].filter((t) => !vecCache.has(key(t))))];
+    if (todo.length) {
+      const vecs = await embed(base, model, todo);
+      todo.forEach((t, i) => { if (vecs[i]) vecCache.set(key(t), vecs[i]); });
+      while (vecCache.size > VEC_CACHE_MAX) vecCache.delete(vecCache.keys().next().value);
+    }
+    const q = vecCache.get(key(brief));
+    if (!q) return lexical;
+    const ranked = rankByVectors(pool, q, texts.map((t) => vecCache.get(key(t)) || null));
+    return [...ranked, ...lexical.slice(EMBED_MAX)];
+  } catch {
+    return lexical;
+  }
 }
 
 /**
@@ -116,7 +191,12 @@ export async function generateAssistantFromNl(brief, skillCandidates = [], promp
   if (text.length < 4) throw new Error('brief_too_short');
   if (!window.electronAPI?.llm?.fetch) throw new Error('llm_unavailable');
 
-  const catalog = rankByBrief(skillCandidates, text).slice(0, 80).map((s) => ({
+  const localNames = new Set((skillCandidates || []).map((s) => s.name));
+  const [rankedSkills, rankedCommunity] = await Promise.all([
+    rankCandidates(skillCandidates, text, 80),
+    rankCandidates((communityCandidates || []).filter((c) => c && c.name && !localNames.has(c.name)), text, 60),
+  ]);
+  const catalog = rankedSkills.slice(0, 80).map((s) => ({
     name: s.name,
     title: s.display_name || s.name,
     desc: String(s.description || '').slice(0, 80),
@@ -128,11 +208,7 @@ export async function generateAssistantFromNl(brief, skillCandidates = [], promp
     desc: String(s.description || '').slice(0, 80),
   }));
   const promptNames = new Set(promptCatalog.map((c) => c.name));
-  const localNames = new Set((skillCandidates || []).map((s) => s.name));
-  const community = rankByBrief(
-    (communityCandidates || []).filter((c) => c && c.name && !localNames.has(c.name)),
-    text,
-  ).slice(0, 60);
+  const community = rankedCommunity.slice(0, 60);
   const communityCatalog = community.map((c) => ({
     name: c.name,
     title: c.display_name || c.name,

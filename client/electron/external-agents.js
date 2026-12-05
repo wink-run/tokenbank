@@ -192,7 +192,12 @@ function setPullInterval(seconds) {
 function webhookHealthy(a) {
   const w = a && a.webhook;
   if (!w || !w.url) return false;
-  return !(w.lastError && (!w.lastOkAt || w.lastError.at > w.lastOkAt));
+  return !lastErrorStands(w);
+}
+
+/** 最近一次是失败：成功时会清掉 lastError，所以还留着就说明失败在后（同一毫秒也算失败在后） */
+function lastErrorStands(w) {
+  return !!(w.lastError && (!w.lastOkAt || w.lastError.at >= w.lastOkAt));
 }
 
 /**
@@ -535,7 +540,7 @@ function webhookView(a) {
     secretTail: w.secret ? String(w.secret).slice(-4) : '',
     sent: w.sent || 0,
     lastOkAt: w.lastOkAt || 0,
-    lastError: w.lastError && (!w.lastOkAt || w.lastError.at > w.lastOkAt) ? w.lastError : null,
+    lastError: lastErrorStands(w) ? w.lastError : null,
   };
 }
 
@@ -583,7 +588,7 @@ function recordWebhook(agentId, res, now = Date.now()) {
     const d = read();
     const a = d.agents.find(x => x.id === agentId);
     if (!a || !a.webhook) return;
-    if (res.ok) { a.webhook.sent = (a.webhook.sent || 0) + 1; a.webhook.lastOkAt = now; }
+    if (res.ok) { a.webhook.sent = (a.webhook.sent || 0) + 1; a.webhook.lastOkAt = now; delete a.webhook.lastError; }
     else a.webhook.lastError = { at: now, message: String(res.message || '发送失败').slice(0, 200) };
     write(d);
   } catch { /* 只是记录 */ }

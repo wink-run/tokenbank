@@ -62,8 +62,9 @@ test('派任务时叫醒它：带 Bearer 密钥，通知里没有任务内容；
   const t2 = await ext.pull(id, 0);
   ext.complete(id, t2.id, { output: 'done' });
   await Promise.all([a, b]);
+  // 接收端先记下请求、网关收到回应后才记「已发送」：等它记完
+  assert.ok(await wait(() => ext.get(id).webhook.sent === 2), '两次通知都记为已发送');
   const v = ext.get(id).webhook;
-  assert.equal(v.sent, 2);
   assert.equal(v.hasSecret, true);
   assert.equal(v.secretTail, 'cret');
   assert.ok(!JSON.stringify(ext.list()).includes('s3cret'), '列表里不带密钥');
@@ -155,6 +156,28 @@ test('注册时带上 Webhook：自动写入并发测试；通了就不轮询，
   assert.equal((await ext.testWebhook(id)).ok, true);
   assert.equal(ext.get(id).pollIntervalSec, 0);
   ext.setWebhook(id, { clear: true });
+});
+
+test('成功和失败落在同一毫秒：以后发生的为准', async () => {
+  const { agent_id: id } = newAgent('SameMs');
+  ext.setWebhook(id, { url: `${base}/hook`, secret: 'k1' });
+  const realNow = Date.now;
+  const fixed = realNow();
+  Date.now = () => fixed;
+  try {
+    assert.equal((await ext.testWebhook(id)).ok, true);
+    reply = 403;
+    assert.equal((await ext.testWebhook(id)).ok, false);
+    assert.equal(ext.get(id).webhook.healthy, false, '同一毫秒先成功后失败：算不通');
+    reply = 200;
+    assert.equal((await ext.testWebhook(id)).ok, true);
+    assert.equal(ext.get(id).webhook.healthy, true, '同一毫秒又成功：算通');
+    assert.equal(ext.get(id).webhook.lastError, null);
+  } finally {
+    Date.now = realNow;
+    reply = 200;
+    ext.setWebhook(id, { clear: true });
+  }
 });
 
 test('它要用 Webhook 但拿不到地址：注册时说明，网关页提醒你填；填好后就用 Webhook', async () => {
