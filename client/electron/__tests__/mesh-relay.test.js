@@ -137,7 +137,7 @@ test('没有自己的中继时才连官方兜底，经它互传且中继只看�
   }
 });
 
-test('自动时自己的设备优先，指定官方中转时用官方', () => {
+test('自动模式优先个人设备中继，手动指定官方时用官方', () => {
   const dev = device('pick', 'p-a', '3');
   const base = {
     dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
@@ -147,12 +147,16 @@ test('自动时自己的设备优先，指定官方中转时用官方', () => {
     device_id: 'p-b', name: 'b', seq: 1,
     relay: { enabled: true, addrs: ['127.0.0.1:9'], verified: true },
   };
-  const auto = new MeshNode({ ...base, relay: { pref: 'auto', prefAt: 1 } });
+  const auto = new MeshNode({ ...base, relay: { pref: 'auto', prefAt: 1 }, isDesktop: true });
   auto.directory.applyPresence({}, peer);
-  assert.strictEqual(auto._pickRelay().target, 'p-b', '自动先用自己的设备');
-  const chosen = new MeshNode({ ...base, relay: { pref: 'official', prefAt: 2 } });
+  assert.strictEqual(auto._pickRelay().target, 'p-b', '自动模式优先个人设备中继（非桌面版）');
+  const chosen = new MeshNode({ ...base, relay: { pref: 'official', prefAt: 2 }, isDesktop: true });
   chosen.directory.applyPresence({}, peer);
-  assert.strictEqual(chosen._pickRelay().target, 'official', '手动指定官方中转');
+  assert.strictEqual(chosen._pickRelay().target, 'official', '手动指定官方时使用官方');
+  
+  // 没有个人设备中继时才用官方兜底
+  const noPersonal = new MeshNode({ ...base, relay: { pref: 'auto', prefAt: 1 }, isDesktop: true });
+  assert.strictEqual(noPersonal._pickRelay().target, 'official', '没有个人设备中继时用官方兜底');
 });
 
 test('对端掉线后仍沿用它同步过来的中继选择，避免一断开就改回自动', () => {
@@ -261,4 +265,68 @@ test('设备中继协调：自动模式下所有设备选择同一个中继', ()
   // 两个桌面设备应该都选择 Gateway 作为中继
   assert.strictEqual(pickDt1.target, pickDt2.target, '两个桌面设备应选择同一个中继');
   assert.strictEqual(pickDt1.target, 'gw-1', '应选择 Gateway 作为中继');
+});
+
+test('Gateway 选 self 作中继时，没有对等设备前不释放官方连接', () => {
+  const dev = device('selfcheck', 'sc-1', '8');
+  const { RelayHub } = require('../mesh/relay');
+  const node = new MeshNode({
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: '127.0.0.1', port: 0, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'],
+    gatewayPort: 11430, describeSelf: async () => ({ models: [] }), log: () => {},
+    isDesktop: false,
+    relay: { pref: 'auto', prefAt: 1 },
+  });
+  // 手动设置状态模拟已启动并连接到官方中继
+  node.deviceId = 'sc-1';
+  node.official = { closed: false, url: 'ws://127.0.0.1:1/mesh/ws' };
+  node.uplinkTarget = null;
+  // 初始化 hub
+  node.hub = new RelayHub({
+    kind: 'device',
+    issuerKeys: () => [issuer.publicKey],
+    selfUserId: dev.userId,
+    relayEnabled: () => true,
+    log: () => {},
+    self: { deviceId: 'sc-1', name: 'test', deliver: () => {} },
+  });
+  
+  // 检查：没有对等设备连接时 _selfRelayHasPeers 应返回 false
+  assert.strictEqual(node._selfRelayHasPeers(), false, '没有对等设备时应返回 false');
+  
+  // 模拟有一个入站连接
+  node.inbound.set('peer-1', { deviceId: 'peer-1', ws: {} });
+  assert.strictEqual(node._selfRelayHasPeers(), true, '有对等设备连接时应返回 true');
+});
+
+test('_selfRelayHasPeers 和 _deviceRelayUsable 检查本机中继是否有对等设备', () => {
+  const dev = device('usablecheck', 'uc-1', '9');
+  const { RelayHub } = require('../mesh/relay');
+  const node = new MeshNode({
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: '127.0.0.1', port: 0, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'],
+    gatewayPort: 11430, describeSelf: async () => ({ models: [] }), log: () => {},
+    isDesktop: false,
+  });
+  node.deviceId = 'uc-1';
+  // 初始化 hub（需要 _selfRelayHasPeers 检查）
+  node.hub = new RelayHub({
+    kind: 'device',
+    issuerKeys: () => [issuer.publicKey],
+    selfUserId: dev.userId,
+    relayEnabled: () => true,
+    log: () => {},
+    self: { deviceId: 'uc-1', name: 'test', deliver: () => {} },
+  });
+  
+  // 没有对等设备时不可用
+  assert.strictEqual(node._selfRelayHasPeers(), false, '没有对等设备时 _selfRelayHasPeers 返回 false');
+  assert.strictEqual(node._deviceRelayUsable('self'), false, '没有对等设备时 self 不可用');
+  assert.strictEqual(node._deviceRelayUsable('uc-1'), false, '没有对等设备时本机不可用');
+  
+  // 有对等设备连接后可用
+  node.inbound.set('peer-1', { deviceId: 'peer-1', ws: {} });
+  assert.strictEqual(node._selfRelayHasPeers(), true, '有对等设备后 _selfRelayHasPeers 返回 true');
+  assert.strictEqual(node._deviceRelayUsable('self'), true, '有对等设备后 self 可用');
+  assert.strictEqual(node._deviceRelayUsable('uc-1'), true, '有对等设备后本机可用');
 });
