@@ -220,6 +220,12 @@ async function ensureCloudCert({ force = false } = {}) {
     r = await cloud.requestCert({ endpointId, name });
   }
   const switchedUser = !!claims && String(claims.sub) !== String(r.user_id);
+  // 证书签给的是已有设备号时，本机跟着改，不要留着这次临时生成的新号
+  const issuedId = String(certClaims(r.cert)?.device_id || '').trim();
+  if (issuedId && issuedId !== cloud.deviceId) {
+    cloud.deviceId = issuedId;
+    try { require('../../shared/device-id').writeDeviceId(issuedId, 'desktop'); } catch { /* 写不了就先用证书里的号 */ }
+  }
   const next = {
     ...cur,
     cloud: true,
@@ -429,6 +435,39 @@ async function decidePending(deviceId, approve) {
   return { ok: true, pending: cloudState.pending };
 }
 
+/** 本机网卡地址变了：马上报给云端，不等半小时一轮的同步 */
+async function publishOwnAddress() {
+  if (!node || !cloud?.ready || cloudSyncing) return;
+  try {
+    const a = node.addrInfo();
+    const pub = await cloud.publishAddress({ endpointId: a.endpoint_id, relayUrl: a.relay_url, directAddrs: a.direct_addrs });
+    node.setVerified(pub?.verified || [], pub?.observed_ip || '');
+    logLine(`[mesh] 本机地址变了，已重新上报（${(a.direct_addrs || []).slice(0, 4).join(', ')}）`);
+  } catch (e) {
+    logLine(`[mesh] 本机地址上报失败：${e.message}`);
+  }
+}
+
+let peerBookAt = 0;
+/** 直连的局域网地址握不上手：拉一次地址簿，换掉对方已经不用的 IP */
+async function refreshPeerBook() {
+  if (!node || !cloud?.ready) return;
+  const now = Date.now();
+  if (now - peerBookAt < 20000) return;
+  peerBookAt = now;
+  try {
+    const peers = await cloud.peers();
+    const selfEp = node.addrInfo().endpoint_id;
+    for (const p of peers) {
+      rememberAddrs([p.device_id, p.endpoint_id], p.direct_addrs || []);
+      if (!p.endpoint_id || p.endpoint_id === selfEp) continue;
+      node.ensurePeer({ endpoint_id: p.endpoint_id, device_id: p.device_id, relay_url: p.relay_url, direct_addrs: p.direct_addrs || [], name: p.name }, 'cloud');
+    }
+  } catch (e) {
+    logLine(`[mesh] 刷新地址簿失败：${e.message}`);
+  }
+}
+
 function startCloudSync() {
   if (cloudTimer || !cloud?.ready) return;
   cloudSync();
@@ -567,6 +606,8 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
     node.on('peer', ({ device_id: id }) => {
       try { require('../agent-executor').resumeMeshTasks(id); } catch { /* 执行器没就绪 */ }
     });
+    node.on('addrs', () => { publishOwnAddress().catch(() => {}); });
+    node.on('need-peers', () => { refreshPeerBook().catch(() => {}); });
     if (cloud?.ready) startCloudSync();
     // 连上官方中继后，出租时告诉云端「本机能接设备通道的雇佣」
     const t = setTimeout(() => { try { require('../agent-worker').refreshMeshHireCap(); } catch { /* 没开出租 */ } }, 3000);

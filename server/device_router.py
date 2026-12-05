@@ -42,7 +42,7 @@ async def register_device(req: RegisterRequest, uid: int = Depends(get_current_u
         device_id = ""
         owner_id = None
     # Docker 每次重建本地文件会丢，带上来的是新 id。同名 CLI 复用已有的那条。
-    # 桌面版仍保留客户端自己的 id，避免两台都叫「桌面设备」的 Mac 被并成一台。
+    # 占位名不按名字并。真实电脑名已经有记录时，下面会沿用，不再新建。
     owned_by_user = owner_id == uid
     same_cli = None
     if (req.type or "").strip() == "cli" and not db.is_placeholder_device_name(req.name):
@@ -52,10 +52,21 @@ async def register_device(req: RegisterRequest, uid: int = Depends(get_current_u
         device_id = reused
     if not device_id:
         device_id = "dev-" + secrets.token_hex(8)
-    # 没带 id 的旧客户端才按名字复用。带了 id 的桌面版不能换回旧记录。
-    if not sent and not db.is_placeholder_device_name(req.name):
-        same = await db.find_device_by_identity(uid, req.name, req.platform)
+    # 这台电脑已经有记录就沿用，不要因为本机又生成了一个号再开一条。
+    # 占位名（桌面设备 / CLI）不在这里复用，两台机器会分不清。
+    if not owned_by_user and not db.is_placeholder_device_name(req.name):
+        from device_identity import pick_existing_device_id
+        same = pick_existing_device_id(await db.list_user_device_identities(uid), req.name, req.platform)
         if same:
+            device_id = same
+    # 领证书时若比注册更早，会先补一条没有系统的记录。已经有同名电脑就删掉这条，不留第二个设备号。
+    if owned_by_user and device_id and sent and sent == device_id and not db.is_placeholder_device_name(req.name):
+        from device_identity import pick_existing_device_id
+        rows = await db.list_user_device_identities(uid)
+        current = next((r for r in rows if r["id"] == device_id), None)
+        same = pick_existing_device_id([r for r in rows if r["id"] != device_id], req.name, req.platform)
+        if same and current is not None and not str(current.get("platform") or "").strip():
+            await db.delete_device(device_id, uid)
             device_id = same
     row = await db.upsert_device(
         device_id=device_id,

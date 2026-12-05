@@ -679,7 +679,8 @@ function isCurrentDevice(device, currentId) {
 function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', meshName = '', platform = '', version = '', editing = false, onRename, onRemove, t }) {
   const name = (d && formatDeviceTitle(d)) || meshName || title;
   const on = d ? (self ? true : (online ?? !!d.online)) : !!online;
-  const ids = d ? (d.device_ids?.length ? d.device_ids : [d.device_id]).filter(Boolean).join(' · ') : '';
+  // 合并进来的旧号只用于一次删干净，卡片上只显示当前这条
+  const ids = d?.device_id || '';
   const plat = formatLegacyPlatform(d?.platform || platform);
   const ver = d?.version || version;
   return (

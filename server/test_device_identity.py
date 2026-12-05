@@ -20,6 +20,27 @@ def test_placeholder_cli_name_is_not_reused():
     assert reuse_cli_device_id(False, "dev-old", "cli", "CLI 设备 · CLI :11430") is None
 
 
+def test_existing_computer_is_reused_instead_of_a_new_id():
+    """开发时本机又生成了一个号：同名同系统已经有记录，就沿用，不再新建。"""
+    from device_identity import pick_existing_device_id
+    rows = [
+        {"id": "dev-9af85dfe8437e5e7", "name": "macbookair", "platform": "macOS"},
+        {"id": "dev-other", "name": "macmini", "platform": "macOS"},
+    ]
+    assert pick_existing_device_id(rows, "macbookair", "macOS") == "dev-9af85dfe8437e5e7"
+    # 占位名不能并，两台都叫「桌面设备」的 Mac 要分开
+    assert pick_existing_device_id(
+        [{"id": "dev-old", "name": "桌面设备", "platform": "macOS"}], "桌面设备", "macOS",
+    ) is None
+    # 领证书只有电脑名：同名只有一台才认
+    assert pick_existing_device_id(rows, "macbookair", "") == "dev-9af85dfe8437e5e7"
+    assert pick_existing_device_id(
+        rows + [{"id": "dev-2", "name": "macbookair", "platform": "Linux"}], "macbookair", "",
+    ) is None
+    # 系统不同仍是两台
+    assert pick_existing_device_id(rows, "macbookair", "Linux") is None
+
+
 def test_linux_kernel_upgrade_is_same_device():
     """宿主机升级内核后平台说明里的版本号变了，仍是同一台"""
     from device_identity import device_identity_key

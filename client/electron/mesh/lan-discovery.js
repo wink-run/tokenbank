@@ -7,6 +7,7 @@
 'use strict';
 
 const dgram = require('dgram');
+const os = require('os');
 const identity = require('./identity');
 
 const GROUP = '239.255.77.77';
@@ -37,6 +38,44 @@ function parseAnnouncement(buf, rinfo, { selfEndpointId, selfUserId, issuerKeys,
 
 function buildAnnouncement({ endpointId, port, cert }) {
   return Buffer.from(JSON.stringify({ t: MSG_TYPE, v: 1, endpoint_id: endpointId, port, cert }));
+}
+
+function ipv4Broadcast(ip, netmask) {
+  const parse = (s) => String(s || '').split('.').map((x) => Number(x));
+  const ipP = parse(ip);
+  const maskP = parse(netmask);
+  const bad = (p) => p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255);
+  if (bad(ipP) || bad(maskP)) return null;
+  const ipN = ((ipP[0] << 24) | (ipP[1] << 16) | (ipP[2] << 8) | ipP[3]) >>> 0;
+  const maskN = ((maskP[0] << 24) | (maskP[1] << 16) | (maskP[2] << 8) | maskP[3]) >>> 0;
+  // /32 没有广播地址，/0 会扫到整个网
+  if (maskN === 0 || maskN === 0xffffffff) return null;
+  const b = (ipN & maskN) | (~maskN >>> 0);
+  return [b >>> 24, (b >>> 16) & 255, (b >>> 8) & 255, b & 255].join('.');
+}
+
+/** 每张局域网网卡的广播地址。只往 255.255.255.255 发时，会从默认路由那张网卡出去，同网的设备收不到。 */
+function lanBroadcasts(ifaces) {
+  let src = ifaces;
+  if (!src) {
+    try { src = os.networkInterfaces(); } catch { return []; }
+  }
+  const out = [];
+  const seen = new Set();
+  for (const list of Object.values(src || {})) {
+    for (const a of list || []) {
+      if (!a || a.internal) continue;
+      if (a.family !== 'IPv4' && a.family !== 4) continue;
+      const ip = String(a.address || '');
+      if (/^127\./.test(ip) || /^169\.254\./.test(ip)) continue;
+      if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) continue;
+      const broadcast = ipv4Broadcast(ip, a.netmask || '255.255.255.0');
+      if (!broadcast || seen.has(broadcast)) continue;
+      seen.add(broadcast);
+      out.push({ address: ip, broadcast });
+    }
+  }
+  return out;
 }
 
 class LanDiscovery {
@@ -83,6 +122,10 @@ class LanDiscovery {
       sock.bind(this.port, () => {
         opened = true;
         try { sock.addMembership(GROUP); } catch (e) { this.opts.log?.(`[mesh] 加入组播失败，只用广播：${e.message}`); }
+        // 默认路由不在局域网网卡上时，还要在这张网卡上收组播
+        for (const nic of lanBroadcasts()) {
+          try { sock.addMembership(GROUP, nic.address); } catch { /* 这张网卡不收组播 */ }
+        }
         try { sock.setMulticastTTL(1); sock.setMulticastLoopback(true); sock.setBroadcast(true); } catch { /* 部分平台不支持 */ }
         this.announce();
         this.timer = setInterval(() => this.announce(), ANNOUNCE_MS);
@@ -95,8 +138,11 @@ class LanDiscovery {
   announce() {
     if (!this.sock) return;
     const pkt = buildAnnouncement({ endpointId: this.opts.endpointId, port: this.opts.meshPort, cert: this.opts.cert });
-    this.sock.send(pkt, this.port, GROUP, () => {});
-    this.sock.send(pkt, this.port, '255.255.255.255', () => {});
+    const send = (host) => { try { this.sock.send(pkt, this.port, host, () => {}); } catch { /* 这张网卡发不出去不影响别的 */ } };
+    send(GROUP);
+    send('255.255.255.255');
+    // 按每张局域网网卡的广播地址再发一份，对方收到后来源 IP 就是现在能拨通的地址
+    for (const nic of lanBroadcasts()) send(nic.broadcast);
   }
 
   stop() {
@@ -107,4 +153,4 @@ class LanDiscovery {
   }
 }
 
-module.exports = { LanDiscovery, parseAnnouncement, buildAnnouncement, GROUP, DEFAULT_PORT };
+module.exports = { LanDiscovery, parseAnnouncement, buildAnnouncement, lanBroadcasts, ipv4Broadcast, GROUP, DEFAULT_PORT };

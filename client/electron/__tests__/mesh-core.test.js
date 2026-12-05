@@ -132,6 +132,33 @@ test('lan: 本账号设备的广播被接受，地址取来源 IP + 广播里的
   assert.deepEqual(peer, { endpoint_id: 'EP_A', device_id: 'dev-a', name: 'mac-mini', direct_addrs: ['192.168.1.20:41641'] });
 });
 
+test('地址簿：云端不再报的旧局域网地址会删掉，刚发现的新地址留在最前', () => {
+  const { mergePeerAddrs, orderDialAddrs, friendlyDialError } = require('../mesh/node');
+  const first = mergePeerAddrs(null, ['192.168.1.175:11430', '49.232.47.216:11430'], 'cloud');
+  const seen = mergePeerAddrs(first, ['192.168.1.212:11430'], 'lan', 1000);
+  assert.equal(seen.direct_addrs[0], '192.168.1.212:11430');
+  assert.ok(seen.direct_addrs.includes('192.168.1.175:11430'));
+  const next = mergePeerAddrs(seen, ['192.168.1.212:11430', '49.232.47.216:11430'], 'cloud', 2000);
+  assert.equal(next.direct_addrs.includes('192.168.1.175:11430'), false);
+  assert.equal(next.direct_addrs[0], '192.168.1.212:11430');
+  const reachable = (a) => String(a).startsWith('192.168.1.');
+  assert.deepEqual(
+    orderDialAddrs(['49.232.47.216:11430', '192.168.1.212:11430', '192.168.1.175:11430'], { reachable }),
+    ['192.168.1.212:11430', '192.168.1.175:11430', '49.232.47.216:11430'],
+  );
+  assert.deepEqual(orderDialAddrs(['192.168.1.175:11430', '203.0.113.8:11430'], { reachable: () => false }), ['203.0.113.8:11430']);
+  assert.match(friendlyDialError(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })), /地址已经变了/);
+});
+
+test('局域网广播按每张网卡的网段发，不只有 255.255.255.255', () => {
+  const b = lan.lanBroadcasts({
+    en0: [{ address: '192.168.1.175', netmask: '255.255.255.0', family: 'IPv4', internal: false }],
+    lo0: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', internal: true }],
+  });
+  assert.deepEqual(b, [{ address: '192.168.1.175', broadcast: '192.168.1.255' }]);
+  assert.equal(lan.ipv4Broadcast('10.1.2.3', '255.255.0.0'), '10.1.255.255');
+});
+
 test('lan: 自己的、别人账号的、乱写的广播都不理', () => {
   const { keys, cert } = setup();
   const opts = { selfEndpointId: 'EP_SELF', selfUserId: '42', issuerKeys: keys };

@@ -27,7 +27,7 @@ const sessionBrowser = require('./session-browser');
 const { STATS_DIR, computeImportSkip } = require('../shared/telemetry');
 const { defaultServerUrlFromEnv } = require('../shared/default-server-url');
 const deviceIdentity = require('../shared/device-identity');
-const { ensureDeviceId } = require('../shared/device-id');
+const { ensureDeviceId, writeDeviceId } = require('../shared/device-id');
 const detectTools = require('./detect-tools');
 const agentLinker = require('./agent-linker');
 const cursorHooks = require('./cursor-hooks');
@@ -2903,6 +2903,11 @@ function registerIPC() {
   ipcMain.on('app:getDeviceId', (e) => {
     try { e.returnValue = ensureDeviceId('desktop'); }
     catch { e.returnValue = ''; }
+  });
+  // 服务端认出这台电脑已有设备号时，把本机文件改成那个号，避免下次再新建
+  ipcMain.on('app:setDeviceId', (e, id) => {
+    try { writeDeviceId(String(id || ''), 'desktop'); e.returnValue = true; }
+    catch { e.returnValue = false; }
   });
   ipcMain.handle('agent:start',   () => { startAgent(); return { running: agent.isRunning() }; });
   ipcMain.handle('agent:stop',    () => { stopAgent();  return { running: false }; });

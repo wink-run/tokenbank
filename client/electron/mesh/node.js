@@ -41,6 +41,7 @@ function friendlyDialError(e) {
   if (/ENOTFOUND|EAI_AGAIN/.test(code + msg)) return '地址解析不出来';
   if (/cert|证书|unauthor|401|403|revoked|expired/i.test(msg)) return `对方不认这台的证书（${msg.slice(0, 60)}）`;
   if (/不是另一台设备/.test(msg)) return '这个地址连到的是本机自己';
+  if (/socket hang up|ECONNRESET/i.test(code + msg)) return '对方把连接关掉了（这个地址已经变了，或设备网络没接住）';
   return msg.slice(0, 80) || '连不上';
 }
 const WS_PATH = '/mesh/ws';
@@ -90,7 +91,9 @@ function inDocker() {
 function localAddrs(port) {
   const docker = inDocker();
   const out = [];
-  for (const list of Object.values(os.networkInterfaces() || {})) {
+  let ifaces = {};
+  try { ifaces = os.networkInterfaces() || {}; } catch { return out; }
+  for (const list of Object.values(ifaces)) {
     for (const a of list || []) {
       if (a.internal) continue;
       if ((a.family === 'IPv4' || a.family === 4) && docker && dockerBridge(a.address)) continue;
@@ -155,6 +158,77 @@ function addrKind(addr) {
   if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(host) || /^(fc|fd)/i.test(host) || host === '::1') return 'lan';
   if (host.includes(':')) return 'ipv6';
   return 'public';
+}
+
+function cleanAddrs(list) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of list || []) {
+    const a = String(raw || '');
+    if (!a || retiredMeshAddr(a) || seen.has(a)) continue;
+    seen.add(a);
+    out.push(a);
+  }
+  return out;
+}
+
+/**
+ * 合并一台设备的直连地址。
+ * 局域网发现到的是对方此刻的来源地址，放在最前。
+ * 云端每次给的是一份完整快照：上次云端报过、这次没报的删掉，避免一直拨已经换掉的局域网地址。
+ * 刚从局域网发现的地址云端还没跟上时先留着。
+ */
+function mergePeerAddrs(prev, incoming, source, now = Date.now()) {
+  const prevList = cleanAddrs(prev?.direct_addrs);
+  const next = cleanAddrs(incoming);
+  const prevLan = cleanAddrs(prev?.lanAddrs);
+  const prevCloud = cleanAddrs(prev?.cloudAddrs);
+  if (source === 'lan') {
+    const lanAddrs = cleanAddrs([...next, ...prevLan]).slice(0, 8);
+    return {
+      direct_addrs: cleanAddrs([...next, ...prevList]),
+      lanAddrs,
+      cloudAddrs: prevCloud,
+      lanAt: now,
+    };
+  }
+  if (source === 'cloud') {
+    // 只删「上次云端有、这次没有」的。手写地址和局域网刚发现的不在这份快照里，留着
+    const stale = new Set(prevCloud.filter((a) => !next.includes(a)));
+    const kept = prevList.filter((a) => !stale.has(a));
+    return {
+      direct_addrs: cleanAddrs([...kept, ...next]),
+      lanAddrs: prevLan,
+      cloudAddrs: next,
+      lanAt: prev?.lanAt || 0,
+    };
+  }
+  return {
+    direct_addrs: cleanAddrs([...prevList, ...next]),
+    lanAddrs: prevLan,
+    cloudAddrs: prevCloud,
+    lanAt: prev?.lanAt || 0,
+  };
+}
+
+/** 同一局域网、Tailscale 先拨，公网放后面。同一档保持原顺序，所以新发现的地址排在旧地址前面。 */
+function orderDialAddrs(addrs, { relaySelf = false, reachable = reachableHere } = {}) {
+  const list = [];
+  for (const addr of cleanAddrs(addrs)) {
+    const kind = addrKind(addr);
+    const onThisNet = kind === 'lan' || kind === 'tailscale';
+    const here = onThisNet ? !!reachable(addr) : false;
+    if (relaySelf && !here) continue;
+    if (!relaySelf && onThisNet && !here) continue;
+    list.push(addr);
+  }
+  const rank = (addr) => {
+    const kind = addrKind(addr);
+    if (kind === 'lan') return 0;
+    if (kind === 'tailscale') return 1;
+    return 2;
+  };
+  return list.sort((a, b) => rank(a) - rank(b));
 }
 
 // ── 连出去的一条 WebSocket ──────────────────────────────────────────────────
@@ -710,57 +784,146 @@ class MeshNode extends EventEmitter {
     if (!key || peer.endpoint_id === this.key?.endpointId || peer.device_id === this.deviceId) return;
     const known = this.knownPeers.get(key);
     if (known) {
-      known.direct_addrs = [...new Set([...(known.direct_addrs || []), ...(peer.direct_addrs || [])])].filter((a) => !retiredMeshAddr(a));
+      const incoming = (peer.direct_addrs || []).filter((a) => a && !(known.direct_addrs || []).includes(a));
+      const merged = mergePeerAddrs(known, peer.direct_addrs, source);
+      const changed = merged.direct_addrs.join('\n') !== (known.direct_addrs || []).join('\n');
+      Object.assign(known, merged);
       if (peer.device_id) known.device_id = peer.device_id;
+      if (peer.name && !known.name) known.name = peer.name;
+      if (source === 'lan' && incoming.length) this.log(`[mesh] 局域网发现 ${peer.name || known.name || key.slice(0, 10)}（${incoming.join(',')}）`);
+      // 地址变了但握手还没成：马上按新地址再拨，不要守着已经换掉的旧 IP
+      const ready = known.device_id && this.sessions.get(known.device_id)?.ready;
+      if (changed && !ready && known.nudge) known.nudge();
       return;
     }
-    const entry = { ...peer, direct_addrs: [...(peer.direct_addrs || [])].filter((a) => !retiredMeshAddr(a)), source, firstSeen: Date.now() };
+    const merged = mergePeerAddrs(null, peer.direct_addrs, source);
+    const entry = { ...peer, ...merged, source, firstSeen: Date.now() };
     this.knownPeers.set(key, entry);
     // 没开入口（或容器没听上）也要记住地址，卡片才能和桌面版一样显示 IP；只是不去拨
     if (this.opts.listen === false) return;
     if (source === 'lan') this.log(`[mesh] 局域网发现 ${peer.name || key.slice(0, 10)}（${entry.direct_addrs.join(',')}）`);
+    let dialing = false;
+    let pending = false;
+    let timer = null;
     const attempt = async () => {
       if (this.stopped) return;
-      const linked = entry.device_id && (this.links.has(entry.device_id) || this.inbound.has(entry.device_id));
-      // 本机是中继：别人连到这台已有的网关端口，这里不去拨对方的入口
-      const relaySelf = this._pickRelay().target === 'self';
-      // 两边同时连会建两条：约定 endpoint_id 小的一方连；对方迟迟不来时再自己连
-      const mine = !entry.endpoint_id || this.key.endpointId < entry.endpoint_id || Date.now() - entry.firstSeen > FALLBACK_DIAL_AFTER_MS;
-      // 每条路试的结果记下来：连不上时界面能说清楚试过哪些、各卡在哪
-      entry.attempts = entry.attempts || {};
-      if (linked) {
-        entry.waiting = false;
-        entry.relayWait = false;
-      } else if (relaySelf && !entry.direct_addrs.some((a) => !retiredMeshAddr(a) && reachableHere(a))) {
-        // 不在同一个局域网：等对方连到这台中继，不去拨它家里的地址
-        entry.waiting = true;
-        entry.relayWait = true;
-      } else if (relaySelf || mine) {
-        entry.waiting = false;
-        entry.relayWait = false;
-        const targets = relaySelf ? entry.direct_addrs.filter((a) => reachableHere(a)) : entry.direct_addrs;
-        for (const addr of targets) {
-          if (retiredMeshAddr(addr)) continue;
-          // 别人局域网里的地址，从这里拨不通，留给和它同网的设备直连
-          if (!relaySelf && (addrKind(addr) === 'lan' || addrKind(addr) === 'tailscale') && !reachableHere(addr)) continue;
-          try {
-            const link = await this._dial(addr);
-            entry.device_id = link.info.device_id;
-            entry.attempts[addr] = { ok: true, at: Date.now() };
-            break;
-          } catch (e) {
-            entry.attempts[addr] = { ok: false, error: friendlyDialError(e), at: Date.now() };
-          }
-        }
-      } else {
-        // 约定由对方先连：还没等到
-        entry.waiting = true;
+      if (dialing) { pending = true; return; }
+      if (timer) { clearTimeout(timer); timer = null; }
+      dialing = true;
+      try {
+        do {
+          pending = false;
+          await this._dialKnown(entry);
+        } while (pending && !this.stopped);
+      } finally {
+        dialing = false;
       }
-      const t = setTimeout(attempt, DIAL_RETRY_MS);
-      t.unref?.();
-      this.timers.push(t);
+      if (this.stopped) return;
+      timer = setTimeout(attempt, DIAL_RETRY_MS);
+      timer.unref?.();
+      this.timers.push(timer);
     };
+    entry.nudge = () => attempt();
     attempt();
+  }
+
+  /**
+   * 拨这台设备的候选地址，直到端到端握手完成。
+   * WebSocket 连上但握手没回音不算成功：那条路放下，换下一个地址。
+   * 这样对方局域网地址从 192.168.1.175 换成 192.168.1.212 时，不会一直守着旧地址。
+   */
+  async _dialKnown(entry) {
+    const id = entry.device_id;
+    const sessionReady = id && this.sessions.get(id)?.ready && (this.links.has(id) || this.inbound.has(id));
+    // 本机是中继：别人连到这台已有的网关端口，这里不去拨对方的入口
+    const relaySelf = this._pickRelay().target === 'self';
+    // 两边同时连会建两条：约定 endpoint_id 小的一方连；对方迟迟不来时再自己连
+    const mine = !entry.endpoint_id || this.key.endpointId < entry.endpoint_id || Date.now() - entry.firstSeen > FALLBACK_DIAL_AFTER_MS;
+    entry.attempts = entry.attempts || {};
+    if (sessionReady) {
+      entry.waiting = false;
+      entry.relayWait = false;
+      return;
+    }
+    // 对方已经连到这台：先走这条，别让一条拨出去的旧地址把回程挡住
+    if (id && this.inbound.has(id)) {
+      const bad = this.links.get(id);
+      if (bad && !bad.closed) this._abandonDirect(id, bad);
+      this._ensureSession(id).catch(() => {});
+      if (await this._waitSession(id, this.opts.handshakeTimeoutMs || HANDSHAKE_TIMEOUT_MS)) {
+        entry.waiting = false;
+        entry.relayWait = false;
+        return;
+      }
+    }
+    const targets = orderDialAddrs(entry.direct_addrs, { relaySelf });
+    if (relaySelf && !targets.length) {
+      // 不在同一个局域网：等对方连到这台中继，不去拨它家里的地址
+      entry.waiting = true;
+      entry.relayWait = true;
+      return;
+    }
+    if (!(relaySelf || mine)) {
+      entry.waiting = true;
+      entry.relayWait = false;
+      return;
+    }
+    entry.waiting = false;
+    entry.relayWait = false;
+    let failedLan = false;
+    for (const addr of targets) {
+      if (entry.device_id && this.sessions.get(entry.device_id)?.ready) return;
+      const cur = entry.device_id && this.links.get(entry.device_id);
+      if (cur && !cur.closed && cur.url !== wsUrl(addr)) this._abandonDirect(entry.device_id, cur);
+      const onLan = addrKind(addr) === 'lan' || addrKind(addr) === 'tailscale';
+      try {
+        const link = await this._dial(addr);
+        const dev = link.info.device_id;
+        entry.device_id = dev;
+        if (await this._waitSession(dev, this.opts.handshakeTimeoutMs || HANDSHAKE_TIMEOUT_MS)) {
+          entry.attempts[addr] = { ok: true, at: Date.now() };
+          return;
+        }
+        entry.attempts[addr] = { ok: false, error: '连上了，但握手没有回音', at: Date.now() };
+        if (onLan) failedLan = true;
+        this._abandonDirect(dev, link);
+      } catch (e) {
+        entry.attempts[addr] = { ok: false, error: friendlyDialError(e), at: Date.now() };
+        if (onLan) failedLan = true;
+      }
+    }
+    // 局域网地址都没握上手：让上层去云端把地址簿刷新一次，旧 IP 可能已经换了
+    if (failedLan && !(entry.device_id && this.sessions.get(entry.device_id)?.ready)) this.emit('need-peers');
+  }
+
+  /** 等这台设备的端到端会话就绪。握手完成时 MeshNode 会发出 peer。 */
+  _waitSession(id, ms) {
+    if (this.sessions.get(id)?.ready) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.off('peer', onPeer);
+        resolve(ok);
+      };
+      const onPeer = (p) => { if (String(p?.device_id) === String(id)) finish(true); };
+      this.on('peer', onPeer);
+      const timer = setTimeout(() => finish(!!this.sessions.get(id)?.ready), ms);
+      timer.unref?.();
+    });
+  }
+
+  /** 这条直连握手没成：清掉未完成的会话，断开它，好让下一个地址重新握手 */
+  _abandonDirect(id, link) {
+    const s = this.sessions.get(id);
+    if (s && !s.ready) {
+      clearTimeout(s.timer);
+      this.sessions.delete(id);
+      try { s.reject(new Error('换一条路再握手')); } catch { /* 已经结束 */ }
+    }
+    if (link && !link.closed && this.links.get(id) === link && !this.sessions.get(id)?.ready) link.terminate();
   }
 
   /**
@@ -1194,6 +1357,14 @@ class MeshNode extends EventEmitter {
   async tick() {
     if (this.stopped) return;
     const changed = await this.refreshSelf();
+    // 网卡地址变了（换了 Wi-Fi、DHCP 换了 IP）马上报出去，别的设备不用干等半小时
+    const addrSig = (this.addrInfo().direct_addrs || []).join('\n');
+    if (this._addrSig == null) this._addrSig = addrSig;
+    else if (this._addrSig !== addrSig) {
+      this._addrSig = addrSig;
+      this.log('[mesh] 本机网卡地址变了');
+      this.emit('addrs');
+    }
     const now = Date.now();
     for (const [id, s] of [...this.sessions]) {
       if (!s.ready) continue;
@@ -1343,4 +1514,4 @@ class MeshNode extends EventEmitter {
   }
 }
 
-module.exports = { MeshNode, Link, localAddrs, addrKind, reachableHere, wsUrl, DEFAULT_PORT, friendlyDialError };
+module.exports = { MeshNode, Link, localAddrs, addrKind, reachableHere, wsUrl, DEFAULT_PORT, friendlyDialError, mergePeerAddrs, orderDialAddrs };

@@ -158,8 +158,15 @@ async def request_cert(req: CertRequest, request: Request, uid: int = Depends(ge
     # 登录后领证书可能比 /device/register 更早。还没有这条记录就补上，别报「没有注册」。
     # 连接不能也叫 db：赋值出现在函数里，Python 会把这里的 db 当成还没绑上的局部变量，直接 500。
     if owner is None:
-        await db.upsert_device(device_id, uid, "desktop", req.name.strip(), "", "", 11430)
-        owner, db_name = uid, req.name.strip() or db_name
+        # 这台电脑已经登记过就领到原来的设备号上，不要再补一条没有系统的新记录
+        from device_identity import pick_existing_device_id
+        same = pick_existing_device_id(await db.list_user_device_identities(uid), req.name.strip(), "")
+        if same:
+            device_id = same
+            owner, db_name = uid, req.name.strip() or db_name
+        else:
+            await db.upsert_device(device_id, uid, "desktop", req.name.strip(), "", "", 11430)
+            owner, db_name = uid, req.name.strip() or db_name
     if owner != uid:
         raise HTTPException(404, "设备没有注册，或不属于这个账号")
     if not mesh_cert.ENDPOINT_ID_RE.match(endpoint_id):

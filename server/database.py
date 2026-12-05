@@ -2844,6 +2844,17 @@ async def _migrate_devices() -> None:
 
 # ── devices ───────────────────────────────────────────────────────────────────
 
+async def list_user_device_identities(user_id: int) -> list[dict]:
+    """这个账号下的设备号、名字和系统，按创建时间从早到晚。用来判断要不要再新建。"""
+    async with connect() as db:
+        async with db.execute(
+            "SELECT id, name, platform, type FROM devices WHERE user_id=? ORDER BY created_at ASC",
+            (user_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+    return [{"id": r["id"], "name": r["name"], "platform": r["platform"], "type": r["type"]} for r in rows]
+
+
 async def find_device_by_identity(user_id: int, name: str, platform: str, type_: str | None = None) -> str | None:
     """同一用户下，机器名和系统相同的最早一条设备。type_ 给定时只认该类型。"""
     key = device_identity_key(name, platform)

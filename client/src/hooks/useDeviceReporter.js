@@ -145,12 +145,13 @@ async function _doRegister() {
     // Backend returns the devices table row: primary key column is "id", not "device_id"
     const newId = res.data?.id || res.data?.device_id;
     if (!newId) return;
-    // 桌面版不接受服务端按名字换掉的 id。Docker / CLI 网页要接受，否则容器每次重建都多一条设备。
-    const adoptServerId = !isElectron() && storedId && newId !== storedId;
-    const keepId = adoptServerId ? newId : (storedId && newId !== storedId ? storedId : newId);
-    _deviceId = keepId;
-    if (keepId !== cfg?.device_id) {
-      getConfig().write({ ...(cfg || {}), device_id: keepId }).catch(() => {});
+    // 服务端认出这台电脑已经登记过，会返回原来的号。写回本机，下次不要再拿新号去登记。
+    _deviceId = newId;
+    if (newId !== storedId && isElectron() && window.electronAPI?.app?.setDeviceId) {
+      try { window.electronAPI.app.setDeviceId(newId); } catch { /* 写不了文件时，下次注册仍会对上已有记录 */ }
+    }
+    if (newId !== cfg?.device_id) {
+      getConfig().write({ ...(cfg || {}), device_id: newId }).catch(() => {});
     }
   } catch {
     // Not logged in, backend down — silent
