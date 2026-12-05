@@ -330,3 +330,72 @@ test('_selfRelayHasPeers 和 _deviceRelayUsable 检查本机中继是否有对�
   assert.strictEqual(node._deviceRelayUsable('self'), true, '有对等设备后 self 可用');
   assert.strictEqual(node._deviceRelayUsable('uc-1'), true, '有对等设备后本机可用');
 });
+
+test('Gateway 选择 self 且没有 Peer 时仍保持官方兜底，但不把 uplinkTarget 切到 official', async () => {
+  const relay = await startRelayServer({ port: 0, host: '127.0.0.1', issuerKeys: [issuer.publicKey], log: () => {} });
+  const url = `ws://127.0.0.1:${relay.port}/mesh/ws`;
+  const gwHttp = http.createServer((req, res) => { res.writeHead(200); res.end(); });
+  await new Promise((r) => gwHttp.listen(0, '127.0.0.1', r));
+  const dev = device('selfkeep', 'sk-1', '10');
+  const node = new MeshNode({
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: '127.0.0.1', port: 0, lanDiscovery: false, relayUrls: [url],
+    gatewayPort: gwHttp.address().port, describeSelf: async () => ({ models: [] }), log: () => {},
+    isDesktop: false, relay: { pref: 'auto', prefAt: 1 },
+  });
+  try {
+    await node.start();
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !(node.uplinkTarget === 'self' && node.official && !node.official.closed)) await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(node.uplinkTarget, 'self', '应把自己当中继目标');
+    assert.ok(node.official && !node.official.closed, '没有 peer 时应保持官方连接兜底');
+  } finally {
+    await node.stop();
+    gwHttp.close();
+    await relay.close();
+  }
+});
+
+test('Gateway 作为中继最后一个 Peer 离开后恢复官方兜底', async () => {
+  const relay = await startRelayServer({ port: 0, host: '127.0.0.1', issuerKeys: [issuer.publicKey], log: () => {} });
+  const url = `ws://127.0.0.1:${relay.port}/mesh/ws`;
+  const gwHttp = http.createServer((req, res) => { res.writeHead(200); res.end(); });
+  await new Promise((r) => gwHttp.listen(0, '127.0.0.1', r));
+  const gwDev = device('gwback', 'gb-1', '11');
+  const gw = new MeshNode({
+    dir: gwDev.dir, userId: gwDev.userId, cert: gwDev.cert, issuerKeys: [issuer.publicKey],
+    listen: '127.0.0.1', port: 0, lanDiscovery: false, relayUrls: [url],
+    gatewayPort: gwHttp.address().port, describeSelf: async () => ({ models: [] }), log: () => {},
+    isDesktop: false, relay: { pref: 'auto', prefAt: 1 },
+  });
+  await gw.start();
+  try {
+    const d1 = Date.now() + 5000;
+    while (Date.now() < d1 && !(gw.uplinkTarget === 'self' && gw.official && !gw.official.closed)) await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(gw.uplinkTarget, 'self', '初始应选自己当中继');
+
+    // 直接连到 gateway 的入口模拟对端设备，避开 loopback 在 reachableHere 里的可达性过滤
+    const peerDev = device('peerback', 'pb-1', '11');
+    const peerConn = await register(`ws://127.0.0.1:${gw.port}/mesh/ws`, peerDev);
+    assert.strictEqual(peerConn.msg.type, 'registered', 'peer 应注册到 gateway');
+    try {
+      const d2 = Date.now() + 5000;
+      while (Date.now() < d2 && !gw._selfRelayHasPeers()) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(gw._selfRelayHasPeers(), 'peer 应连到 gateway');
+      const d3 = Date.now() + 5000;
+      while (Date.now() < d3 && gw.official && !gw.official.closed) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(!gw.official || gw.official.closed, '有 peer 后应释放官方连接');
+    } finally {
+      peerConn.ws.close();
+    }
+
+    const d4 = Date.now() + 5000;
+    while (Date.now() < d4 && !(gw.official && !gw.official.closed)) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(gw.official && !gw.official.closed, '最后一个 peer 离开后应恢复官方兜底');
+    assert.strictEqual(gw.uplinkTarget, 'self', '恢复官方兜底后仍保持 self 目标');
+  } finally {
+    await gw.stop();
+    gwHttp.close();
+    await relay.close();
+  }
+});
