@@ -1,7 +1,7 @@
 /**
  * 自然语言创建智能体：用本地网关生成 name / 人设，并从候选 skill 中挑选绑定。
  */
-import { resolveGatewayBase } from './gateway-base';
+import { resolveGatewayBase } from './gateway-base.js';
 
 /** 英文标识：小写 + 连字符 */
 export function slugifyAssistantId(raw = '') {
