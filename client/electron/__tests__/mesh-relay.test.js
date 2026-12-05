@@ -467,3 +467,45 @@ test('一边丢了会话（另一边还以为连着）：自动重新握手，�
     await relay.close();
   }
 });
+
+test('直连看着通、对方却不回握手：连续两次没回音就断开这条，重拨后连上', async () => {
+  const gwHttp = http.createServer((req, res) => { res.writeHead(200); res.end(); });
+  await new Promise((r) => gwHttp.listen(0, '127.0.0.1', r));
+  const common = { issuerKeys: [issuer.publicKey], lanDiscovery: false, relayUrls: [], gatewayPort: gwHttp.address().port, presenceMs: 200, handshakeTimeoutMs: 400, describeSelf: async () => ({ models: [] }), log: () => {} };
+  const gDev = device('zombie-gw', 'z-gw2', '23');
+  const xDev = device('zombie-x', 'a-x2', '23');
+  const gw = new MeshNode({ ...common, dir: gDev.dir, userId: '23', cert: gDev.cert, listen: '127.0.0.1', port: 0, isDesktop: false });
+  const x = new MeshNode({ ...common, dir: xDev.dir, userId: '23', cert: xDev.cert, listen: false, isDesktop: true });
+  try {
+    await gw.start();
+    await x.start();
+    const first = await x._dial(`127.0.0.1:${gw.port}`);
+    assert.ok(await waitFor(() => x.sessions.get('z-gw2')?.ready));
+    // 对方那头不再理这条连接上来的东西（连接本身还开着）
+    const real = gw._onEnvelope.bind(gw);
+    gw._onEnvelope = () => {};
+    x.sessions.delete('z-gw2');
+    assert.ok(await waitFor(() => first.closed, 5000), '握手两次没回音后断开这条直连');
+    gw._onEnvelope = real;
+    const second = await x._dial(`127.0.0.1:${gw.port}`);
+    assert.notStrictEqual(second, first);
+    assert.ok(await waitFor(() => x.sessions.get('z-gw2')?.ready && gw.sessions.get('a-x2')?.ready), '重拨后两边都连上');
+  } finally {
+    await x.stop();
+    await gw.stop();
+    gwHttp.close();
+  }
+});
+
+test('连接很久没收到任何消息：当断了，主动断开', () => {
+  const dev = device('idle-link', 'il-1', '24');
+  const node = new MeshNode({ dir: dev.dir, userId: '24', cert: dev.cert, issuerKeys: [issuer.publicKey], listen: false, lanDiscovery: false, gatewayPort: 1, describeSelf: async () => ({}), log: () => {} });
+  node.deviceId = 'il-1';
+  const mk = (ago) => ({ closed: false, lastRecv: Date.now() - ago, info: { device_id: 'p' }, pinged: 0, terminated: 0, ping() { this.pinged += 1; }, terminate() { this.terminated += 1; this.closed = true; } });
+  const alive = mk(1000);
+  const dead = mk(60000);
+  node.links.set('p1', alive);
+  node.links.set('p2', dead);
+  node._pingAll();
+  assert.deepStrictEqual([alive.pinged, alive.terminated, dead.pinged, dead.terminated], [1, 0, 0, 1]);
+});

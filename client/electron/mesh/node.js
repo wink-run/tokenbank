@@ -55,6 +55,10 @@ const RELAY_CHECK_MS = 15000;
 const PING_MS = 15000;
 /** 会话这么久没收到对方任何消息（两边每 15 秒互相 ping）就当断了，重新握手，不让一边一直显示连着 */
 const SESSION_IDLE_MS = 50000;
+/** 连接这么久一个字节都没收到（中继每 10 秒推状态、ping 有 pong）就当断了。经代理（TUN）的连接常常半死不活 */
+const LINK_IDLE_MS = 45000;
+/** 经同一条直连握手连续失败这么多次，就断开重拨：连接看着通，对方却收不到或回不来 */
+const HANDSHAKE_FAILS_REDIAL = 2;
 /** 云端回拨偶尔失败：上次验证过的地址先留着，这么久都没再验证过才撤掉中继资格，免得全账号来回切 */
 const VERIFIED_GRACE_MS = 45 * 60 * 1000;
 const HIGH_WATER = 4 * 1024 * 1024;
@@ -165,6 +169,8 @@ class Link {
     this.peers = new Set();  // 经这条连接能到的设备（中继推来的 peers）
     this.rttMs = null;
     this.closed = false;
+    this.lastRecv = Date.now();
+    this.hsFails = 0;
   }
 
   open(timeoutMs = CONNECT_TIMEOUT_MS) {
@@ -182,6 +188,7 @@ class Link {
       const done = (err, v) => { if (settled) return; settled = true; clearTimeout(t); err ? reject(err) : resolve(v); };
       const t = setTimeout(() => { done(new Error('连接超时')); try { ws.terminate(); } catch { /* 已断 */ } }, limit + 2000);
       ws.on('message', (raw) => {
+        this.lastRecv = Date.now();
         let msg;
         try { msg = JSON.parse(raw.toString('utf8')); } catch { return; }
         if (msg.type === 'challenge') {
@@ -206,6 +213,8 @@ class Link {
   ping() { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'ping', t: Date.now() })); }
   get buffered() { return this.ws ? this.ws.bufferedAmount : 0; }
   close() { this.closed = true; try { this.ws?.close(1000, 'bye'); } catch { /* 已断 */ } }
+  /** 半死的连接 close 握手也走不完，直接断 */
+  terminate() { this.closed = true; try { this.ws?.terminate(); } catch { /* 已断 */ } }
 }
 
 // ── 节点 ────────────────────────────────────────────────────────────────────
@@ -932,17 +941,41 @@ class MeshNode extends EventEmitter {
     if (!route) return Promise.reject(Object.assign(new Error(`${this._label(id)} 离线`), { status: 404 }));
     const sid = rid() + rid();
     const eph = keys.ephemeral();
-    const s = { sid, eph, initiator: true, ready: false, n: 0, seen: new Set() };
+    const s = { sid, eph, initiator: true, ready: false, n: 0, seen: new Set(), link: route.link || null };
+    s.hello = { t: 'hello', sid, cert: this.opts.cert, eph: eph.pub, sig: keys.sign(this.key.privateKey, `tb-mesh-hello|${sid}|${eph.pub}|${id}`) };
     s.promise = new Promise((resolve, reject) => {
       s.resolve = resolve;
       s.reject = reject;
-      s.timer = setTimeout(() => { if (!s.ready) { this.sessions.delete(id); reject(new Error(`和 ${this._label(id)} 握手超时`)); } }, HANDSHAKE_TIMEOUT_MS);
+      s.timer = setTimeout(() => {
+        if (s.ready) return;
+        if (this.sessions.get(id) === s) this.sessions.delete(id);
+        this._onHandshakeTimeout(id, s, route);
+        reject(new Error(`和 ${this._label(id)} 握手超时`));
+      }, this.opts.handshakeTimeoutMs || HANDSHAKE_TIMEOUT_MS);
       s.timer.unref?.();
     });
     s.promise.catch(() => {});
     this.sessions.set(id, s);
-    route.send({ t: 'hello', sid, cert: this.opts.cert, eph: eph.pub, sig: keys.sign(this.key.privateKey, `tb-mesh-hello|${sid}|${eph.pub}|${id}`) });
+    route.send(s.hello);
     return s.promise;
+  }
+
+  /** 握手没回音：记一笔；经同一条直连连续失败就断开重拨（连接看着通，对方那头已经不认这条了） */
+  _onHandshakeTimeout(id, s, route) {
+    const now = Date.now();
+    const via = route.official ? '经官方中继' : route.kind === 'relay' ? '经设备中继' : `直连 ${route.addr || ''}`.trim();
+    if (!this._hsLogAt) this._hsLogAt = new Map();
+    if (now - (this._hsLogAt.get(id) || 0) > 60000) {
+      this._hsLogAt.set(id, now);
+      this.log(`[mesh] 和 ${this._label(id)} 握手没有回音（${via}）`);
+    }
+    const link = s.link;
+    if (!link || link.closed || route.kind !== 'direct' || this.links.get(id) !== link) return;
+    link.hsFails = (link.hsFails || 0) + 1;
+    if (link.hsFails >= HANDSHAKE_FAILS_REDIAL) {
+      this.log(`[mesh] 到 ${this._label(id)} 的直连握手连续 ${link.hsFails} 次没回音，断开重拨`);
+      link.terminate();
+    }
   }
 
   /** 对方的证书：本账号、没被吊销、确实是那台设备；返回 claims 或 null */
@@ -968,8 +1001,12 @@ class MeshNode extends EventEmitter {
       const claims = this._checkPeerCert(data.cert, from);
       if (!claims || !keys.verify(claims.endpoint_id, `tb-mesh-hello|${data.sid}|${data.eph}|${this.deviceId}`, data.sig)) return;
       const cur = this.sessions.get(from);
-      // 两边同时发起：endpoint_id 小的一方当发起方，另一方让开
-      if (cur && !cur.ready && cur.initiator && this.key.endpointId < claims.endpoint_id) return;
+      // 两边同时发起：endpoint_id 小的一方当发起方，另一方让开。
+      // 把自己的 hello 从对方来的这条路再发一遍：先前那份可能走了对方收不到的路，两边就会一直互相等
+      if (cur && !cur.ready && cur.initiator && this.key.endpointId < claims.endpoint_id) {
+        if (cur.hello) this._reply(from, via, cur.hello);
+        return;
+      }
       const eph = keys.ephemeral();
       const k = keys.sessionKeys({ privateKey: eph.privateKey, myPub: eph.pub, peerPub: data.eph, sid: data.sid, initiator: false });
       const s = { sid: data.sid, initiator: false, ready: true, send: k.send, recv: k.recv, n: 0, seen: new Set(), endpointId: claims.endpoint_id, claims, lastRecv: Date.now() };
@@ -986,6 +1023,7 @@ class MeshNode extends EventEmitter {
       if (!claims || !keys.verify(claims.endpoint_id, `tb-mesh-ack|${data.sid}|${s.eph.pub}|${data.eph}|${this.deviceId}`, data.sig)) return;
       const k = keys.sessionKeys({ privateKey: s.eph.privateKey, myPub: s.eph.pub, peerPub: data.eph, sid: s.sid, initiator: true });
       Object.assign(s, { ready: true, send: k.send, recv: k.recv, endpointId: claims.endpoint_id, claims, lastRecv: Date.now() });
+      if (s.link) s.link.hsFails = 0;
       clearTimeout(s.timer);
       s.resolve(s);
       this._onSessionReady(from, claims);
@@ -1218,9 +1256,16 @@ class MeshNode extends EventEmitter {
   }
 
   _pingAll() {
-    this.uplink?.ping();
-    this.official?.ping();
-    for (const l of this.links.values()) l.ping();
+    const now = Date.now();
+    for (const l of new Set([this.uplink, this.official, ...this.links.values()])) {
+      if (!l || l.closed) continue;
+      if (now - l.lastRecv > (this.opts.linkIdleMs || LINK_IDLE_MS)) {
+        this.log(`[mesh] 到 ${l.isOfficial ? '官方中继' : this._label(l.info?.device_id || l.addr)} 的连接 ${Math.round((now - l.lastRecv) / 1000)} 秒没收到任何消息，断开重连`);
+        l.terminate();
+        continue;
+      }
+      l.ping();
+    }
     for (const [id, s] of this.sessions) if (s.ready) this._send(id, { type: 'ping', t: Date.now() }).catch(() => {});
   }
 
