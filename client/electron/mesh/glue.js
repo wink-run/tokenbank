@@ -502,6 +502,8 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
   const manualAddr = publicAddrOf(cfg, runtime.port);
   publicAddrManual = !!manualAddr;
   const { MeshNode } = require('./node');
+  // 判断是否为桌面版：非 Docker 环境即为桌面版
+  const isDesktop = !runningInDocker();
   node = new MeshNode({
     dir: meshDir(),
     userId: cfg.user_id,
@@ -525,6 +527,7 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
     lanDiscovery: runtime.lanDiscovery,
     lanPort: cfg.lan_port,
     log: logLine,
+    isDesktop,
   });
   try {
     await node.start();

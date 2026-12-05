@@ -218,6 +218,7 @@ class MeshNode extends EventEmitter {
    *   relay?: { mode?: 'auto'|'on'|'off', pref?: 'auto'|'official'|string, prefAt?: number },
    *   gatewayPort: number, describeSelf: () => Promise<object>, presenceMs?: number,
    *   lanDiscovery?: boolean, lanPort?: number, relayDumpFile?: string, log?: Function,
+   *   isDesktop?: boolean,            是否为桌面版（桌面版不能当中继）
    * }} opts
    */
   constructor(opts) {
@@ -412,6 +413,8 @@ class MeshNode extends EventEmitter {
 
   /** 本机现在替别人转发吗 */
   relayActive() {
+    // 桌面版不能当中继
+    if (this.opts.isDesktop) return false;
     const mode = this.opts.relay?.mode || 'auto';
     if (mode === 'off' || this.opts.listen === false) return false;
     if (mode === 'on') return true;
@@ -440,7 +443,8 @@ class MeshNode extends EventEmitter {
   /** 选中继：手动指定的那台（含官方）；自动时自己的设备优先，没有才用官方 */
   _pickRelay() {
     const cands = [];
-    if (this.relayActive()) cands.push({ device_id: this.deviceId, self: true, addrs: [] });
+    // 桌面版不能进入候选池
+    if (this.relayActive() && !this.opts.isDesktop) cands.push({ device_id: this.deviceId, self: true, addrs: [] });
     for (const d of this.directory.list()) {
       if (d.self || !d.online) continue;
       const r = d.descriptor?.relay;
@@ -493,17 +497,40 @@ class MeshNode extends EventEmitter {
       return;
     }
     if (this.uplink && !this.uplink.closed && this.uplinkTarget === pick.target) {
-      this._releaseOfficial();
+      // 已经在使用选中的设备中继，确认可用后才释放官方连接
+      if (this._deviceRelayUsable(pick.target)) {
+        this._releaseOfficial();
+      }
       return;
     }
     // 已经直连着那台：直接把这条当中继用（同一台设备上不能有两条连接）
     const existing = this.links.get(pick.target);
-    if (existing && !existing.closed) { this._relayHoldUntil = 0; this._setUplink(existing, pick.target); return; }
+    if (existing && !existing.closed) { 
+      this._relayHoldUntil = 0; 
+      this._setUplink(existing, pick.target);
+      // 只有在设备中继确实可用时才释放官方连接
+      if (this._deviceRelayUsable(pick.target)) {
+        this._releaseOfficial();
+      }
+      return; 
+    }
     // 官方兜底还通着，手里又没有到这台的连接：先别拨。每几秒拨一次会把对端上现有的连接挤掉，人就反复掉线。
     if (this.uplinkTarget === 'official' && this.official && !this.official.closed && this._relayHoldUntil > Date.now()) return;
+    // 尝试连接到设备中继前，确保官方连接可用作兜底
+    if (!this.official || this.official.closed) {
+      await this._ensureOfficial();
+    }
     for (const addr of pick.addrs || []) {
       const link = await this._dial(addr).catch(() => null);
-      if (link && link.info?.device_id === pick.target) { this._relayHoldUntil = 0; this._setUplink(link, pick.target); return; }
+      if (link && link.info?.device_id === pick.target) { 
+        this._relayHoldUntil = 0; 
+        this._setUplink(link, pick.target); 
+        // 只有在设备中继确实可用时才释放官方连接
+        if (this._deviceRelayUsable(pick.target)) {
+          this._releaseOfficial();
+        }
+        return; 
+      }
       if (link && !this.links.has(link.info?.device_id)) link.close();
     }
     // 自己的中继暂时连不上：已经在用官方兜底就先留着，过一会儿再试，否则才去连
@@ -532,6 +559,24 @@ class MeshNode extends EventEmitter {
     this.uplinkTarget = 'official';
     for (const id of this.official.peers) this._greet(id);
     return true;
+  }
+
+  /** 检查设备中继是否真正可用（即对等设备能通过它连接） */
+  _deviceRelayUsable(deviceId) {
+    if (!deviceId || deviceId === 'official') return false;
+    // 本机当中继：只要入口开着就可用
+    if (deviceId === this.deviceId || deviceId === 'self') {
+      return this.opts.listen !== false && this.relayActive();
+    }
+    // 检查到目标设备的连接是否建立
+    const link = this.links.get(deviceId);
+    if (!link || link.closed) return false;
+    // 检查其他设备是否也能看到这个中继（通过目录）
+    const d = this.directory.get(deviceId);
+    if (!d || !d.online) return false;
+    // 确认中继地址对其他设备可达（有验证过的地址或在局域网）
+    const r = d.descriptor?.relay;
+    return !!(r?.enabled && r.addrs && r.addrs.length > 0);
   }
 
   /** 自己的路通了就断开官方，避免一直占着、也避免私人数据从那里过。雇佣还在进行时先留着 */
@@ -776,10 +821,11 @@ class MeshNode extends EventEmitter {
     }
     const uplinkGone = !this.uplink || this.uplink.closed;
     if (!this.stopped && !this._droppingOfficial) {
-      // 兜底用的官方断了：隔一会儿再连，连不上就越等越久
-      if (official && this.uplinkTarget === 'official') {
+      // 官方连接断开：总是尝试重连（可能是网络抖动或临时不可达）
+      if (official) {
         const wait = this._officialRetryMs || 2000;
         this._officialRetryMs = Math.min(wait * 2, 30000);
+        this.log(`[mesh] 官方中继断开，${wait}ms 后重连`);
         setTimeout(() => this._evaluateRelay().catch(() => {}), wait).unref?.();
       } else if (link.isUplink && uplinkGone) {
         setTimeout(() => this._evaluateRelay().catch(() => {}), 500).unref?.();

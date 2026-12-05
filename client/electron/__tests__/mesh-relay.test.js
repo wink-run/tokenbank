@@ -170,3 +170,95 @@ test('对端掉线后仍沿用它同步过来的中继选择，避免一断开�
   assert.strictEqual(n._relayPref().value, 'official');
   assert.strictEqual(n._pickRelay().target, 'official', '掉线不应把全账号打回自动');
 });
+
+test('桌面版不能当中继', () => {
+  const dev = device('desktop', 'd-a', '5');
+  const desktop = new MeshNode({
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: '0.0.0.0', lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: true,
+  });
+  assert.strictEqual(desktop.relayActive(), false, '桌面版 relayActive 应返回 false');
+  const pick = desktop._pickRelay();
+  assert.strictEqual(pick.target, 'official', '桌面版只能选官方中继');
+});
+
+test('Gateway 可以当中继，桌面版不能', () => {
+  const devGw = device('gateway', 'gw-a', '6');
+  const devDt = device('desktop', 'dt-a', '6');
+  const gateway = new MeshNode({
+    dir: devGw.dir, userId: devGw.userId, cert: devGw.cert, issuerKeys: [issuer.publicKey],
+    listen: '0.0.0.0', lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: false,
+    relay: { mode: 'auto' },
+  });
+  const desktop = new MeshNode({
+    dir: devDt.dir, userId: devDt.userId, cert: devDt.cert, issuerKeys: [issuer.publicKey],
+    listen: '0.0.0.0', lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: true,
+    relay: { mode: 'auto' },
+  });
+  assert.strictEqual(gateway.relayActive(), true, 'Gateway relayActive 应返回 true');
+  assert.strictEqual(desktop.relayActive(), false, '桌面版 relayActive 应返回 false');
+  gateway.directory.applyPresence({}, {
+    device_id: 'dt-a', name: 'desktop', seq: 1,
+    relay: { enabled: false, addrs: [] },
+  });
+  const gwPick = gateway._pickRelay();
+  assert.strictEqual(gwPick.target, 'self', 'Gateway 应选择自己当中继');
+  desktop.directory.applyPresence({}, {
+    device_id: 'gw-a', name: 'gateway', seq: 1,
+    relay: { enabled: true, addrs: ['127.0.0.1:9'], verified: true },
+  });
+  const dtPick = desktop._pickRelay();
+  assert.strictEqual(dtPick.target, 'gw-a', '桌面版应选择 Gateway 作为中继');
+});
+
+test('设备中继协调：自动模式下所有设备选择同一个中继', () => {
+  // 模拟两个桌面设备和一个 Gateway
+  const devDt1 = device('desktop1', 'dt-1', '7');
+  const devDt2 = device('desktop2', 'dt-2', '7');
+  const devGw = device('gateway', 'gw-1', '7');
+  
+  const dt1 = new MeshNode({
+    dir: devDt1.dir, userId: devDt1.userId, cert: devDt1.cert, issuerKeys: [issuer.publicKey],
+    listen: false, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: true,
+    relay: { pref: 'auto', prefAt: 1 },
+  });
+  const dt2 = new MeshNode({
+    dir: devDt2.dir, userId: devDt2.userId, cert: devDt2.cert, issuerKeys: [issuer.publicKey],
+    listen: false, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: true,
+    relay: { pref: 'auto', prefAt: 1 },
+  });
+  const gw = new MeshNode({
+    dir: devGw.dir, userId: devGw.userId, cert: devGw.cert, issuerKeys: [issuer.publicKey],
+    listen: false, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: false,
+    relay: { pref: 'auto', prefAt: 1 },
+  });
+  
+  // 手动设置 deviceId，模拟已启动状态
+  dt1.deviceId = 'dt-1';
+  dt2.deviceId = 'dt-2';
+  gw.deviceId = 'gw-1';
+  
+  // dt1 看到 Gateway 的中继信息
+  dt1.directory.applyPresence({ endpoint_id: devGw.key.endpointId }, {
+    device_id: 'gw-1', name: 'gateway', seq: 1,
+    relay: { enabled: true, addrs: ['127.0.0.1:9'], verified: true },
+  });
+  // dt2 看到 Gateway 的中继信息
+  dt2.directory.applyPresence({ endpoint_id: devGw.key.endpointId }, {
+    device_id: 'gw-1', name: 'gateway', seq: 1,
+    relay: { enabled: true, addrs: ['127.0.0.1:9'], verified: true },
+  });
+  
+  const pickDt1 = dt1._pickRelay();
+  const pickDt2 = dt2._pickRelay();
+  
+  // 两个桌面设备应该都选择 Gateway 作为中继
+  assert.strictEqual(pickDt1.target, pickDt2.target, '两个桌面设备应选择同一个中继');
+  assert.strictEqual(pickDt1.target, 'gw-1', '应选择 Gateway 作为中继');
+});
