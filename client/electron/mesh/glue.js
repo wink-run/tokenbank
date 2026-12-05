@@ -1239,6 +1239,8 @@ function getSelfSettings() {
     // 中继：本机当不当（auto / on / off）；用哪个（auto / official / 某台设备的 device_id），全账号同一个
     relay_mode: c.relay_mode || 'auto',
     relay_pref: node ? node.relayInfo().pref.value : (c.relay_pref || 'auto'),
+    // 桌面版不当中继，下拉里不出现「本机」
+    can_relay: node ? !node.opts.isDesktop : !runningInDocker(),
     relay: node ? node.relayInfo() : null,
     default_workspace: ws.default || '',
     builtin_workspace: { path: workspaces.BUILTIN_DISPLAY },

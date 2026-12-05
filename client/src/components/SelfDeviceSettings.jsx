@@ -27,7 +27,7 @@ function relaySettled(value, using, selfId) {
 }
 
 /**
- * 中转：自动、某一台（含本机）、官方中转，或本机不参与。
+ * 中转：自动、某一台、官方中转。能当中转的才有「这台不转发」。桌面版自己不能当中转。
  * 官方和自己的设备同一类选项，自动时自己的设备优先。
  * 切换先改下拉并写出「正在改为 / 已改为」，避免请求没回来时看起来没选中。
  */
@@ -41,13 +41,16 @@ function RelayControls({ s, mesh, busy, t, run }) {
   const [ack, setAck] = useState(null);
   const shown = draft || choice;
   const options = [];
-  if (selfId) options.push({ id: selfId, label: t('mesh.self') });
+  // 桌面版不当中继。网关（容器里）仍可以选「本机」
+  const canRelaySelf = s.can_relay !== false;
+  if (selfId && canRelaySelf) options.push({ id: selfId, label: t('mesh.self') });
   for (const d of mesh.others) {
     if (d.device_id === selfId) continue;
     if (d.relay?.enabled || d.device_id === pref || d.device_id === shown) options.push({ id: d.device_id, label: d.label + (d.online ? '' : ` · ${t('mesh.statusOffline')}`) });
   }
-  if (shown !== 'auto' && shown !== 'official' && shown !== 'off' && !options.some((o) => o.id === shown)) {
-    options.push({ id: shown, label: shown });
+  const selectValue = (!canRelaySelf && (shown === 'off' || (selfId && shown === selfId))) ? 'auto' : shown;
+  if (selectValue !== 'auto' && selectValue !== 'official' && selectValue !== 'off' && !options.some((o) => o.id === selectValue)) {
+    options.push({ id: selectValue, label: selectValue });
   }
   const labelOf = (value) => {
     if (value === 'auto') return t('mesh.settings.relayAuto');
@@ -70,7 +73,7 @@ function RelayControls({ s, mesh, busy, t, run }) {
     if (value === 'auto') return updateSelfSettings({ relay_mode: 'auto', relay_pref: 'auto' });
     if (value === 'official') return updateSelfSettings({ relay_mode: 'auto', relay_pref: 'official' });
     // 点名本机：本机要真的接中转，否则账号选了它却没人转发
-    if (selfId && value === selfId) return updateSelfSettings({ relay_mode: 'on', relay_pref: selfId });
+    if (canRelaySelf && selfId && value === selfId) return updateSelfSettings({ relay_mode: 'on', relay_pref: selfId });
     return updateSelfSettings({ relay_mode: 'auto', relay_pref: value });
   };
   const onPick = (value) => {
@@ -82,7 +85,7 @@ function RelayControls({ s, mesh, busy, t, run }) {
       setDraft(null);
     });
   };
-  const name = labelOf(draft || ack || shown);
+  const name = labelOf(draft || ack || selectValue);
   const status = draft
     ? t('mesh.settings.relaySwitching', { name })
     : ack
@@ -91,12 +94,12 @@ function RelayControls({ s, mesh, busy, t, run }) {
   return (
     <label className="inline-flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-300" title={t('mesh.settings.relayHint')}>
       {t('mesh.settings.relay')}
-      <select value={shown} disabled={busy} onChange={(e) => onPick(e.target.value)}
+      <select value={selectValue} disabled={busy} onChange={(e) => onPick(e.target.value)}
         className="tb-soft-field text-xs px-1.5 py-0.5 rounded-md max-w-[11rem]">
         <option value="auto">{t('mesh.settings.relayAuto')}</option>
         {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
         <option value="official">{t('mesh.settings.relayOfficial')}</option>
-        <option value="off">{t('mesh.settings.relayOff')}</option>
+        {canRelaySelf && <option value="off">{t('mesh.settings.relayOff')}</option>}
       </select>
       {status && (
         <span className={draft || !settled ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}>{status}</span>
