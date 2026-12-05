@@ -474,6 +474,12 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
   // 智能体自己的 Key：只能调这一个智能体
   const boundAgent = require('./agent-keys').agentForKey(key);
   if (!key || (!boundAgent && typeof knownKey === 'function' && !knownKey(key))) {
+    // 安全日志：记录诊断信息但不泄露密钥原文
+    const keyKind = !key ? 'empty' : key.startsWith('tbm_') ? 'tbm_' : key.startsWith('sk-local_') ? 'sk-local_' : 'other';
+    const meshGlue = require('./mesh/glue');
+    const isMesh = key && meshGlue.isMeshKey(key);
+    const nodePresent = !!meshGlue.getNode();
+    console.log(`[agent-http] 401: keyKind=${keyKind} len=${key?.length || 0} isMeshKey=${isMesh} nodePresent=${nodePresent}`);
     report({ ok: false, error: 'invalid api key' });
     sendJson(res, 401, { error: { message: 'invalid api key', type: 'auth_error' } });
     return true;
