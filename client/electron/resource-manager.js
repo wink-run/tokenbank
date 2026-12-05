@@ -30,6 +30,11 @@ const {
   isRealSkillDir,
 } = require('./resource-canonical');
 
+/** 每个资产留几份历史版本 */
+const RESOURCE_VERSION_KEEP = 20;
+/** 恢复版本时跟着回退的 metadata 字段（用户在编辑器里能改的那几项） */
+const RESTORABLE_META_KEYS = ['tags', 'detail', 'promptKind'];
+
 /** Token Bank 落盘 skill 的默认权威根（agents-hub，已被 Skill 扫描器覆盖） */
 const SKILL_HUB_ROOT = path.join(os.homedir(), '.agents', 'skills');
 const {
@@ -1099,7 +1104,7 @@ class ResourceManager {
       name,
     });
 
-    const existing = db.prepare('SELECT id, source, hash FROM resources WHERE id = ?').get(id);
+    const existing = db.prepare('SELECT * FROM resources WHERE id = ?').get(id);
     if (existing && data.create && !data.id) {
       const err = new Error(`同名资产已存在: ${name}`);
       err.code = 'name_taken';
@@ -1122,6 +1127,7 @@ class ResourceManager {
 
     const wasNew = !existing;
     if (existing) {
+      this._snapshotVersion(existing, { content, displayName, description });
       db.prepare(`
         UPDATE resources SET
           display_name = ?, description = ?, content = ?, metadata = ?, hash = ?, updated_at = ?
@@ -1181,6 +1187,84 @@ class ResourceManager {
       installedDependencies,
       ...(writtenBack ? { writtenBack } : {}),
     };
+  }
+
+  /**
+   * 修改前存一份旧内容。正文、显示名、简介都没变（比如只改了 metadata）就不存；
+   * 和最近一份快照完全一样也不重复存。每个资产只留最近 RESOURCE_VERSION_KEEP 份。
+   */
+  _snapshotVersion(row, next) {
+    if (!row) return;
+    const oldContent = row.content || '';
+    const changed = this._hashContent(oldContent) !== this._hashContent(next.content || '')
+      || String(row.display_name || '') !== String(next.displayName || '')
+      || String(row.description || '') !== String(next.description || '');
+    if (!changed) return;
+    const db = this._getDb();
+    const last = db.prepare(
+      'SELECT hash, display_name, description FROM resource_versions WHERE resource_id = ? ORDER BY id DESC LIMIT 1',
+    ).get(row.id);
+    const hash = this._hashContent(oldContent);
+    if (last && last.hash === hash && last.display_name === row.display_name && last.description === row.description) return;
+    db.prepare(`
+      INSERT INTO resource_versions (resource_id, display_name, description, content, metadata, hash, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(row.id, row.display_name, row.description, oldContent, row.metadata || '{}', hash, row.updated_at || Date.now());
+    db.prepare(`
+      DELETE FROM resource_versions WHERE resource_id = ? AND id NOT IN (
+        SELECT id FROM resource_versions WHERE resource_id = ? ORDER BY id DESC LIMIT ?
+      )
+    `).run(row.id, row.id, RESOURCE_VERSION_KEEP);
+  }
+
+  /** 历史版本，新的在前。列表不带正文，只给长度；看正文用 getResourceVersion */
+  listResourceVersions(resourceId) {
+    this.init();
+    const rows = this._getDb().prepare(`
+      SELECT id, display_name, description, hash, created_at, length(content) AS size
+      FROM resource_versions WHERE resource_id = ? ORDER BY id DESC
+    `).all(resourceId);
+    return { success: true, versions: rows };
+  }
+
+  getResourceVersion(versionId) {
+    this.init();
+    const row = this._getDb().prepare('SELECT * FROM resource_versions WHERE id = ?').get(versionId);
+    if (!row) return { success: false, error: '找不到这个版本' };
+    let metadata = {};
+    try { metadata = JSON.parse(row.metadata || '{}'); } catch { /* ignore */ }
+    return { success: true, version: { ...row, metadata } };
+  }
+
+  /**
+   * 恢复到某个历史版本：正文、显示名、简介，以及标签 / 详细说明 / 提示词类型。
+   * 路径、投射等运行信息用现在的，不回退。走 saveResource，所以恢复前的内容也会存一份，可以再恢复回来；
+   * 技能会写回本机 SKILL.md。
+   */
+  restoreResourceVersion({ resourceId, versionId } = {}) {
+    this.init();
+    const current = this.getResource(resourceId);
+    if (!current) return { success: false, error: '资产不存在' };
+    const got = this.getResourceVersion(versionId);
+    if (!got.success) return got;
+    const v = got.version;
+    if (v.resource_id !== resourceId) return { success: false, error: '版本不属于这个资产' };
+    const metadata = { ...(current.metadata || {}) };
+    for (const key of RESTORABLE_META_KEYS) {
+      if (v.metadata[key] === undefined) delete metadata[key];
+      else metadata[key] = v.metadata[key];
+    }
+    return this.saveResource({
+      id: current.id,
+      type: current.type,
+      name: current.name,
+      display_name: v.display_name,
+      description: v.description,
+      content: v.content,
+      metadata,
+      source: current.source,
+      writeBack: true,
+    });
   }
 
   /**
@@ -1343,6 +1427,7 @@ class ResourceManager {
     }
 
     db.prepare('DELETE FROM resource_projections WHERE resource_id = ?').run(resourceId);
+    db.prepare('DELETE FROM resource_versions WHERE resource_id = ?').run(resourceId);
     db.prepare('DELETE FROM resources WHERE id = ?').run(resourceId);
     this._resyncPromptClients(promptClientIds);
     // 删除智能体后清 Debug Agent 列表缓存，避免已删智能体仍显示为 tab

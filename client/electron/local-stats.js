@@ -341,7 +341,20 @@ const RESOURCE_SCHEMA = `
     created_at          INTEGER
   );
 
+  -- 资产历史版本：每次修改前存一份旧内容，每个资产留最近若干份
+  CREATE TABLE IF NOT EXISTS resource_versions (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    resource_id         TEXT NOT NULL,
+    display_name        TEXT,
+    description         TEXT,
+    content             TEXT,
+    metadata            TEXT,
+    hash                TEXT,
+    created_at          INTEGER
+  );
+
   CREATE INDEX IF NOT EXISTS idx_resources_type ON resources(type);
+  CREATE INDEX IF NOT EXISTS idx_resource_versions_resource ON resource_versions(resource_id, id);
   CREATE INDEX IF NOT EXISTS idx_resource_projections_resource ON resource_projections(resource_id);
   CREATE INDEX IF NOT EXISTS idx_resource_projections_agent ON resource_projections(agent_id);
 `;

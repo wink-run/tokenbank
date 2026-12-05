@@ -13,6 +13,7 @@ import SkillInstallDialog from '../components/SkillInstallDialog';
 import AiNeedNotice from '../components/AiNeedNotice';
 import DiagnosePanel from '../components/DiagnosePanel';
 import SkillEnvPanel from '../components/SkillEnvPanel';
+import ResourceVersions from '../components/ResourceVersions';
 import { projectWithGuard } from '../lib/project-guard';
 import { useAiReadiness } from '../lib/ai-readiness';
 import { isWebBridge } from '../api/webBridge';
@@ -3730,6 +3731,23 @@ export default function Resources() {
               className="text-[11px] font-mono text-zinc-500 hover:text-blue-600 dark:hover:text-blue-400 break-all text-left">
               {shortenHomePath(li.path)} ↗
             </button>
+          </InspectorSection>
+        )}
+        {li.resourceId && (
+          <InspectorSection title={t('resources.versions.title')}>
+            <ResourceVersions
+              resourceId={li.resourceId}
+              version={(resourcesById.get(li.resourceId) || it).updated_at}
+              t={t}
+              onError={setError}
+              onRestored={(r) => {
+                if (r.resource) upsertResourceLocally(r.resource);
+                if (li.type === 'skill' || li.type === 'assistant') loadAssetFlags();
+                setMsg(r.writtenBack
+                  ? t('resources.versions.restoredWritten', { path: r.writtenBack.path })
+                  : t('resources.versions.restored'));
+              }}
+            />
           </InspectorSection>
         )}
         {preview ? (

@@ -173,6 +173,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     skillEnvMissing: () => ipcRenderer.invoke('resource:skillEnvMissing'),
     skillEnvShellHook: () => ipcRenderer.invoke('resource:skillEnvShellHook'),
     saveResource: (data) => ipcRenderer.invoke('resource:saveResource', data || {}),
+    listVersions: (data) => ipcRenderer.invoke('resource:listVersions', data || {}),
+    getVersion: (data) => ipcRenderer.invoke('resource:getVersion', data || {}),
+    restoreVersion: (data) => ipcRenderer.invoke('resource:restoreVersion', data || {}),
     pickImportPath: (options) => ipcRenderer.invoke('resource:pickImportPath', options || {}),
     importFromPath: (params) => ipcRenderer.invoke('resource:importFromPath', params || {}),
     // 兼容旧调用 deleteResource(id)；新调用可带 { force: true } 强制卸载

@@ -275,6 +275,31 @@ function registerResourceHandlers() {
     }
   });
 
+  ipcMain.handle('resource:listVersions', async (_event, { resourceId } = {}) => {
+    try {
+      return resourceManager.listResourceVersions(resourceId);
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle('resource:getVersion', async (_event, { versionId } = {}) => {
+    try {
+      return resourceManager.getResourceVersion(versionId);
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle('resource:restoreVersion', async (_event, data = {}) => {
+    try {
+      return resourceManager.restoreResourceVersion(data);
+    } catch (error) {
+      console.error('[IPC] resource:restoreVersion error:', error);
+      return { success: false, error: error.message };
+    }
+  });
+
   ipcMain.handle('resource:saveResource', async (_event, data = {}) => {
     try {
       resourceManager.init();

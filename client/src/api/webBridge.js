@@ -63,6 +63,9 @@ const resource = {
   upsertCommunitySkill: call('resource:upsertCommunitySkill', {}),
   ensureBuiltinAssistants: call0('resource:ensureBuiltinAssistants'),
   saveResource: call('resource:saveResource', {}),
+  listVersions: call('resource:listVersions', {}),
+  getVersion: call('resource:getVersion', {}),
+  restoreVersion: call('resource:restoreVersion', {}),
   pickImportPath: call('resource:pickImportPath', {}),
   importFromPath: call('resource:importFromPath', {}),
   deleteResource: (resourceId, options) => invoke('resource:deleteResource', {
