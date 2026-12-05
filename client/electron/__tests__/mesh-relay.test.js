@@ -399,3 +399,71 @@ test('Gateway 作为中继最后一个 Peer 离开后恢复官方兜底', async 
     await relay.close();
   }
 });
+
+const waitFor = async (cond, ms = 6000) => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline && !cond()) await new Promise((r) => setTimeout(r, 50));
+  return cond();
+};
+
+test('Gateway 当中继、有一台直连上来后，只能经官方到它的设备仍连着（两边都显示连上）', async () => {
+  const relay = await startRelayServer({ port: 0, host: '127.0.0.1', issuerKeys: [issuer.publicKey], log: () => {} });
+  const url = `ws://127.0.0.1:${relay.port}/mesh/ws`;
+  const gwHttp = http.createServer((req, res) => { res.writeHead(200); res.end(); });
+  await new Promise((r) => gwHttp.listen(0, '127.0.0.1', r));
+  const common = { issuerKeys: [issuer.publicKey], lanDiscovery: false, relayUrls: [url], gatewayPort: gwHttp.address().port, presenceMs: 300, describeSelf: async () => ({ models: [] }), log: () => {} };
+  const gDev = device('asym-gw', 'z-gw', '21');
+  const bDev = device('asym-b', 'a-b', '21');
+  const gw = new MeshNode({ ...common, dir: gDev.dir, userId: '21', cert: gDev.cert, listen: '127.0.0.1', port: 0, isDesktop: false });
+  const b = new MeshNode({ ...common, dir: bDev.dir, userId: '21', cert: bDev.cert, listen: false, isDesktop: true });
+  let a = null;
+  try {
+    await gw.start();
+    await b.start();
+    assert.ok(await waitFor(() => gw.directory.get('a-b')?.online && b.directory.get('z-gw')?.online), '先经官方互相连上');
+    // 另一台直连到 Gateway 的入口：以前这时 Gateway 就断开官方，b 再也到不了它
+    a = await register(`ws://127.0.0.1:${gw.port}/mesh/ws`, device('asym-a', 'm-a', '21'));
+    assert.strictEqual(a.msg.type, 'registered');
+    await waitFor(() => gw.inbound.has('m-a'));
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.ok(gw.official && !gw.official.closed, 'b 只能经官方到 Gateway，官方连接要留着');
+    assert.ok(gw.directory.get('a-b')?.online, 'Gateway 看 b 连着');
+    assert.ok(b.directory.get('z-gw')?.online, 'b 看 Gateway 也连着');
+    assert.strictEqual(b.directory.get('z-gw').path.relay_kind, 'official');
+  } finally {
+    a?.ws.close();
+    await b.stop();
+    await gw.stop();
+    gwHttp.close();
+    await relay.close();
+  }
+});
+
+test('一边丢了会话（另一边还以为连着）：自动重新握手，两边会话一致', async () => {
+  const relay = await startRelayServer({ port: 0, host: '127.0.0.1', issuerKeys: [issuer.publicKey], log: () => {} });
+  const url = `ws://127.0.0.1:${relay.port}/mesh/ws`;
+  const gwHttp = http.createServer((req, res) => { res.writeHead(200); res.end(); });
+  await new Promise((r) => gwHttp.listen(0, '127.0.0.1', r));
+  const common = { issuerKeys: [issuer.publicKey], lanDiscovery: false, listen: false, relayUrls: [url], gatewayPort: gwHttp.address().port, presenceMs: 300, describeSelf: async () => ({ models: [] }), log: () => {} };
+  const xDev = device('half-x', 'h-x', '22');
+  const yDev = device('half-y', 'h-y', '22');
+  const x = new MeshNode({ ...common, dir: xDev.dir, userId: '22', cert: xDev.cert });
+  const y = new MeshNode({ ...common, dir: yDev.dir, userId: '22', cert: yDev.cert });
+  try {
+    await x.start();
+    await y.start();
+    assert.ok(await waitFor(() => x.sessions.get('h-y')?.ready && y.sessions.get('h-x')?.ready));
+    // device_id 大的一边丢了会话：以前它不会主动握手，小的一边一直以为连着
+    const before = x.sessions.get('h-y').sid;
+    y.sessions.delete('h-x');
+    y._refreshOnline('h-x');
+    assert.ok(await waitFor(() => y.sessions.get('h-x')?.ready && x.sessions.get('h-y')?.ready
+      && x.sessions.get('h-y').sid === y.sessions.get('h-x').sid && x.sessions.get('h-y').sid !== before), '重新握手');
+    assert.ok(y.directory.get('h-x')?.online && x.directory.get('h-y')?.online);
+  } finally {
+    await x.stop();
+    await y.stop();
+    gwHttp.close();
+    await relay.close();
+  }
+});

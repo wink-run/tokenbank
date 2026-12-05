@@ -53,6 +53,10 @@ const HANDSHAKE_TIMEOUT_MS = 8000;
 const HEAD_TIMEOUT_MS = 120000;
 const RELAY_CHECK_MS = 15000;
 const PING_MS = 15000;
+/** 会话这么久没收到对方任何消息（两边每 15 秒互相 ping）就当断了，重新握手，不让一边一直显示连着 */
+const SESSION_IDLE_MS = 50000;
+/** 云端回拨偶尔失败：上次验证过的地址先留着，这么久都没再验证过才撤掉中继资格，免得全账号来回切 */
+const VERIFIED_GRACE_MS = 45 * 60 * 1000;
 const HIGH_WATER = 4 * 1024 * 1024;
 
 function stableJson(d) {
@@ -277,7 +281,7 @@ class MeshNode extends EventEmitter {
       self: {
         deviceId: this.deviceId,
         name: this.deviceName,
-        deliver: (from, data) => this._onEnvelope(from, data),
+        deliver: (from, data, conn) => this._onEnvelope(from, data, conn),
         onConnect: (conn) => this._onInbound(conn),
         onDisconnect: (conn) => this._onInboundClose(conn),
       },
@@ -403,7 +407,14 @@ class MeshNode extends EventEmitter {
 
   /** 云端回拨验证的结果：哪些地址从外面真的连得到 */
   setVerified(addrs = [], observedIp = '') {
-    this.verifiedAddrs = (addrs || []).map(String);
+    const next = (addrs || []).map(String);
+    const now = Date.now();
+    if (next.length) {
+      this.verifiedAddrs = next;
+      this._verifiedAt = now;
+    } else if (!this.verifiedAddrs.length || !this._verifiedAt || now - this._verifiedAt > VERIFIED_GRACE_MS) {
+      this.verifiedAddrs = [];
+    }
     if (observedIp) this.observedIp = String(observedIp);
   }
 
@@ -494,17 +505,10 @@ class MeshNode extends EventEmitter {
     const pick = this._pickRelay();
     this.relayPick = pick;
     if (pick.target === 'self') {
-      // 本机当中继：优先使用个人设备中继
-      // 保持官方连接直到有对等设备实际连接到本机，避免连接空窗期
+      // 本机当中继。还有设备连不上本机（只能经官方）时，官方连接留着当碰头点
       this.uplinkTarget = 'self';
       this._dropUplink();
-      // 只有当本机中继真正可用（有对等设备连接）时才释放官方连接
-      if (this._selfRelayHasPeers()) {
-        this._releaseOfficial();
-      } else {
-        // 还没有 peer 时把官方连接留着当兜底，Gateway 刚启动或所有 peer 掉线时不出现空窗期
-        await this._ensureOfficial();
-      }
+      await this._syncOfficial();
       return;
     }
     if (pick.target === 'official') {
@@ -513,22 +517,16 @@ class MeshNode extends EventEmitter {
       return;
     }
     if (this.uplink && !this.uplink.closed && this.uplinkTarget === pick.target) {
-      // 已经在使用选中的设备中继，确认可用后才释放官方连接
-      if (this._deviceRelayUsable(pick.target)) {
-        this._releaseOfficial();
-      }
+      await this._syncOfficial();
       return;
     }
     // 已经直连着那台：直接把这条当中继用（同一台设备上不能有两条连接）
     const existing = this.links.get(pick.target);
-    if (existing && !existing.closed) { 
-      this._relayHoldUntil = 0; 
+    if (existing && !existing.closed) {
+      this._relayHoldUntil = 0;
       this._setUplink(existing, pick.target);
-      // 只有在设备中继确实可用时才释放官方连接
-      if (this._deviceRelayUsable(pick.target)) {
-        this._releaseOfficial();
-      }
-      return; 
+      await this._syncOfficial();
+      return;
     }
     // 官方兜底还通着，手里又没有到这台的连接：先别拨。每几秒拨一次会把对端上现有的连接挤掉，人就反复掉线。
     if (this.uplinkTarget === 'official' && this.official && !this.official.closed && this._relayHoldUntil > Date.now()) return;
@@ -538,14 +536,11 @@ class MeshNode extends EventEmitter {
     }
     for (const addr of pick.addrs || []) {
       const link = await this._dial(addr).catch(() => null);
-      if (link && link.info?.device_id === pick.target) { 
-        this._relayHoldUntil = 0; 
-        this._setUplink(link, pick.target); 
-        // 只有在设备中继确实可用时才释放官方连接
-        if (this._deviceRelayUsable(pick.target)) {
-          this._releaseOfficial();
-        }
-        return; 
+      if (link && link.info?.device_id === pick.target) {
+        this._relayHoldUntil = 0;
+        this._setUplink(link, pick.target);
+        await this._syncOfficial();
+        return;
       }
       if (link && !this.links.has(link.info?.device_id)) link.close();
     }
@@ -608,6 +603,31 @@ class MeshNode extends EventEmitter {
     // 确认中继地址对其他设备可达（有验证过的地址或在局域网）
     const r = d.descriptor?.relay;
     return !!(r?.enabled && r.addrs && r.addrs.length > 0);
+  }
+
+  /**
+   * 还有哪台本账号设备只能经官方到。有就把官方连接留着当碰头点：
+   * 以前本机当中继时，只要有一台连上来就断开官方，只能经官方到本机的设备就一直显示「没连上」。
+   * 一台都不认识时也留着，好让别的设备找到这台。
+   */
+  _officialNeeded() {
+    if (this.uplinkTarget === 'official' || this.hire?.sessions?.size) return true;
+    const ids = new Set();
+    for (const d of this.directory.list()) if (!d.self) ids.add(String(d.device_id));
+    for (const e of this.knownPeers.values()) if (e.device_id) ids.add(String(e.device_id));
+    for (const id of this.links.keys()) ids.add(String(id));
+    for (const id of this.inbound.keys()) ids.add(String(id));
+    ids.delete(this.deviceId);
+    if (!ids.size) return true;
+    for (const id of ids) if (!this._route(id, { official: false })) return true;
+    return false;
+  }
+
+  /** 按需开着或断开官方连接 */
+  async _syncOfficial() {
+    if (this.stopped) return;
+    if (this._officialNeeded()) await this._ensureOfficial();
+    else this._releaseOfficial();
   }
 
   /** 自己的路通了就断开官方，避免一直占着、也避免私人数据从那里过。雇佣还在进行时先留着 */
@@ -797,20 +817,15 @@ class MeshNode extends EventEmitter {
   _onInbound(conn) {
     this.inbound.set(conn.deviceId, conn);
     this._greet(conn.deviceId);
-    // 如果本机是中继且刚有第一个对等设备连接，可能可以释放官方连接了
-    if (this.uplinkTarget === 'self' && this._selfRelayHasPeers() && this.official && !this.official.closed) {
-      this.log('[mesh] 本机中继已有对等设备连接，释放官方连接');
-      this._releaseOfficial();
-    }
+    // 这台连上来了：要是所有设备都有自己的路了，官方连接可以断开
+    if (this.uplinkTarget !== 'official') this._syncOfficial().catch(() => {});
   }
 
   _onInboundClose(conn) {
     if (this.inbound.get(conn.deviceId)?.ws === conn.ws) this.inbound.delete(conn.deviceId);
     this._refreshOnline(conn.deviceId);
-    // 本机作为中继，最后一个对等设备离开后需要重新连上官方兜底
-    if (this.uplinkTarget === 'self' && !this._selfRelayHasPeers()) {
-      this._ensureOfficial().catch(() => {});
-    }
+    // 这台没别的路了：马上把官方连接接回来当兜底
+    if (this.uplinkTarget !== 'official') this._syncOfficial().catch(() => {});
   }
 
   _onLinkMessage(link, msg) {
@@ -826,8 +841,8 @@ class MeshNode extends EventEmitter {
     if (msg.type === 'peers') {
       link.peers = new Set((msg.devices || []).map((d) => String(d.device_id)));
       if (link.direct && link.info?.device_id) link.peers.add(link.info.device_id);
-      // 官方连接上的个人设备，只有兜底时才打招呼。自己的中继通着时不把数据放上去
-      if (link !== this.official || this.uplinkTarget === 'official') for (const id of link.peers) this._greet(id);
+      // 官方连接上的设备也打招呼：_route 先走直连和自己的中继，只有别的路都不通才用官方
+      for (const id of link.peers) this._greet(id);
       for (const d of this.directory.list()) if (!d.self) this._refreshOnline(d.device_id);
       return;
     }
@@ -873,8 +888,13 @@ class MeshNode extends EventEmitter {
     for (const d of this.directory.list()) if (!d.self) this._refreshOnline(d.device_id);
   }
 
-  /** 到某台设备怎么走：直连优先，其次经中继 */
-  _route(id) {
+  /**
+   * 到某台设备怎么走：直连 → 经我的设备中继 → 官方中继。
+   * 官方只要连着、对方也在上面就能用（端到端加密，中继只看到密文）。以前只有本机选了官方才肯用，
+   * 两边选的中继不一样时，一边经官方发过来，另一边回不去，就成了一边连着、一边没连上。
+   * @param {{ official?: boolean }} [opts] official=false：不算官方，判断还要不要留着官方连接时用
+   */
+  _route(id, opts = {}) {
     const link = this.links.get(id);
     if (link && !link.closed) return { kind: 'direct', addr: link.addr, send: (data) => link.send(id, data), buffered: () => link.buffered, link };
     const conn = this.inbound.get(id);
@@ -883,9 +903,14 @@ class MeshNode extends EventEmitter {
     }
     const up = this.uplink;
     if (up && !up.closed && up.peers.has(id)) return { kind: 'relay', send: (data) => up.send(id, data), buffered: () => up.buffered, link: up };
-    // 只有自己的设备转不了、已经改走官方兜底时，才把个人数据放到官方连接上
+    // 直连着的另一台设备开着中继、对方也连在它上面：经它转，不必绕官方
+    for (const l of this.links.values()) {
+      if (l === up || l.closed || !l.info?.relay || !l.peers.has(id)) continue;
+      return { kind: 'relay', send: (data) => l.send(id, data), buffered: () => l.buffered, link: l };
+    }
+    if (opts.official === false) return null;
     const of = this.official;
-    if (this.uplinkTarget === 'official' && of && !of.closed && of.peers.has(id)) {
+    if (of && !of.closed && of.peers.has(id)) {
       return { kind: 'relay', official: true, send: (data) => of.send(id, data), buffered: () => of.buffered, link: of };
     }
     return null;
@@ -930,7 +955,14 @@ class MeshNode extends EventEmitter {
     return check.claims;
   }
 
-  _onEnvelope(from, data) {
+  /** 握手应答、nosession 从消息来的那条路回去：本机选的路对方可能收不到 */
+  _reply(from, via, data) {
+    if (via instanceof Link) { if (!via.closed && via.send(from, data)) return true; }
+    else if (via?.ws && this.hub?.sendTo(String(this.opts.userId), from, data)) return true;
+    return !!this._route(from)?.send(data);
+  }
+
+  _onEnvelope(from, data, via) {
     if (!data || typeof data !== 'object' || !from) return;
     if (data.t === 'hello') {
       const claims = this._checkPeerCert(data.cert, from);
@@ -940,11 +972,10 @@ class MeshNode extends EventEmitter {
       if (cur && !cur.ready && cur.initiator && this.key.endpointId < claims.endpoint_id) return;
       const eph = keys.ephemeral();
       const k = keys.sessionKeys({ privateKey: eph.privateKey, myPub: eph.pub, peerPub: data.eph, sid: data.sid, initiator: false });
-      const s = { sid: data.sid, initiator: false, ready: true, send: k.send, recv: k.recv, n: 0, seen: new Set(), endpointId: claims.endpoint_id, claims };
+      const s = { sid: data.sid, initiator: false, ready: true, send: k.send, recv: k.recv, n: 0, seen: new Set(), endpointId: claims.endpoint_id, claims, lastRecv: Date.now() };
       if (cur?.resolve) { clearTimeout(cur.timer); s.promise = Promise.resolve(s); cur.resolve(s); }
       this.sessions.set(from, s);
-      const route = this._route(from);
-      route?.send({ t: 'hello_ack', sid: data.sid, cert: this.opts.cert, eph: eph.pub, sig: keys.sign(this.key.privateKey, `tb-mesh-ack|${data.sid}|${data.eph}|${eph.pub}|${from}`) });
+      this._reply(from, via, { t: 'hello_ack', sid: data.sid, cert: this.opts.cert, eph: eph.pub, sig: keys.sign(this.key.privateKey, `tb-mesh-ack|${data.sid}|${data.eph}|${eph.pub}|${from}`) });
       this._onSessionReady(from, claims);
       return;
     }
@@ -954,7 +985,7 @@ class MeshNode extends EventEmitter {
       const claims = this._checkPeerCert(data.cert, from);
       if (!claims || !keys.verify(claims.endpoint_id, `tb-mesh-ack|${data.sid}|${s.eph.pub}|${data.eph}|${this.deviceId}`, data.sig)) return;
       const k = keys.sessionKeys({ privateKey: s.eph.privateKey, myPub: s.eph.pub, peerPub: data.eph, sid: s.sid, initiator: true });
-      Object.assign(s, { ready: true, send: k.send, recv: k.recv, endpointId: claims.endpoint_id, claims });
+      Object.assign(s, { ready: true, send: k.send, recv: k.recv, endpointId: claims.endpoint_id, claims, lastRecv: Date.now() });
       clearTimeout(s.timer);
       s.resolve(s);
       this._onSessionReady(from, claims);
@@ -965,16 +996,20 @@ class MeshNode extends EventEmitter {
       if (s && s.sid === data.sid) {
         this.sessions.delete(from);
         for (const p of this.pending.values()) if (p.device === from) p.fail(new Error(`${this._label(from)} 重启过，请重试`));
+        this._refreshOnline(from);
+        // 对方已经没有这个会话：马上重新握手，不等哪边先发起
+        this._ensureSession(from).catch(() => {});
       }
       return;
     }
     if (data.t === 'box') {
       const s = this.sessions.get(from);
-      if (!s || !s.ready || s.sid !== data.sid) { this._route(from)?.send({ t: 'nosession', sid: data.sid }); return; }
+      if (!s || !s.ready || s.sid !== data.sid) { this._reply(from, via, { t: 'nosession', sid: data.sid }); return; }
       if (s.seen.has(data.n)) return;
       const msg = keys.open(s.recv, data.n, data.c);
       if (!msg) return;
       s.seen.add(data.n);
+      s.lastRecv = Date.now();
       if (s.seen.size > 4096) s.seen = new Set([...s.seen].slice(-2048));
       this._dispatch(from, msg).catch((e) => this.log(`[mesh] 处理 ${msg.type} 出错：${e.message}`));
     }
@@ -1121,14 +1156,38 @@ class MeshNode extends EventEmitter {
   async tick() {
     if (this.stopped) return;
     const changed = await this.refreshSelf();
-    for (const [id, s] of this.sessions) {
+    const now = Date.now();
+    for (const [id, s] of [...this.sessions]) {
       if (!s.ready) continue;
+      // 对方早就不回了（重启、换了会话、回包的路断了）：这边也不能一直当连着
+      if (s.lastRecv && now - s.lastRecv > SESSION_IDLE_MS) {
+        this.log(`[mesh] ${this._label(id)} ${Math.round((now - s.lastRecv) / 1000)} 秒没有回应，重新握手`);
+        this.sessions.delete(id);
+        this._refreshOnline(id);
+        continue;
+      }
       if (changed) this._send(id, { type: 'presence', descriptor: this.directory.self }).catch(() => {});
       this._refreshOnline(id);
     }
+    this._regreet();
     // 中继选择跟着描述变（谁开了中继、谁改了手动指定）
     const pick = this._pickRelay();
     if (pick.target !== this.uplinkTarget) await this._evaluateRelay();
+    else if (this.uplinkTarget !== 'official') await this._syncOfficial();
+  }
+
+  /** 有路但没会话的设备：重新握手。以前只在连接或设备列表变化时打一次招呼，失败一次就一直连不上 */
+  _regreet() {
+    const ids = new Set();
+    for (const d of this.directory.list()) if (!d.self) ids.add(String(d.device_id));
+    for (const e of this.knownPeers.values()) if (e.device_id) ids.add(String(e.device_id));
+    for (const l of [...this.links.values(), this.uplink, this.official]) for (const id of l?.peers || []) ids.add(String(id));
+    for (const id of this.inbound.keys()) ids.add(String(id));
+    ids.delete(this.deviceId);
+    for (const id of ids) {
+      if (this.sessions.has(id) || !this._route(id)) continue;
+      this._ensureSession(id).catch(() => {});
+    }
   }
 
   _pathFor(id) {
