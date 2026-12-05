@@ -137,7 +137,7 @@ test('没有自己的中继时才连官方兜底，经它互传且中继只看�
   }
 });
 
-test('自动时自己的设备优先，指定官方中转时用官方', () => {
+test('自动模式优先个人设备中继，手动指定官方时用官方', () => {
   const dev = device('pick', 'p-a', '3');
   const base = {
     dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
@@ -147,12 +147,16 @@ test('自动时自己的设备优先，指定官方中转时用官方', () => {
     device_id: 'p-b', name: 'b', seq: 1,
     relay: { enabled: true, addrs: ['127.0.0.1:9'], verified: true },
   };
-  const auto = new MeshNode({ ...base, relay: { pref: 'auto', prefAt: 1 } });
+  const auto = new MeshNode({ ...base, relay: { pref: 'auto', prefAt: 1 }, isDesktop: true });
   auto.directory.applyPresence({}, peer);
-  assert.strictEqual(auto._pickRelay().target, 'p-b', '自动先用自己的设备');
-  const chosen = new MeshNode({ ...base, relay: { pref: 'official', prefAt: 2 } });
+  assert.strictEqual(auto._pickRelay().target, 'p-b', '自动模式优先个人设备中继（非桌面版）');
+  const chosen = new MeshNode({ ...base, relay: { pref: 'official', prefAt: 2 }, isDesktop: true });
   chosen.directory.applyPresence({}, peer);
-  assert.strictEqual(chosen._pickRelay().target, 'official', '手动指定官方中转');
+  assert.strictEqual(chosen._pickRelay().target, 'official', '手动指定官方时使用官方');
+  
+  // 没有个人设备中继时才用官方兜底
+  const noPersonal = new MeshNode({ ...base, relay: { pref: 'auto', prefAt: 1 }, isDesktop: true });
+  assert.strictEqual(noPersonal._pickRelay().target, 'official', '没有个人设备中继时用官方兜底');
 });
 
 test('对端掉线后仍沿用它同步过来的中继选择，避免一断开就改回自动', () => {
@@ -169,4 +173,229 @@ test('对端掉线后仍沿用它同步过来的中继选择，避免一断开�
   n.directory.markOffline('p-b');
   assert.strictEqual(n._relayPref().value, 'official');
   assert.strictEqual(n._pickRelay().target, 'official', '掉线不应把全账号打回自动');
+});
+
+test('桌面版不能当中继', () => {
+  const dev = device('desktop', 'd-a', '5');
+  const desktop = new MeshNode({
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: '0.0.0.0', lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: true,
+  });
+  assert.strictEqual(desktop.relayActive(), false, '桌面版 relayActive 应返回 false');
+  const pick = desktop._pickRelay();
+  assert.strictEqual(pick.target, 'official', '桌面版只能选官方中继');
+});
+
+test('Gateway 可以当中继，桌面版不能', () => {
+  const devGw = device('gateway', 'gw-a', '6');
+  const devDt = device('desktop', 'dt-a', '6');
+  const gateway = new MeshNode({
+    dir: devGw.dir, userId: devGw.userId, cert: devGw.cert, issuerKeys: [issuer.publicKey],
+    listen: '0.0.0.0', lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: false,
+    relay: { mode: 'auto' },
+  });
+  const desktop = new MeshNode({
+    dir: devDt.dir, userId: devDt.userId, cert: devDt.cert, issuerKeys: [issuer.publicKey],
+    listen: '0.0.0.0', lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: true,
+    relay: { mode: 'auto' },
+  });
+  assert.strictEqual(gateway.relayActive(), true, 'Gateway relayActive 应返回 true');
+  assert.strictEqual(desktop.relayActive(), false, '桌面版 relayActive 应返回 false');
+  gateway.directory.applyPresence({}, {
+    device_id: 'dt-a', name: 'desktop', seq: 1,
+    relay: { enabled: false, addrs: [] },
+  });
+  const gwPick = gateway._pickRelay();
+  assert.strictEqual(gwPick.target, 'self', 'Gateway 应选择自己当中继');
+  desktop.directory.applyPresence({}, {
+    device_id: 'gw-a', name: 'gateway', seq: 1,
+    relay: { enabled: true, addrs: ['127.0.0.1:9'], verified: true },
+  });
+  const dtPick = desktop._pickRelay();
+  assert.strictEqual(dtPick.target, 'gw-a', '桌面版应选择 Gateway 作为中继');
+});
+
+test('设备中继协调：自动模式下所有设备选择同一个中继', () => {
+  // 模拟两个桌面设备和一个 Gateway
+  const devDt1 = device('desktop1', 'dt-1', '7');
+  const devDt2 = device('desktop2', 'dt-2', '7');
+  const devGw = device('gateway', 'gw-1', '7');
+  
+  const dt1 = new MeshNode({
+    dir: devDt1.dir, userId: devDt1.userId, cert: devDt1.cert, issuerKeys: [issuer.publicKey],
+    listen: false, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: true,
+    relay: { pref: 'auto', prefAt: 1 },
+  });
+  const dt2 = new MeshNode({
+    dir: devDt2.dir, userId: devDt2.userId, cert: devDt2.cert, issuerKeys: [issuer.publicKey],
+    listen: false, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: true,
+    relay: { pref: 'auto', prefAt: 1 },
+  });
+  const gw = new MeshNode({
+    dir: devGw.dir, userId: devGw.userId, cert: devGw.cert, issuerKeys: [issuer.publicKey],
+    listen: false, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    isDesktop: false,
+    relay: { pref: 'auto', prefAt: 1 },
+  });
+  
+  // 手动设置 deviceId，模拟已启动状态
+  dt1.deviceId = 'dt-1';
+  dt2.deviceId = 'dt-2';
+  gw.deviceId = 'gw-1';
+  
+  // dt1 看到 Gateway 的中继信息
+  dt1.directory.applyPresence({ endpoint_id: devGw.key.endpointId }, {
+    device_id: 'gw-1', name: 'gateway', seq: 1,
+    relay: { enabled: true, addrs: ['127.0.0.1:9'], verified: true },
+  });
+  // dt2 看到 Gateway 的中继信息
+  dt2.directory.applyPresence({ endpoint_id: devGw.key.endpointId }, {
+    device_id: 'gw-1', name: 'gateway', seq: 1,
+    relay: { enabled: true, addrs: ['127.0.0.1:9'], verified: true },
+  });
+  
+  const pickDt1 = dt1._pickRelay();
+  const pickDt2 = dt2._pickRelay();
+  
+  // 两个桌面设备应该都选择 Gateway 作为中继
+  assert.strictEqual(pickDt1.target, pickDt2.target, '两个桌面设备应选择同一个中继');
+  assert.strictEqual(pickDt1.target, 'gw-1', '应选择 Gateway 作为中继');
+});
+
+test('Gateway 选 self 作中继时，没有对等设备前不释放官方连接', () => {
+  const dev = device('selfcheck', 'sc-1', '8');
+  const { RelayHub } = require('../mesh/relay');
+  const node = new MeshNode({
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: '127.0.0.1', port: 0, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'],
+    gatewayPort: 11430, describeSelf: async () => ({ models: [] }), log: () => {},
+    isDesktop: false,
+    relay: { pref: 'auto', prefAt: 1 },
+  });
+  // 手动设置状态模拟已启动并连接到官方中继
+  node.deviceId = 'sc-1';
+  node.official = { closed: false, url: 'ws://127.0.0.1:1/mesh/ws' };
+  node.uplinkTarget = null;
+  // 初始化 hub
+  node.hub = new RelayHub({
+    kind: 'device',
+    issuerKeys: () => [issuer.publicKey],
+    selfUserId: dev.userId,
+    relayEnabled: () => true,
+    log: () => {},
+    self: { deviceId: 'sc-1', name: 'test', deliver: () => {} },
+  });
+  
+  // 检查：没有对等设备连接时 _selfRelayHasPeers 应返回 false
+  assert.strictEqual(node._selfRelayHasPeers(), false, '没有对等设备时应返回 false');
+  
+  // 模拟有一个入站连接
+  node.inbound.set('peer-1', { deviceId: 'peer-1', ws: {} });
+  assert.strictEqual(node._selfRelayHasPeers(), true, '有对等设备连接时应返回 true');
+});
+
+test('_selfRelayHasPeers 和 _deviceRelayUsable 检查本机中继是否有对等设备', () => {
+  const dev = device('usablecheck', 'uc-1', '9');
+  const { RelayHub } = require('../mesh/relay');
+  const node = new MeshNode({
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: '127.0.0.1', port: 0, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'],
+    gatewayPort: 11430, describeSelf: async () => ({ models: [] }), log: () => {},
+    isDesktop: false,
+  });
+  node.deviceId = 'uc-1';
+  // 初始化 hub（需要 _selfRelayHasPeers 检查）
+  node.hub = new RelayHub({
+    kind: 'device',
+    issuerKeys: () => [issuer.publicKey],
+    selfUserId: dev.userId,
+    relayEnabled: () => true,
+    log: () => {},
+    self: { deviceId: 'uc-1', name: 'test', deliver: () => {} },
+  });
+  
+  // 没有对等设备时不可用
+  assert.strictEqual(node._selfRelayHasPeers(), false, '没有对等设备时 _selfRelayHasPeers 返回 false');
+  assert.strictEqual(node._deviceRelayUsable('self'), false, '没有对等设备时 self 不可用');
+  assert.strictEqual(node._deviceRelayUsable('uc-1'), false, '没有对等设备时本机不可用');
+  
+  // 有对等设备连接后可用
+  node.inbound.set('peer-1', { deviceId: 'peer-1', ws: {} });
+  assert.strictEqual(node._selfRelayHasPeers(), true, '有对等设备后 _selfRelayHasPeers 返回 true');
+  assert.strictEqual(node._deviceRelayUsable('self'), true, '有对等设备后 self 可用');
+  assert.strictEqual(node._deviceRelayUsable('uc-1'), true, '有对等设备后本机可用');
+});
+
+test('Gateway 选择 self 且没有 Peer 时仍保持官方兜底，但不把 uplinkTarget 切到 official', async () => {
+  const relay = await startRelayServer({ port: 0, host: '127.0.0.1', issuerKeys: [issuer.publicKey], log: () => {} });
+  const url = `ws://127.0.0.1:${relay.port}/mesh/ws`;
+  const gwHttp = http.createServer((req, res) => { res.writeHead(200); res.end(); });
+  await new Promise((r) => gwHttp.listen(0, '127.0.0.1', r));
+  const dev = device('selfkeep', 'sk-1', '10');
+  const node = new MeshNode({
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: '127.0.0.1', port: 0, lanDiscovery: false, relayUrls: [url],
+    gatewayPort: gwHttp.address().port, describeSelf: async () => ({ models: [] }), log: () => {},
+    isDesktop: false, relay: { pref: 'auto', prefAt: 1 },
+  });
+  try {
+    await node.start();
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !(node.uplinkTarget === 'self' && node.official && !node.official.closed)) await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(node.uplinkTarget, 'self', '应把自己当中继目标');
+    assert.ok(node.official && !node.official.closed, '没有 peer 时应保持官方连接兜底');
+  } finally {
+    await node.stop();
+    gwHttp.close();
+    await relay.close();
+  }
+});
+
+test('Gateway 作为中继最后一个 Peer 离开后恢复官方兜底', async () => {
+  const relay = await startRelayServer({ port: 0, host: '127.0.0.1', issuerKeys: [issuer.publicKey], log: () => {} });
+  const url = `ws://127.0.0.1:${relay.port}/mesh/ws`;
+  const gwHttp = http.createServer((req, res) => { res.writeHead(200); res.end(); });
+  await new Promise((r) => gwHttp.listen(0, '127.0.0.1', r));
+  const gwDev = device('gwback', 'gb-1', '11');
+  const gw = new MeshNode({
+    dir: gwDev.dir, userId: gwDev.userId, cert: gwDev.cert, issuerKeys: [issuer.publicKey],
+    listen: '127.0.0.1', port: 0, lanDiscovery: false, relayUrls: [url],
+    gatewayPort: gwHttp.address().port, describeSelf: async () => ({ models: [] }), log: () => {},
+    isDesktop: false, relay: { pref: 'auto', prefAt: 1 },
+  });
+  await gw.start();
+  try {
+    const d1 = Date.now() + 5000;
+    while (Date.now() < d1 && !(gw.uplinkTarget === 'self' && gw.official && !gw.official.closed)) await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(gw.uplinkTarget, 'self', '初始应选自己当中继');
+
+    // 直接连到 gateway 的入口模拟对端设备，避开 loopback 在 reachableHere 里的可达性过滤
+    const peerDev = device('peerback', 'pb-1', '11');
+    const peerConn = await register(`ws://127.0.0.1:${gw.port}/mesh/ws`, peerDev);
+    assert.strictEqual(peerConn.msg.type, 'registered', 'peer 应注册到 gateway');
+    try {
+      const d2 = Date.now() + 5000;
+      while (Date.now() < d2 && !gw._selfRelayHasPeers()) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(gw._selfRelayHasPeers(), 'peer 应连到 gateway');
+      const d3 = Date.now() + 5000;
+      while (Date.now() < d3 && gw.official && !gw.official.closed) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(!gw.official || gw.official.closed, '有 peer 后应释放官方连接');
+    } finally {
+      peerConn.ws.close();
+    }
+
+    const d4 = Date.now() + 5000;
+    while (Date.now() < d4 && !(gw.official && !gw.official.closed)) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(gw.official && !gw.official.closed, '最后一个 peer 离开后应恢复官方兜底');
+    assert.strictEqual(gw.uplinkTarget, 'self', '恢复官方兜底后仍保持 self 目标');
+  } finally {
+    await gw.stop();
+    gwHttp.close();
+    await relay.close();
+  }
 });

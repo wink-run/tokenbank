@@ -218,6 +218,7 @@ class MeshNode extends EventEmitter {
    *   relay?: { mode?: 'auto'|'on'|'off', pref?: 'auto'|'official'|string, prefAt?: number },
    *   gatewayPort: number, describeSelf: () => Promise<object>, presenceMs?: number,
    *   lanDiscovery?: boolean, lanPort?: number, relayDumpFile?: string, log?: Function,
+   *   isDesktop?: boolean,            是否为桌面版（桌面版不能当中继）
    * }} opts
    */
   constructor(opts) {
@@ -412,6 +413,8 @@ class MeshNode extends EventEmitter {
 
   /** 本机现在替别人转发吗 */
   relayActive() {
+    // 桌面版不能当中继
+    if (this.opts.isDesktop) return false;
     const mode = this.opts.relay?.mode || 'auto';
     if (mode === 'off' || this.opts.listen === false) return false;
     if (mode === 'on') return true;
@@ -437,10 +440,19 @@ class MeshNode extends EventEmitter {
     return best;
   }
 
-  /** 选中继：手动指定的那台（含官方）；自动时自己的设备优先，没有才用官方 */
+  /**
+   * 选中继：手动指定的那台（含官方）；自动时优先个人设备中继，官方只做兜底。
+   * 
+   * 优先级（自动模式）：
+   * 1. 可以当中继的个人设备（Gateway/非桌面版）- 按 device_id 排序确保所有设备选择一致
+   * 2. 官方中继 - 仅当没有可用的个人中继时
+   * 
+   * 桌面版客户端不能当中继，不进入候选池。
+   */
   _pickRelay() {
     const cands = [];
-    if (this.relayActive()) cands.push({ device_id: this.deviceId, self: true, addrs: [] });
+    // 桌面版不能进入候选池
+    if (this.relayActive() && !this.opts.isDesktop) cands.push({ device_id: this.deviceId, self: true, addrs: [] });
     for (const d of this.directory.list()) {
       if (d.self || !d.online) continue;
       const r = d.descriptor?.relay;
@@ -454,6 +466,7 @@ class MeshNode extends EventEmitter {
       if (hit) return { target: hit.self ? 'self' : hit.device_id, addrs: hit.addrs, pref };
       missed = pref.value;
     }
+    // 自动模式：优先个人设备，没有才用官方
     const pool = this.cloudMode ? cands.filter((c) => c.self || c.verified) : cands;
     pool.sort((a, b) => (a.device_id < b.device_id ? -1 : a.device_id > b.device_id ? 1 : 0));
     const hit = pool[0];
@@ -481,29 +494,59 @@ class MeshNode extends EventEmitter {
     const pick = this._pickRelay();
     this.relayPick = pick;
     if (pick.target === 'self') {
-      // 本机当中继：等别人连进来，不占着官方连接
+      // 本机当中继：优先使用个人设备中继
+      // 保持官方连接直到有对等设备实际连接到本机，避免连接空窗期
       this.uplinkTarget = 'self';
       this._dropUplink();
-      this._releaseOfficial();
+      // 只有当本机中继真正可用（有对等设备连接）时才释放官方连接
+      if (this._selfRelayHasPeers()) {
+        this._releaseOfficial();
+      } else {
+        // 还没有 peer 时把官方连接留着当兜底，Gateway 刚启动或所有 peer 掉线时不出现空窗期
+        await this._ensureOfficial();
+      }
       return;
     }
     if (pick.target === 'official') {
-      // 手动指定官方，或自动时没有自己的设备：连官方。指定时不算「转不了才改走」
+      // 官方中继仅作兜底：手动指定官方，或自动时没有可用的个人设备中继
       await this._useOfficialFallback(pick.pref?.value === 'official' ? 'chosen' : 'fallback');
       return;
     }
     if (this.uplink && !this.uplink.closed && this.uplinkTarget === pick.target) {
-      this._releaseOfficial();
+      // 已经在使用选中的设备中继，确认可用后才释放官方连接
+      if (this._deviceRelayUsable(pick.target)) {
+        this._releaseOfficial();
+      }
       return;
     }
     // 已经直连着那台：直接把这条当中继用（同一台设备上不能有两条连接）
     const existing = this.links.get(pick.target);
-    if (existing && !existing.closed) { this._relayHoldUntil = 0; this._setUplink(existing, pick.target); return; }
+    if (existing && !existing.closed) { 
+      this._relayHoldUntil = 0; 
+      this._setUplink(existing, pick.target);
+      // 只有在设备中继确实可用时才释放官方连接
+      if (this._deviceRelayUsable(pick.target)) {
+        this._releaseOfficial();
+      }
+      return; 
+    }
     // 官方兜底还通着，手里又没有到这台的连接：先别拨。每几秒拨一次会把对端上现有的连接挤掉，人就反复掉线。
     if (this.uplinkTarget === 'official' && this.official && !this.official.closed && this._relayHoldUntil > Date.now()) return;
+    // 尝试连接到设备中继前，确保官方连接可用作兜底
+    if (!this.official || this.official.closed) {
+      await this._ensureOfficial();
+    }
     for (const addr of pick.addrs || []) {
       const link = await this._dial(addr).catch(() => null);
-      if (link && link.info?.device_id === pick.target) { this._relayHoldUntil = 0; this._setUplink(link, pick.target); return; }
+      if (link && link.info?.device_id === pick.target) { 
+        this._relayHoldUntil = 0; 
+        this._setUplink(link, pick.target); 
+        // 只有在设备中继确实可用时才释放官方连接
+        if (this._deviceRelayUsable(pick.target)) {
+          this._releaseOfficial();
+        }
+        return; 
+      }
       if (link && !this.links.has(link.info?.device_id)) link.close();
     }
     // 自己的中继暂时连不上：已经在用官方兜底就先留着，过一会儿再试，否则才去连
@@ -519,7 +562,11 @@ class MeshNode extends EventEmitter {
     }
   }
 
-  /** 连官方中继。reason=chosen 是手动指定，fallback 是自己的设备优先级更高但现在走不通 */
+  /**
+   * 连官方中继（仅作兜底）。
+   * reason=chosen 是手动指定官方；fallback 是自动模式下没有可用的个人设备中继。
+   * 优先级：个人设备中继 > 官方中继
+   */
   async _useOfficialFallback(reason = 'fallback') {
     if (this.uplinkTarget === 'official' && this.official && !this.official.closed) return true;
     this._dropUplink();
@@ -528,10 +575,39 @@ class MeshNode extends EventEmitter {
       this.uplinkTarget = null;
       return false;
     }
-    this.log(reason === 'chosen' ? '[mesh] 中继：官方中继' : '[mesh] 自己的设备转不了，改用官方中继');
+    this.log(reason === 'chosen' ? '[mesh] 中继：官方中继' : '[mesh] 个人设备中继不可用，使用官方中继兜底');
     this.uplinkTarget = 'official';
     for (const id of this.official.peers) this._greet(id);
     return true;
+  }
+
+  /** 检查本机作为中继时是否有对等设备连接 */
+  _selfRelayHasPeers() {
+    if (!this.hub) return false;
+    // 检查是否有入站连接（对等设备连到本机）
+    if (this.inbound.size > 0) return true;
+    // 检查中继服务器状态：是否正在转发任何设备对
+    const status = this.hub.status(String(this.opts.userId));
+    if (status && status.pairs && status.pairs.length > 0) return true;
+    return false;
+  }
+
+  /** 检查设备中继是否真正可用（即对等设备能通过它连接） */
+  _deviceRelayUsable(deviceId) {
+    if (!deviceId || deviceId === 'official') return false;
+    // 本机当中继：检查是否有对等设备连接
+    if (deviceId === this.deviceId || deviceId === 'self') {
+      return this._selfRelayHasPeers();
+    }
+    // 检查到目标设备的连接是否建立
+    const link = this.links.get(deviceId);
+    if (!link || link.closed) return false;
+    // 检查其他设备是否也能看到这个中继（通过目录）
+    const d = this.directory.get(deviceId);
+    if (!d || !d.online) return false;
+    // 确认中继地址对其他设备可达（有验证过的地址或在局域网）
+    const r = d.descriptor?.relay;
+    return !!(r?.enabled && r.addrs && r.addrs.length > 0);
   }
 
   /** 自己的路通了就断开官方，避免一直占着、也避免私人数据从那里过。雇佣还在进行时先留着 */
@@ -586,7 +662,6 @@ class MeshNode extends EventEmitter {
     this.uplink = link;
     this.uplinkTarget = target;
     link.isUplink = true;
-    this._releaseOfficial();
     this.log(`[mesh] 中继：${this._label(target)}`);
     // 经这个中继能到的设备：握手、交换描述
     for (const id of link.peers) this._greet(id);
@@ -722,11 +797,20 @@ class MeshNode extends EventEmitter {
   _onInbound(conn) {
     this.inbound.set(conn.deviceId, conn);
     this._greet(conn.deviceId);
+    // 如果本机是中继且刚有第一个对等设备连接，可能可以释放官方连接了
+    if (this.uplinkTarget === 'self' && this._selfRelayHasPeers() && this.official && !this.official.closed) {
+      this.log('[mesh] 本机中继已有对等设备连接，释放官方连接');
+      this._releaseOfficial();
+    }
   }
 
   _onInboundClose(conn) {
     if (this.inbound.get(conn.deviceId)?.ws === conn.ws) this.inbound.delete(conn.deviceId);
     this._refreshOnline(conn.deviceId);
+    // 本机作为中继，最后一个对等设备离开后需要重新连上官方兜底
+    if (this.uplinkTarget === 'self' && !this._selfRelayHasPeers()) {
+      this._ensureOfficial().catch(() => {});
+    }
   }
 
   _onLinkMessage(link, msg) {
@@ -776,10 +860,11 @@ class MeshNode extends EventEmitter {
     }
     const uplinkGone = !this.uplink || this.uplink.closed;
     if (!this.stopped && !this._droppingOfficial) {
-      // 兜底用的官方断了：隔一会儿再连，连不上就越等越久
-      if (official && this.uplinkTarget === 'official') {
+      // 官方连接断开：总是尝试重连（可能是网络抖动或临时不可达）
+      if (official) {
         const wait = this._officialRetryMs || 2000;
         this._officialRetryMs = Math.min(wait * 2, 30000);
+        this.log(`[mesh] 官方中继断开，${wait}ms 后重连`);
         setTimeout(() => this._evaluateRelay().catch(() => {}), wait).unref?.();
       } else if (link.isUplink && uplinkGone) {
         setTimeout(() => this._evaluateRelay().catch(() => {}), 500).unref?.();
