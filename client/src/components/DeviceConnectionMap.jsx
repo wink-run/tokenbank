@@ -75,6 +75,8 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
   const selfNames = new Set([self?.label, self?.name, ...(self?.aliases || [])].filter(Boolean).map(norm));
   const selfAcc = devices.find(isSelf) || (selfNames.size ? devices.find((d) => selfNames.has(norm(titleOf(d))) || selfNames.has(norm(d.name))) : null);
   const isMe = (d) => (selfAcc ? d === selfAcc : isSelf(d));
+  // 同一台电脑换过设备号时，mesh 里还会留着另一个号。那不是旁边的另一台。
+  const selfIds = new Set((selfAcc ? (selfAcc.device_ids?.length ? selfAcc.device_ids : [selfAcc.device_id]) : []).filter(Boolean).map(String));
 
   // 账号设备对上设备网络里的那台：按设备号，对不上再按名字
   const meshOf = (d) => {
@@ -90,7 +92,10 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
     return { key: d.device_id, device: d, title: titleOf(d), online: !!d.online || !!m?.online, m };
   });
   // 设备网络里有、账号列表里还没有的（还没同步上来）也画上
-  for (const m of meshOthers) if (!used.has(m.device_id)) rows.push({ key: `mesh-${m.device_id}`, device: null, title: m.label || m.name || m.device_id, online: !!m.online, m });
+  for (const m of meshOthers) {
+    if (used.has(m.device_id) || selfIds.has(String(m.device_id))) continue;
+    rows.push({ key: `mesh-${m.device_id}`, device: null, title: m.label || m.name || m.device_id, online: !!m.online, m });
+  }
   rows.sort((a, b) => (b.online - a.online) || a.title.localeCompare(b.title));
   // 很久没出现的收起来：离线、最后一次在线超过 STALE_DAYS 天
   const now = Date.now();

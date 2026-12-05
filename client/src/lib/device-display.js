@@ -98,7 +98,7 @@ export function mergeSameDevices(devices) {
       device_ids: list.map(d => d.device_id).filter(Boolean),
     };
   });
-  return adoptOfflineLegacyMac(merged);
+  return adoptBlankPlatformTwin(adoptOfflineLegacyMac(merged));
 }
 
 /**
@@ -126,6 +126,44 @@ function adoptOfflineLegacyMac(devices) {
   host.today_calls = (Number(host.today_calls) || 0) + legacy.reduce((n, d) => n + (Number(d.today_calls) || 0), 0);
   host.today_errors = (Number(host.today_errors) || 0) + legacy.reduce((n, d) => n + (Number(d.today_errors) || 0), 0);
   return rest;
+}
+
+function platformKey(device) {
+  return formatLegacyPlatform(device?.platform).trim().toLowerCase();
+}
+
+/**
+ * 换了设备号、领证书时补登记，往往只有电脑名、没有系统。
+ * 同名且只有一台已经报过系统时，把这条收进去。两台都有系统则保持分开。
+ */
+function adoptBlankPlatformTwin(devices) {
+  const blank = devices.filter((d) => !platformKey(d));
+  if (!blank.length) return devices;
+  const hostsByName = new Map();
+  for (const d of devices) {
+    if (!platformKey(d)) continue;
+    const name = normalizedTitle(d);
+    if (!name) continue;
+    const list = hostsByName.get(name) || [];
+    list.push(d);
+    hostsByName.set(name, list);
+  }
+  const folded = new Set();
+  for (const b of blank) {
+    const hosts = hostsByName.get(normalizedTitle(b)) || [];
+    if (hosts.length !== 1) continue;
+    const host = hosts[0];
+    const ids = [
+      ...(host.device_ids?.length ? host.device_ids : [host.device_id]),
+      ...(b.device_ids?.length ? b.device_ids : [b.device_id]),
+    ].filter(Boolean);
+    host.device_ids = [...new Set(ids)];
+    host.online = !!(host.online || b.online);
+    host.today_calls = (Number(host.today_calls) || 0) + (Number(b.today_calls) || 0);
+    host.today_errors = (Number(host.today_errors) || 0) + (Number(b.today_errors) || 0);
+    folded.add(b);
+  }
+  return folded.size ? devices.filter((d) => !folded.has(d)) : devices;
 }
 
 /** 展示用设备类型（DB 未及时刷新时根据名称推断） */
