@@ -501,6 +501,9 @@ class MeshNode extends EventEmitter {
       // 只有当本机中继真正可用（有对等设备连接）时才释放官方连接
       if (this._selfRelayHasPeers()) {
         this._releaseOfficial();
+      } else {
+        // 还没有 peer 时把官方连接留着当兜底，Gateway 刚启动或所有 peer 掉线时不出现空窗期
+        await this._ensureOfficial();
       }
       return;
     }
@@ -659,7 +662,6 @@ class MeshNode extends EventEmitter {
     this.uplink = link;
     this.uplinkTarget = target;
     link.isUplink = true;
-    this._releaseOfficial();
     this.log(`[mesh] 中继：${this._label(target)}`);
     // 经这个中继能到的设备：握手、交换描述
     for (const id of link.peers) this._greet(id);
@@ -805,6 +807,10 @@ class MeshNode extends EventEmitter {
   _onInboundClose(conn) {
     if (this.inbound.get(conn.deviceId)?.ws === conn.ws) this.inbound.delete(conn.deviceId);
     this._refreshOnline(conn.deviceId);
+    // 本机作为中继，最后一个对等设备离开后需要重新连上官方兜底
+    if (this.uplinkTarget === 'self' && !this._selfRelayHasPeers()) {
+      this._ensureOfficial().catch(() => {});
+    }
   }
 
   _onLinkMessage(link, msg) {
