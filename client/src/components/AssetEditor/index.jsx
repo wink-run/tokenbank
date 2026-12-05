@@ -1,8 +1,7 @@
-import React, { useReducer } from 'react';
+import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { getCommunityCatalogPricing } from '../../api/client';
 import {
-  buildAssistantContent,
   generateAssistantFromNl,
   parseAssistantEditorContent,
   slugifyAssistantId,
@@ -12,12 +11,19 @@ import AssistantForm, { AssistantMetaCard } from './AssistantForm';
 import CommonFields, { ContentField } from './CommonFields';
 import PromptForm from './PromptForm';
 import {
+  alignSkillName,
+  assistantContentFromForm,
+  checkSkillContent,
+  clearDraft,
   derivePromptFields,
   editorReducer,
   ensureSkillHeader,
+  isDirty,
   parseTagsInput,
+  readDraft,
   takenNames,
   uniqueName,
+  writeDraft,
 } from './editorModel';
 
 const TYPE_IDS = ['prompt', 'skill', 'assistant', 'mcp'];
@@ -52,6 +58,49 @@ export default function AssetEditor({
   const [form, dispatch] = useReducer(editorReducer, initialForm);
   const setForm = (update) => dispatch({ type: 'set', update });
   const toggle = (field, value) => dispatch({ type: 'toggle', field, value });
+  const isNewAsset = !initialForm.id;
+  const dirty = isDirty(form, initialForm);
+  /** 底部确认条：'discard' 关闭前确认放弃改动；'paid' 付费技能扣分确认 */
+  const [ask, setAsk] = useState(null);
+  /** SKILL.md 头部的问题（保存时检查） */
+  const [skillIssues, setSkillIssues] = useState([]);
+  /** 上次没保存的新建草稿：打开新建时提示恢复 */
+  const [draft, setDraft] = useState(() => (isNewAsset ? readDraft() : null));
+
+  // 新建时边写边存草稿；动笔了就不再提示恢复旧草稿（旧的已被这份替换）
+  useEffect(() => {
+    if (!isNewAsset || !dirty) return;
+    writeDraft(form);
+    if (draft) setDraft(null);
+  }, [form]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 改了正文就重新检查，不留过期的提示
+  useEffect(() => { if (skillIssues.length) setSkillIssues([]); }, [form.content, form.name]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const locked = busy === 'editor' || busy === 'assistant-nl';
+  /** 关闭：有没保存的改动先确认 */
+  function requestClose() {
+    if (locked) return;
+    if (dirty) { setAsk('discard'); return; }
+    onClose();
+  }
+  function discardAndClose() {
+    if (isNewAsset) clearDraft();
+    onClose();
+  }
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+  const askRef = useRef(ask);
+  askRef.current = ask;
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key !== 'Escape') return;
+      if (askRef.current) { setAsk(null); return; }
+      requestCloseRef.current();
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   /** 新建智能体的第一步：只填一句话描述 */
   const isNewAsst = form.type === 'assistant' && !form.id;
@@ -131,7 +180,7 @@ export default function AssetEditor({
     }
   }
 
-  async function save() {
+  async function save({ paidConfirmed = false } = {}) {
     const isNew = !form.id;
     let name = String(form.name || '').trim();
     // 名字是自动起的（没手动改过）：撞名就换一个，不覆盖已有资产
@@ -174,6 +223,15 @@ export default function AssetEditor({
       setError(t('resources.assistantSoulRequired'));
       return;
     }
+    let content = form.content || '';
+    if (form.type === 'skill') {
+      content = ensureSkillHeader(content, { name, description: form.description, displayName: form.display_name });
+      const issues = checkSkillContent(content, name, { isNew, original: initialForm.content });
+      if (issues.length) {
+        setSkillIssues(issues);
+        return;
+      }
+    }
     const picked = form.type === 'assistant' && isNew
       ? (form.suggestSkills || []).filter((c) => c.checked)
       : [];
@@ -182,13 +240,12 @@ export default function AssetEditor({
       setError(t('resources.recommendNeedLogin'));
       return;
     }
-    if (paid.length) {
-      const total = form.installCost != null ? form.installCost * paid.length : null;
-      const ok = window.confirm(total != null
-        ? t('resources.assistantPaidConfirm', { n: paid.length, cost: total })
-        : t('resources.assistantPaidConfirmUnknown', { n: paid.length }));
-      if (!ok) return;
+    // 付费技能：先在底部确认条上确认扣分，确认后再进来
+    if (paid.length && !paidConfirmed) {
+      setAsk('paid');
+      return;
     }
+    setAsk(null);
     setBusy('editor');
     try {
       const metadata = { ...(form.metadata || {}) };
@@ -199,20 +256,8 @@ export default function AssetEditor({
       const detail = String(form.detail || '').trim();
       if (detail) metadata.detail = detail;
       else delete metadata.detail;
-      let content = form.content || '';
-      if (form.type === 'skill') {
-        content = ensureSkillHeader(content, { name, description: form.description, displayName: form.display_name });
-      }
-      // 智能体：用人设 + 勾选 skill / prompt / 工具拼 JSON
-      const assistantContent = (extraSkills = []) => buildAssistantContent({
-        soul,
-        skills: [...new Set([...(form.skills || []), ...extraSkills])],
-        prompts: form.prompts || [],
-        mcp: form.mcp || [],
-        runtime_agent: form.runtime_agent || '',
-        parameters: form.parameters,
-        extra: form.assistantExtra || {},
-      });
+      // 智能体：用人设 + 勾选 skill / prompt / 工具 + 模型拼 JSON
+      const assistantContent = (extraSkills = []) => assistantContentFromForm(form, extraSkills);
       if (form.type === 'assistant') {
         content = assistantContent();
         metadata.source = metadata.source || (form.id ? metadata.source : 'composed');
@@ -232,9 +277,9 @@ export default function AssetEditor({
       };
       let res = await window.electronAPI.resource.saveResource(payload);
       if (!res.success) {
-        setError(res.code === 'name_taken'
-          ? t('resources.editorNameTaken', { name })
-          : (res.error || t('resources.saveFailed')));
+        if (res.code === 'name_taken') setError(t('resources.editorNameTaken', { name }));
+        else if (res.code === 'skill_invalid') setError(t('resources.skillCheck.server', { detail: res.error || '' }));
+        else setError(res.error || t('resources.saveFailed'));
         return;
       }
       // 模板已存下来，再纳管建议的社区技能（付费的此时才扣分），装好的补进技能清单
@@ -263,6 +308,7 @@ export default function AssetEditor({
           ? t('resources.assistantSkillsPartial', { ok: extraSkills.length, failed: failed.join('、') })
           : t('resources.assistantSkillsInstalled', { n: extraSkills.length });
       }
+      if (isNew) clearDraft();
       await onSaved({ resource: res.resource, type: form.type, isNew, writtenBack: res.writtenBack, skillInstallNote });
     } catch (e) {
       setError(e.message);
@@ -287,6 +333,30 @@ export default function AssetEditor({
           <p className="text-[11px] text-zinc-400 mt-1">{briefStep ? t('resources.assistantBriefHint') : (isNewAsst ? t('resources.assistantReviewHint') : t('resources.editorHint'))}</p>
         </div>
         <div className="p-4 space-y-3">
+          {draft && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/20 px-3 py-2 text-[11px] text-blue-800 dark:text-blue-200">
+              <span className="flex-1 min-w-0">
+                {t('resources.draft.found', {
+                  type: t(`resources.tabType.${draft.form.type}`),
+                  time: new Date(draft.at).toLocaleString(),
+                })}
+              </span>
+              <button
+                type="button"
+                onClick={() => { setForm({ ...draft.form, pickType: initialForm.pickType }); setDraft(null); }}
+                className="font-medium underline underline-offset-2"
+              >
+                {t('resources.draft.restore')}
+              </button>
+              <button
+                type="button"
+                onClick={() => { clearDraft(); setDraft(null); }}
+                className="text-blue-600/80 dark:text-blue-300/80 hover:underline"
+              >
+                {t('resources.draft.drop')}
+              </button>
+            </div>
+          )}
           {!form.id && form.pickType && (
             <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-800/70" role="radiogroup" aria-label={t('resources.editorType')}>
               {['prompt', 'skill', 'assistant', 'mcp'].map(ty => (
@@ -331,6 +401,7 @@ export default function AssetEditor({
                       prompts: parsed.prompts || prev.prompts || [],
                       mcp: parsed.mcp?.length ? parsed.mcp : (prev.mcp || []),
                       runtime_agent: parsed.runtime_agent || prev.runtime_agent || '',
+                      model: String(parsed.extra?.model || parsed.parameters?.model || prev.model || ''),
                       parameters: parsed.parameters || prev.parameters,
                       assistantExtra: parsed.extra || prev.assistantExtra || {},
                     };
@@ -365,12 +436,60 @@ export default function AssetEditor({
               onMissingDiscover={onMissingDiscover}
             />
           ) : quick ? null : <ContentField {...common} />}
+          {skillIssues.length > 0 && (
+            <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 px-3 py-2 space-y-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+              {skillIssues.map((it) => (
+                <div key={it.code} className="flex flex-wrap items-center gap-2">
+                  <span className="flex-1 min-w-0">
+                    {t(`resources.skillCheck.${it.code}`, { found: it.found, name: String(form.name || '').trim(), length: it.length })}
+                  </span>
+                  {it.code === 'name_mismatch' && (
+                    <button
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, content: alignSkillName(prev.content, String(prev.name || '').trim()) }))}
+                      className="font-medium underline underline-offset-2"
+                    >
+                      {t('resources.skillCheck.align', { name: String(form.name || '').trim() })}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
+        {ask === 'discard' && (
+          <div className="mx-4 mb-0 mt-1 flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/60 px-3 py-2 text-[11px] text-zinc-700 dark:text-zinc-200">
+            <span className="flex-1 min-w-0">{t(isNewAsset ? 'resources.discard.askNew' : 'resources.discard.ask')}</span>
+            <button type="button" onClick={() => setAsk(null)} className="hover:underline">{t('resources.discard.keepEditing')}</button>
+            {isNewAsset && (
+              <button type="button" onClick={() => { writeDraft(form); onClose(); }} className="hover:underline">{t('resources.discard.keepDraft')}</button>
+            )}
+            <button type="button" onClick={discardAndClose} className="font-medium text-rose-600 dark:text-rose-400 hover:underline">{t('resources.discard.confirm')}</button>
+          </div>
+        )}
+        {ask === 'paid' && (
+          <div className="mx-4 mb-0 mt-1 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/20 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+            <span className="flex-1 min-w-0">
+              {cost != null
+                ? t('resources.assistantPaidConfirm', { n: paidCount, cost })
+                : t('resources.assistantPaidConfirmUnknown', { n: paidCount })}
+            </span>
+            <button type="button" onClick={() => setAsk(null)} className="hover:underline">{t('resources.cancel')}</button>
+            <button
+              type="button"
+              disabled={!!busy}
+              onClick={() => save({ paidConfirmed: true })}
+              className="font-medium px-2 py-0.5 rounded-md bg-amber-600 text-white hover:bg-amber-500 disabled:opacity-50"
+            >
+              {t('resources.paidConfirmGo')}
+            </button>
+          </div>
+        )}
         <div className="px-4 py-3 border-t border-zinc-100 dark:border-zinc-800 flex gap-2 justify-end items-center">
           <button
             type="button"
-            onClick={() => onClose()}
-            disabled={busy === 'editor' || busy === 'assistant-nl'}
+            onClick={requestClose}
+            disabled={locked}
             className="text-xs px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-600 disabled:opacity-50"
           >
             {t('resources.cancel')}
@@ -379,7 +498,7 @@ export default function AssetEditor({
           <button
             type="button"
             disabled={!!busy}
-            onClick={save}
+            onClick={() => save()}
             className="tb-press text-xs px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50"
           >
             {busy === 'editor' ? t('resources.busy') : (isNewAsst

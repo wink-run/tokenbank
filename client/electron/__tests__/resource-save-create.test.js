@@ -75,3 +75,18 @@ test('writeBack: 正文没变就不写盘', () => {
   const r = rm.saveResource({ ...created.resource, id: created.resource.id, description: 'only meta', writeBack: true });
   assert.equal(r.writtenBack, undefined);
 });
+
+test('create 技能：标识不合规范、头部 name 对不上都拒收', () => {
+  assert.throws(
+    () => rm.saveResource({ type: 'skill', name: 'Bad_Name', content: md('Bad_Name', 'x'), create: true }),
+    (e) => e.code === 'skill_invalid',
+  );
+  assert.throws(
+    () => rm.saveResource({ type: 'skill', name: 'good-name', content: md('other-name', 'x'), create: true }),
+    (e) => e.code === 'skill_invalid' && /other-name/.test(e.message),
+  );
+  const ok = rm.saveResource({ type: 'skill', name: 'good-name', content: md('good-name', 'x'), create: true });
+  assert.equal(ok.success, true);
+  // 扫描、目录安装等老路径（不带 create）不受影响
+  assert.equal(rm.saveResource({ type: 'skill', name: 'Scanned_Skill', content: md('Scanned_Skill', 'x') }).success, true);
+});

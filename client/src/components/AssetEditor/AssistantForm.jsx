@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import AiNeedNotice from '../AiNeedNotice';
+import { loadGatewayAvailableModels, peekGatewayAvailableModels } from '../../api/gatewayModels';
 import AssetPicker from './AssetPicker';
 import { promptKindOf } from './editorModel';
 
@@ -41,6 +42,20 @@ function useLocalTools() {
   return tools;
 }
 
+/** 网关可选模型 id：先用缓存，再拉最新 */
+function useGatewayModelIds() {
+  const ids = (list) => [...new Set((list || []).map((m) => String(m?.id || m?.name || m || '').trim()).filter(Boolean))];
+  const [models, setModels] = useState(() => ids(peekGatewayAvailableModels()));
+  useEffect(() => {
+    let alive = true;
+    loadGatewayAvailableModels()
+      .then((list) => { if (alive) setModels(ids(list)); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  return models;
+}
+
 const matches = (q, ...fields) => !q || fields.join(' ').toLowerCase().includes(q);
 
 /**
@@ -52,6 +67,7 @@ export default function AssistantForm({
   generate, onMissingInstall, onMissingDiscover,
 }) {
   const tools = useLocalTools();
+  const modelIds = useGatewayModelIds();
   if (briefStep) {
     return (
         <div className="space-y-2">
@@ -303,6 +319,21 @@ export default function AssistantForm({
             <span className="inline-block mr-1 transition-transform group-open:rotate-90">›</span>{t('resources.editorAdvanced')}
           </summary>
           <div className="mt-2 space-y-3">
+            <label className="block text-xs text-zinc-500">
+              {t('resources.assistantModel')}
+              <select
+                value={form.model || ''}
+                onChange={e => setForm({ model: e.target.value })}
+                className="mt-1 w-full text-xs px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 font-mono"
+              >
+                <option value="">{t('resources.assistantModelDefault')}</option>
+                {/* 保存过的模型现在不在列表里（供给源停了），也留着，免得一打开就被换掉 */}
+                {[...(form.model && !modelIds.includes(form.model) ? [form.model] : []), ...modelIds].map((id) => (
+                  <option key={id} value={id}>{id}</option>
+                ))}
+              </select>
+              <span className="block mt-1 text-[10px] text-zinc-400">{t('resources.assistantModelHint')}</span>
+            </label>
             <label className="block text-xs text-zinc-500">
               {t('resources.editorDetail')}
               <textarea

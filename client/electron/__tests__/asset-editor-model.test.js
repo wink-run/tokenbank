@@ -76,3 +76,54 @@ test('ensureSkillHeader：没有 YAML 头才补，已有的不动', () => {
   const has = '---\nname: x\n---\nbody';
   assert.equal(M.ensureSkillHeader(has, { name: 'y' }), has);
 });
+
+test('assistantContentFromForm：模型写在顶层，清空时连 parameters.model 一起去掉', () => {
+  const withModel = JSON.parse(M.assistantContentFromForm({ soul: 'S', model: 'gpt-x', parameters: { model: 'old', temperature: 0.3 } }));
+  assert.equal(withModel.model, 'gpt-x');
+  assert.deepEqual(withModel.parameters, { temperature: 0.3 });
+  const cleared = JSON.parse(M.assistantContentFromForm({ soul: 'S', model: '', parameters: { model: 'old' }, assistantExtra: { model: 'older', k: 1 } }));
+  assert.equal(cleared.model, undefined);
+  assert.equal(cleared.parameters, undefined);
+  assert.equal(cleared.k, 1);
+  const extra = JSON.parse(M.assistantContentFromForm({ soul: 'S', skills: ['a'] }, ['b', 'a']));
+  assert.deepEqual(extra.skills, ['a', 'b']);
+});
+
+test('editForm：模型从 content.model 或 parameters.model 读出', () => {
+  assert.equal(M.editForm({ type: 'assistant', content: '{"soul":"s","model":"m1"}' }).model, 'm1');
+  assert.equal(M.editForm({ type: 'assistant', content: '{"soul":"s","parameters":{"model":"m2"}}' }).model, 'm2');
+});
+
+test('checkSkillContent：新建查标识格式、name 一致、description', () => {
+  const ok = '---\nname: demo\ndescription: "does things"\n---\nbody';
+  assert.deepEqual(M.checkSkillContent(ok, 'demo', { isNew: true }), []);
+  const codes = (c, n, o) => M.checkSkillContent(c, n, o).map((i) => i.code);
+  assert.deepEqual(codes(ok, 'Demo', { isNew: true }), ['name_format', 'name_mismatch']);
+  assert.deepEqual(codes('---\nname: demo\n---\n', 'demo', { isNew: true }), ['desc_missing']);
+  const long = `---\nname: demo\ndescription: ${'x'.repeat(1100)}\n---\n`;
+  assert.deepEqual(codes(long, 'demo', { isNew: true }), ['desc_too_long']);
+  const block = '---\nname: demo\ndescription: |\n  line one\n  line two\n---\n';
+  assert.equal(M.readSkillFrontmatter(block).description, 'line one\nline two');
+});
+
+test('checkSkillContent：编辑时只拦这次改出来的问题', () => {
+  const codes = (c, n, o) => M.checkSkillContent(c, n, o).map((i) => i.code);
+  // 装来的技能本来就没 description、name 也对不上：照样能改
+  const legacy = '---\nname: Other\n---\nold';
+  assert.deepEqual(codes('---\nname: Other\n---\nnew', 'legacy', { original: legacy }), []);
+  // 原本一致，这次把 name 改歪了：拦下
+  const before = '---\nname: legacy\ndescription: d\n---\n';
+  assert.deepEqual(codes('---\nname: renamed\ndescription: d\n---\n', 'legacy', { original: before }), ['name_mismatch']);
+});
+
+test('alignSkillName：只改头部的 name 行', () => {
+  const c = '---\nname: Foo\ndescription: d\n---\n\nname: keep this body line';
+  assert.equal(M.alignSkillName(c, 'foo'), '---\nname: foo\ndescription: d\n---\n\nname: keep this body line');
+});
+
+test('isDirty：只看用户能改的字段', () => {
+  const a = M.createForm({ presetType: 'prompt' });
+  assert.equal(M.isDirty({ ...a, skillQuery: 'x', moreOpen: true }, a), false);
+  assert.equal(M.isDirty({ ...a, content: 'hi' }, a), true);
+  assert.equal(M.isDirty({ ...a, skills: ['k'] }, a), true);
+});

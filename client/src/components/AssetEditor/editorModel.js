@@ -1,7 +1,7 @@
 /**
  * 资产编辑器的表单模型：初始值、reducer、取名规则。和界面无关，方便单独看和测。
  */
-import { parseAssistantEditorContent } from '../../lib/assistant-nl-create.js';
+import { buildAssistantContent, parseAssistantEditorContent } from '../../lib/assistant-nl-create.js';
 
 /** 提示词模版用途：文本对话 / 图像生成（存 metadata.promptKind） */
 export function promptKindOf(resource) {
@@ -44,6 +44,8 @@ export const EMPTY_EDITOR = {
   // 绑定的工具名（content.mcp）
   mcp: [],
   runtime_agent: '',
+  /** 智能体绑定的模型（content.model）；空 = 跟随运行它的应用 */
+  model: '',
   parameters: null,
   assistantExtra: {},
   skillQuery: '',
@@ -123,6 +125,8 @@ export function editForm(resource) {
       prompts: parsed.prompts,
       mcp: parsed.mcp || [],
       runtime_agent: parsed.runtime_agent,
+      // 运行时先认 content.model，再认 parameters.model
+      model: String(parsed.extra?.model || parsed.parameters?.model || '').trim(),
       parameters: parsed.parameters,
       assistantExtra: parsed.extra || {},
     });
@@ -166,4 +170,117 @@ export function ensureSkillHeader(content, { name, description, displayName }) {
   const esc = (v) => String(v || '').replace(/\r?\n/g, ' ').replace(/"/g, '\\"');
   const header = `---\nname: ${name}\ndescription: "${esc(description || displayName || name)}"\n---\n\n`;
   return header + (String(content || '').trim() || `# ${displayName || name}\n`);
+}
+
+/**
+ * 智能体表单 → 正文 JSON。模型统一写在顶层 model；parameters.model 去掉，
+ * 否则清空模型后运行时还会读到 parameters 里的旧值。
+ */
+export function assistantContentFromForm(form, extraSkills = []) {
+  const { model: _oldModel, ...extra } = form.assistantExtra || {};
+  const model = String(form.model || '').trim();
+  if (model) extra.model = model;
+  let parameters = form.parameters && typeof form.parameters === 'object' ? { ...form.parameters } : null;
+  if (parameters) {
+    delete parameters.model;
+    if (!Object.keys(parameters).length) parameters = null;
+  }
+  return buildAssistantContent({
+    soul: String(form.soul || '').trim(),
+    skills: [...new Set([...(form.skills || []), ...extraSkills])],
+    prompts: form.prompts || [],
+    mcp: form.mcp || [],
+    runtime_agent: form.runtime_agent || '',
+    parameters,
+    extra,
+  });
+}
+
+/** 技能英文标识：小写字母、数字、连字符，最长 64（Agent Skills 规范） */
+export const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const SKILL_DESC_MAX = 1024;
+
+/** 读 SKILL.md 头部的 name / description（支持引号和 | > 多行块） */
+export function readSkillFrontmatter(content) {
+  const m = String(content || '').match(/^\s*---\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return null;
+  const lines = m[1].split(/\r?\n/);
+  const out = {};
+  for (let i = 0; i < lines.length; i++) {
+    const kv = lines[i].match(/^([A-Za-z_][\w-]*):\s*(.*)$/);
+    if (!kv) continue;
+    const key = kv[1];
+    let val = kv[2].trim();
+    if (val === '|' || val === '>' || val === '|-' || val === '>-' || val === '') {
+      const block = [];
+      while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || lines[i + 1].trim() === '')) {
+        block.push(lines[++i].trim());
+      }
+      val = block.join(val.startsWith('|') ? '\n' : ' ').trim();
+    } else if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1).replace(/\\"/g, '"');
+    }
+    out[key] = val;
+  }
+  return out;
+}
+
+/**
+ * 保存前检查 SKILL.md。返回问题列表（空 = 没问题）：
+ * name_format：新建时标识不合规范；name_mismatch：头部 name 和标识不一致；
+ * desc_missing / desc_too_long：description 缺失或超长。
+ */
+export function checkSkillContent(content, name, { isNew = false, original = '' } = {}) {
+  const issues = [];
+  if (isNew && (!SKILL_NAME_RE.test(name) || name.length > 64)) issues.push({ code: 'name_format' });
+  const fm = readSkillFrontmatter(content) || {};
+  // 编辑已有技能：只拦这次改出来的问题。很多装来的技能本来就不合规，不能因此改不了
+  const before = isNew ? null : (readSkillFrontmatter(original) || {});
+  const nameWasOk = isNew || !before.name || before.name === name;
+  if (fm.name && fm.name !== name && nameWasOk) issues.push({ code: 'name_mismatch', found: fm.name });
+  const desc = String(fm.description || '').trim();
+  const descWasOk = isNew || String(before.description || '').trim().length <= SKILL_DESC_MAX;
+  if (!desc) {
+    if (isNew) issues.push({ code: 'desc_missing' });
+  } else if (desc.length > SKILL_DESC_MAX && descWasOk) {
+    issues.push({ code: 'desc_too_long', length: desc.length });
+  }
+  return issues;
+}
+
+/** 把头部的 name 改成标识（一键对齐） */
+export function alignSkillName(content, name) {
+  return String(content || '').replace(
+    /^(\s*---\r?\n[\s\S]*?^name:[ \t]*)(.*)$/m,
+    (_all, head) => `${head}${name}`,
+  );
+}
+
+/** 用户能看出来的字段；比较它们判断有没有没保存的改动 */
+const DIRTY_FIELDS = [
+  'type', 'name', 'display_name', 'description', 'detail', 'content', 'promptKind', 'tagsText',
+  'nlBrief', 'soul', 'skills', 'prompts', 'mcp', 'model',
+];
+
+export function isDirty(form, initial) {
+  return DIRTY_FIELDS.some((k) => JSON.stringify(form?.[k] ?? '') !== JSON.stringify(initial?.[k] ?? ''));
+}
+
+/** 新建时的草稿：意外关掉 / 刷新后还能接着写。只存一份，恢复时连类型一起恢复 */
+export const DRAFT_KEY = 'tokenbank.assetEditor.draft';
+
+export function readDraft() {
+  try {
+    const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+    if (d && d.form && !d.form.id) return d;
+  } catch { /* 读不到就当没有 */ }
+  return null;
+}
+
+export function writeDraft(form) {
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ at: Date.now(), form })); } catch { /* 存不下就算了 */ }
+}
+
+export function clearDraft() {
+  try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
 }

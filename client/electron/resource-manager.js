@@ -1105,6 +1105,16 @@ class ResourceManager {
       err.code = 'name_taken';
       throw err;
     }
+    // 新建技能按 Agent Skills 规范兜底：标识就是目录名，SKILL.md 头部的 name 要和它一致
+    if (data.create && !existing && type === 'skill') {
+      const bad = (msg) => { const err = new Error(msg); err.code = 'skill_invalid'; return err; };
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64) {
+        throw bad(`技能标识只能用小写字母、数字和连字符，最长 64：${name}`);
+      }
+      const { parseFrontmatterLite } = require('./resource-description');
+      const fmName = String((parseFrontmatterLite(content) || {}).name || '').trim();
+      if (fmName && fmName !== name) throw bad(`SKILL.md 头部 name「${fmName}」和标识「${name}」不一致`);
+    }
     if (!existing) {
       const nameTaken = db.prepare('SELECT id FROM resources WHERE type = ? AND name = ?').get(type, name);
       if (nameTaken) throw new Error(`同名资产已存在: ${name}`);

@@ -973,21 +973,18 @@ export default function Resources() {
     return undefined;
   }, [pageActive, loadAssetFlags]);
 
-  // Esc 关闭编辑 / 清理模态（忙碌中不可关）
+  // Esc 关闭清理模态（忙碌中不可关）。编辑器自己处理 Esc：有没保存的改动要先确认
   useEffect(() => {
-    if (!editorOpen && !cleanupOpen) return undefined;
+    if (!cleanupOpen) return undefined;
     function onKey(e) {
       if (e.key !== 'Escape') return;
-      if (busy === 'editor' || busy === 'cleanup' || idleLoading) return;
-      if (editorOpen) closeEditor();
-      if (cleanupOpen) {
-        abortIdleAi();
-        setCleanupOpen(false);
-      }
+      if (busy === 'cleanup' || idleLoading) return;
+      abortIdleAi();
+      setCleanupOpen(false);
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [editorOpen, cleanupOpen, busy, idleLoading]);
+  }, [cleanupOpen, busy, idleLoading]);
 
   // 成功提示 3 秒后自动消失；错误同样收起，避免挡住操作
   useEffect(() => {
