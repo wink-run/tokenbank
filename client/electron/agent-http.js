@@ -475,7 +475,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
   const boundAgent = require('./agent-keys').agentForKey(key);
   if (!key || (!boundAgent && typeof knownKey === 'function' && !knownKey(key))) {
     // 安全日志：记录诊断信息但不泄露密钥原文
-    const keyKind = !key ? 'empty' : key.startsWith('tbm_') ? 'tbm_' : key.startsWith('sk-local_') ? 'sk-local_' : 'other';
+    const keyKind = !key ? 'empty' : key.startsWith('tbm_') ? 'tbm_' : key.startsWith('sk-local-') ? 'sk-local-' : 'other';
     const meshGlue = require('./mesh/glue');
     const isMesh = key && meshGlue.isMeshKey(key);
     const nodePresent = !!meshGlue.getNode();

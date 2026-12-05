@@ -16,7 +16,7 @@ const { MeshCloud, needsCert } = require('./cloud');
 
 let node = null;
 let cfg = null;
-let startMutex = null;
+let startChain = Promise.resolve();
 
 function meshDir() { return path.join(os.homedir(), '.tokenbank', 'mesh'); }
 
@@ -468,27 +468,26 @@ async function setCloud(ctx) {
 }
 
 async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
-  // 启动锁：防止并发调用创建多个 node 实例
-  if (startMutex) {
-    await startMutex;
-    return node;
-  }
-  
+  // 先同步应用保存的参数
   if (gatewayPort) saved.gatewayPort = gatewayPort;
   if (typeof publicListen === 'boolean') saved.publicListen = publicListen;
   if (log) saved.log = log;
-  if (node) return node;
   
-  // 网关还没起来：等它起来时再来
-  if (!saved.gatewayPort) return null;
-  cfg = readConfig();
-  if (!cfg || !cfg.enabled) return null;
-  
-  // 创建启动锁
-  let resolveMutex;
-  startMutex = new Promise((resolve) => { resolveMutex = resolve; });
+  // 启动锁：所有调用都排队，确保串行执行
+  let release;
+  const prev = startChain;
+  startChain = new Promise((r) => { release = r; });
+  await prev;
   
   try {
+    // 已经有运行中的 node，直接返回
+    if (node) return node;
+    
+    // 网关还没起来：等它起来时再来
+    if (!saved.gatewayPort) return null;
+    cfg = readConfig();
+    if (!cfg || !cfg.enabled) return null;
+    
     if (cloud?.ready) {
       try {
         await ensureCloudCert();
@@ -513,7 +512,7 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
       return null;
     }
     
-    // 如果已有 node，先停止旧实例再创建新的
+    // 如果已有 node（例如重建场景），先停止旧实例
     if (node) {
       logLine('[mesh] 检测到已有节点，停止旧实例');
       await stop();
@@ -574,9 +573,8 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
     t.unref?.();
     return node;
   } finally {
-    // 释放启动锁
-    resolveMutex();
-    startMutex = null;
+    // 释放锁
+    release();
   }
 }
 
