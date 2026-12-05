@@ -8,6 +8,7 @@ import {
   FilterMenu, LIB_LIST_CLS, libRowCls, LibrarySectionHead, LibraryRowTitle,
   LibraryInspector, InspectorSection, InspectorPreview,
 } from './LibraryControls';
+import { backendLocation } from '../platform/native';
 
 /** MCP 列表列宽：勾选 | 名称 | 投射到 | 类型 | 状态 | 操作（Tailwind 需字面量） */
 const MCP_GRID = 'grid-cols-[auto_minmax(0,1fr)_auto] md:grid-cols-[auto_minmax(0,1fr)_9rem_3.5rem_4.5rem_3rem]';
@@ -2185,7 +2186,7 @@ function renderToolKindToggle(kind, onChange) {
                 const port = gatewayInfo?.endpoint?.port || 11430;
                 let host = '127.0.0.1';
                 let proto = 'http:';
-                try { host = window.location.hostname || host; proto = window.location.protocol === 'https:' ? 'https:' : 'http:'; } catch { /* 用默认 */ }
+                try { const loc = backendLocation(); host = loc.hostname || host; proto = loc.protocol === 'https:' ? 'https:' : 'http:'; } catch { /* 用默认 */ }
                 const url = `${proto}//${host}:${port}/mcp`;
                 const level = a.mcpLevel || 'off';
                 const prompt = t('gw2.ext.mcpPrompt', { url });

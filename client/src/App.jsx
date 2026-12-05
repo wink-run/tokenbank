@@ -23,6 +23,8 @@ import UpdateNotification from './components/UpdateNotification';
 import ResourceHitToast from './components/ResourceHitToast';
 import { UpdaterProvider } from './store/updater';
 import { useDeviceReporter } from './hooks/useDeviceReporter';
+import { isNativeApp } from './platform/native';
+import BackendSettings from './mobile/BackendSettings';
 
 const SIDEBAR_COLLAPSED_KEY = 'tokenbank.sidebarCollapsed';
 
@@ -206,13 +208,26 @@ function Layout() {
         {location.pathname === '/' && (
           <Navigate to={authed ? '/gateway' : '/login'} replace />
         )}
-        {cliMode && !user && location.pathname !== '/login' && location.pathname !== '/' && (
+        {cliMode && !user && location.pathname !== '/login' && location.pathname !== '/' && location.pathname !== '/backend' && (
           // 记住原来要去的页面：登录状态确认后回到那里，而不是首页
           <Navigate to="/login" replace state={{ from: location.pathname }} />
         )}
         {location.pathname === '/login' && (
           <div className="relative z-10 min-h-full">
             <Login />
+            {/* iOS App：登录前也能改后端地址或断开 */}
+            {isNativeApp() && (
+              <div className="pb-8 text-center">
+                <button type="button" onClick={() => navigate('/backend')} className="text-[13px] text-blue-600 dark:text-blue-400">
+                  {t('mobile.me.backend')}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {isNativeApp() && location.pathname === '/backend' && (
+          <div className="relative z-10 min-h-full">
+            <BackendSettings onBack={() => navigate(authed ? '/gateway' : '/login', { replace: true })} />
           </div>
         )}
         {/* 圈子已并入「交易」：旧入口统一转到交易 → 圈子 */}
@@ -223,7 +238,7 @@ function Layout() {
             state={{ ...(location.state || {}), tradeTab: 'circles', circlesView: location.pathname === '/circles/browse' ? 'discover' : 'mine' }}
           />
         )}
-        {!keepAliveMatch && !isLegacyCircles && location.pathname !== '/login' && location.pathname !== '/' && (
+        {!keepAliveMatch && !isLegacyCircles && location.pathname !== '/login' && location.pathname !== '/' && !(isNativeApp() && location.pathname === '/backend') && (
           <Navigate to={authed ? '/gateway' : '/login'} replace />
         )}
         </div>

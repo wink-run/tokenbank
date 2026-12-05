@@ -1554,3 +1554,33 @@ html.tb-electron .tb-scroll-layer {
     --tb-line-strong: rgb(255 255 255 / 0.45);
   }
 }
+
+/*
+ * iOS App（Capacitor）：页面铺满到刘海和底部横条下，各处自己让出安全区。
+ * 市场模式用 .tb-ios-screen / .tb-ios-tabbar / .tb-ios-composer；完整模式沿用 Docker 窄屏布局，只补顶部。
+ */
+html.tb-ios,
+html.tb-ios body,
+html.tb-ios #root {
+  height: 100%;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+html.tb-ios .tb-ios-screen {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+html.tb-ios .tb-ios-tabbar,
+html.tb-ios .tb-ios-composer {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+html.tb-ios .tb-app-shell {
+  padding-top: max(0.35rem, env(safe-area-inset-top));
+}
+html.tb-ios .tb-app-shell .tb-ios-screen {
+  padding-top: 0.75rem;
+}
+@media (max-width: 767px) {
+  html.tb-ios .tb-app-shell--web > .tb-app-sidebar {
+    top: max(0.35rem, env(safe-area-inset-top));
+  }
+}

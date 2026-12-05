@@ -10,6 +10,7 @@ import {
   enrichProvidersForRouting,
   mergeAccountsForGateway,
 } from '../lib/personalAvailableModels';
+import { backendLocation } from '../platform/native';
 
 const modelId = (m) => (typeof m === 'string' ? m : (m?.name || m?.id || ''));
 
@@ -33,7 +34,8 @@ function filterClaudeMaskModels(models, maskSet) {
 /** 本地 gateway HTTP 主机名：Electron 固定 127.0.0.1；Docker/CLI Web 用浏览器 hostname，便于远程调试 */
 export function resolveLocalGatewayHost() {
   if (isElectron()) return '127.0.0.1';
-  const h = typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1';
+  // iOS App 里是已配置的 Docker 后端主机
+  const h = typeof window !== 'undefined' ? backendLocation().hostname : '127.0.0.1';
   if (!h || h === 'localhost' || h === '127.0.0.1') return '127.0.0.1';
   return h;
 }

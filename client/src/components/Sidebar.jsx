@@ -5,6 +5,7 @@ import { useLang } from '../store/lang';
 import { useUpdater } from '../store/updater';
 import logoSvg from '../assets/logo.svg';
 import GuardianDot from './GuardianDot';
+import { isNativeApp } from '../platform/native';
 
 export default function Sidebar({ onToggleCollapse }) {
   const { user, guest } = useAuth();
@@ -133,6 +134,21 @@ export default function Sidebar({ onToggleCollapse }) {
           );
         })}
       </nav>
+
+      {/* iOS App：随时换后端地址或断开回到市场模式 */}
+      {isNativeApp() && (
+        <div className="electron-no-drag px-2.5 mb-1">
+          <NavLink
+            to="/backend"
+            className={({ isActive }) => 'tb-press flex items-center gap-3 px-3 py-2 rounded-xl text-sm w-full ' + (isActive
+              ? 'bg-white/55 dark:bg-white/[0.12] text-zinc-900 dark:text-white font-semibold'
+              : 'text-zinc-600 dark:text-zinc-300 hover:bg-white/35 dark:hover:bg-white/5')}
+          >
+            <span className="w-2 h-2 rounded-full bg-green-500 shrink-0 mx-1.5" aria-hidden />
+            <span className="truncate font-medium">{t('mobile.me.backend')}</span>
+          </NavLink>
+        </div>
+      )}
 
       {/* 个人页和设置是同一个按钮：点进去就是个人页，设置在页面里 */}
       {showUserBar && (

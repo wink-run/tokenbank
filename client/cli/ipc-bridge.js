@@ -10,6 +10,7 @@
 // 安全：admin-api 本身不做鉴权（由运维控制绑定地址），但这里能执行命令行智能体，
 // 所以只接受同源请求：必须带 X-TokenBank-Bridge 头（跨站请求会被 CORS 预检拦下），
 // 有 Origin 时必须与 Host 一致，响应不带 Access-Control-Allow-Origin。
+// 例外：iOS App（Capacitor）页面来源 capacitor://localhost。普通网页拿不到这个来源，信任它不会放宽浏览器侧的保护。
 'use strict';
 
 const Module = require('module');
@@ -21,6 +22,17 @@ const STUB_PATH = path.join(__dirname, 'electron-stub.js');
 const ALLOWED_PREFIXES = ['resource:', 'agent:', 'community:', 'guardian:', 'mcp:', 'sessions:'];
 const LOCAL_ONLY_CHANNELS = new Set(['llm:fetch']);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const APP_ORIGINS = new Set(['capacitor://localhost']);
+
+/** 是否为 iOS App 的页面来源 */
+function isAppOrigin(origin) {
+  return APP_ORIGINS.has(String(origin || ''));
+}
+
+/** 只有 App 来源保留 admin-api 设好的跨域头，其余一律去掉 */
+function dropCorsUnlessApp(res) {
+  if (!isAppOrigin(res.getHeader('Access-Control-Allow-Origin'))) res.removeHeader('Access-Control-Allow-Origin');
+}
 
 let _installed = false;
 let _ready = false;
@@ -212,12 +224,12 @@ function channelAllowed(channel) {
 function sameOrigin(req, { requireHeader = true } = {}) {
   if (requireHeader && req.headers['x-tokenbank-bridge'] !== '1') return false;
   const origin = req.headers.origin;
-  if (!origin) return true;
+  if (!origin || isAppOrigin(origin)) return true;
   try { return new URL(origin).host === req.headers.host; } catch { return false; }
 }
 
 function send(res, status, body) {
-  res.removeHeader('Access-Control-Allow-Origin');
+  dropCorsUnlessApp(res);
   const data = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) });
   res.end(data);
@@ -272,7 +284,7 @@ async function handle(req, res, url, method) {
     // EventSource 不能带自定义头：只校验 Origin
     if (!sameOrigin(req, { requireHeader: false })) { send(res, 403, { ok: false, error: 'forbidden' }); return true; }
     if (!init()) { send(res, 503, { ok: false, error: 'bridge unavailable' }); return true; }
-    res.removeHeader('Access-Control-Allow-Origin');
+    dropCorsUnlessApp(res);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -292,4 +304,4 @@ async function handle(req, res, url, method) {
   return true;
 }
 
-module.exports = { handle, init, installElectronStub, setAppsGetter, _internal: { channelAllowed, sameOrigin } };
+module.exports = { handle, init, installElectronStub, setAppsGetter, isAppOrigin, _internal: { channelAllowed, sameOrigin } };

@@ -1,5 +1,7 @@
 import pagesZh from './locales/pages-zh.js';
 import pagesEn from './locales/pages-en.js';
+import mobileZh from './locales/mobile-zh.js';
+import mobileEn from './locales/mobile-en.js';
 
 const locales = {
   zh: {
@@ -363,6 +365,7 @@ const locales = {
     'accounts.tx.spin': '转盘',
     'accounts.perMonth': '/月',
     ...pagesZh,
+    ...mobileZh,
   },
   en: {
     'nav.gateway':    'Gateway',
@@ -725,6 +728,7 @@ const locales = {
     'accounts.tx.spin': 'Spin',
     'accounts.perMonth': '/mo',
     ...pagesEn,
+    ...mobileEn,
   },
 };
 

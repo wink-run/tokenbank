@@ -22,7 +22,8 @@ let base;
 
 test.before(async () => {
   server = http.createServer(async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*'); // 与 admin-api 的全局 CORS 一致，bridge 需自行去掉
+    // 与 admin-api 的 setCors 一致：App 来源回显，其余 *（bridge 需自行去掉）
+    res.setHeader('Access-Control-Allow-Origin', bridge.isAppOrigin(req.headers.origin) ? req.headers.origin : '*');
     const url = req.url.split('?')[0];
     if (!(await bridge.handle(req, res, url, req.method))) { res.writeHead(404); res.end(); }
   });
@@ -76,6 +77,12 @@ test('requests without the bridge header are refused', async () => {
 test('cross-origin requests are refused', async () => {
   const res = await post('/api/bridge/invoke', { channel: 'resource:listResources', args: [{}] }, { Origin: 'https://evil.example' });
   assert.equal(res.status, 403);
+});
+
+test('the iOS app origin is accepted and keeps its CORS header', async () => {
+  const res = await post('/api/bridge/invoke', { channel: 'resource:listResources', args: [{}] }, { Origin: 'capacitor://localhost' });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('access-control-allow-origin'), 'capacitor://localhost');
 });
 
 test('unknown or non-whitelisted channels are refused', async () => {

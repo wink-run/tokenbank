@@ -52,9 +52,17 @@ function json(res, status, body) {
   res.end(data);
 }
 
-function setCors(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+function setCors(req, res) {
+  const origin = req.headers.origin;
+  // iOS App：回显来源，并放行 bridge 与云端地址头（普通网页仍是 *，拿不到这两个头）
+  if (ipcBridge.isAppOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-TokenBank-Bridge, X-TokenBank-Server');
+  } else {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
 }
 
@@ -762,7 +770,7 @@ function checkAuth(_req, _res) {
 // ── Request router ────────────────────────────────────────────────────────────
 
 async function handleRequest(req, res) {
-  setCors(res);
+  setCors(req, res);
 
   // Auth check (runs for all methods including OPTIONS)
   if (!checkAuth(req, res)) return;

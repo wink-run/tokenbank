@@ -13,7 +13,9 @@
     "test": "ELECTRON_RUN_AS_NODE=1 electron --test electron/__tests__/*.test.js",
     "test:cli-runtime": "ELECTRON_RUN_AS_NODE=1 electron --test electron/__tests__/cli-runtime-deps.test.js",
     "postinstall": "electron-rebuild -f -w better-sqlite3",
-    "rebuild": "electron-rebuild -f -w better-sqlite3"
+    "rebuild": "electron-rebuild -f -w better-sqlite3",
+    "ios:sync": "vite build && cap sync ios",
+    "ios:open": "cap open ios"
   },
   "dependencies": {
     "@fontsource/inter": "^5.2.8",
@@ -37,6 +39,9 @@
     "ws": "^8.20.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/ios": "^8.6.3",
     "@resvg/resvg-js": "^2.6.2",
     "@vitejs/plugin-react": "^4.3.1",
     "autoprefixer": "^10.4.20",

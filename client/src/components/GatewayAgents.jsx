@@ -9,6 +9,7 @@ import { resolveBrandIcon } from '../lib/brandIcons';
 import { buildInvokeText, copyText } from '../lib/resource-enable';
 import { useMeshDevices, devicesHaving, remoteOnly } from '../api/meshDevices';
 import DeviceChips from './DeviceChips';
+import { backendLocation } from '../platform/native';
 
 const agentApi = () => window.electronAPI?.agent || {};
 
@@ -161,7 +162,7 @@ function useAgentData(refreshKey) {
 }
 
 function gatewayBase() {
-  try { return `${window.location.protocol}//${window.location.hostname}:11430`; } catch { return 'http://127.0.0.1:11430'; }
+  try { const loc = backendLocation(); return `${loc.protocol}//${loc.hostname}:11430`; } catch { return 'http://127.0.0.1:11430'; }
 }
 
 /** 某个专业智能体怎么从接口调用：在它那一行下面展开 */
@@ -1204,7 +1205,7 @@ export function ExternalAgents() {
   };
   const pendingN = list.filter(a => a.status === 'pending').length;
   const rows = [...list].sort((a, b) => (b.status === 'pending') - (a.status === 'pending'));
-  const gateway = (() => { try { return `${window.location.protocol}//${window.location.hostname}:11430`; } catch { return 'http://127.0.0.1:11430'; } })();
+  const gateway = (() => { try { const loc = backendLocation(); return `${loc.protocol}//${loc.hostname}:11430`; } catch { return 'http://127.0.0.1:11430'; } })();
   const skillUrl = `${gateway}/v1/agent/external/skill`;
   // 发给外部智能体的话：装技能、按技能接入；它自己判断用 Webhook 还是轮询
   const installPrompt = t('gw2.ext.installPrompt', { skill: skillUrl, gw: gateway, code: pairing?.code || t('gw2.ext.codePending') });
