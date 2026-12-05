@@ -12,8 +12,10 @@ import ServiceIcon from '../components/ServiceIcon';
 import { resolveBrandIcon } from '../lib/brandIcons';
 import { listCommunityAgents, listPublicCommunityAgents, getPublicCommunityAgent } from '../api/client';
 import { getServerUrl, DEFAULT_TOKEN_SERVER_URL } from '../config';
-import { isOnboarded, markOnboarded } from '../platform/native';
+import { isOnboarded, markOnboarded, getBackendUrl } from '../platform/native';
 import BackendSettings from './BackendSettings';
+import TabBarView, { TAB_ICONS } from './TabBarView';
+import { useMeshDevices, withMeshAgents, deviceLabel } from '../api/meshDevices';
 import logo from '../assets/logo.svg';
 
 // ── 名片解析（与交易页一致：「某人的 XX」拆成作者 + 名字）──────────────────────
@@ -76,41 +78,79 @@ async function loadAgents(loggedIn) {
 
 // ── 外壳 ──────────────────────────────────────────────────────────────────────
 
+// 连了后端时由外层原生壳传入：{ tab }。底部标签由外层统一显示，这里不再画
+const EmbedContext = React.createContext(null);
+
 function TabBar() {
   const { t } = useLang();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const tabs = [
-    { to: '/market', label: t('mobile.tab.market'), d: 'M3 9l1.5-5h15L21 9M3 9v11h18V9M3 9h18M9 20v-6h6v6' },
-    { to: '/me', label: t('mobile.tab.me'), d: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0' },
+    { key: '/market', label: t('mobile.tab.market'), icon: TAB_ICONS.market },
+    { key: '/me', label: t('mobile.tab.me'), icon: TAB_ICONS.me },
   ];
-  return (
-    <nav className="tb-ios-tabbar shrink-0 flex justify-around border-t border-zinc-900/10 dark:border-white/10 bg-white/90 dark:bg-zinc-950/90 backdrop-blur">
-      {tabs.map((tab) => {
-        const on = pathname.startsWith(tab.to);
-        return (
-          <button
-            key={tab.to}
-            type="button"
-            onClick={() => navigate(tab.to)}
-            className={`flex flex-col items-center gap-0.5 pt-2 px-6 text-[10px] ${on ? 'text-zinc-900 dark:text-white font-semibold' : 'text-zinc-400'}`}
-          >
-            <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth={on ? 2 : 1.6} strokeLinecap="round" strokeLinejoin="round"><path d={tab.d} /></svg>
-            {tab.label}
-          </button>
-        );
-      })}
-    </nav>
-  );
+  const active = tabs.find((tab) => pathname.startsWith(tab.key))?.key;
+  return <TabBarView tabs={tabs} active={active} onSelect={(key) => navigate(key)} />;
 }
 
 function TabScreen({ children }) {
+  const embed = React.useContext(EmbedContext);
   return (
     <div className="flex flex-col h-full">
       <div className="flex-1 min-h-0 overflow-y-auto">{children}</div>
-      <TabBar />
+      {!embed && <TabBar />}
     </div>
   );
+}
+
+/** 外层标签切到「市场」或「我的」时跟着换页 */
+function FollowOuterTab() {
+  const embed = React.useContext(EmbedContext);
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const tab = embed?.tab;
+  useEffect(() => {
+    if (!tab) return;
+    const want = tab === 'me' ? '/me' : '/market';
+    // 已在这一栏（含市场里的详情页）就不动
+    if (!pathname.startsWith(want)) navigate(want);
+  }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  return null;
+}
+
+// ── 自己的智能体（连了后端：本机 + 设备网络里自己的其他设备）──────────────────
+
+const isGuardianEntry = (a) => !!a && (a.guardian || a.id === 'assistant:tb-guardian');
+
+function useOwnAgents() {
+  const embed = React.useContext(EmbedContext);
+  const mesh = useMeshDevices({ intervalMs: 30000 });
+  const [local, setLocal] = useState([]);
+  useEffect(() => {
+    if (!embed || !window.electronAPI?.agent?.list) return;
+    let alive = true;
+    window.electronAPI.agent.list({}).then((r) => {
+      if (alive && r?.success) setLocal(r.agents || []);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [!!embed]); // eslint-disable-line react-hooks/exhaustive-deps
+  return useMemo(() => {
+    if (!embed) return [];
+    const selfLabel = mesh.self ? deviceLabel(mesh.self) : '';
+    const all = mesh.enabled ? withMeshAgents(local, mesh.devices) : local;
+    return all
+      .filter((a) => a && !isGuardianEntry(a) && a.installed !== false)
+      .map((a) => ({
+        id: a.id,
+        name: a.name || a.id,
+        description: a.description || '',
+        runtime: a.runtimeAgentId || '',
+        own: true,
+        device: a.mesh?.device?.label || selfLabel,
+        online: a.mesh ? !!a.mesh.device?.online && !a.mesh.why : true,
+        raw: a,
+      }));
+  }, [!!embed, local, mesh.enabled, mesh.devices, mesh.self]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 // ── 欢迎 ──────────────────────────────────────────────────────────────────────
@@ -153,6 +193,7 @@ function Market() {
   const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState('popular');
+  const own = useOwnAgents();
 
   async function refresh() {
     if (!cachedAgents) setLoading(true);
@@ -171,14 +212,17 @@ function Market() {
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    let list = agents.filter((a) => {
+    // 自己的在前，市场的在后：两边合在一个列表里，一起搜、一起按在线筛
+    let list = [...own, ...agents].filter((a) => {
       if (!q) return true;
       const { name, owner } = parseAgent(a);
       return [name, owner, a.description, a.runtime].some((s) => String(s || '').toLowerCase().includes(q));
     });
     if (sortBy === 'online') list = list.filter((a) => a.online);
-    return [...list].sort((a, b) => (Number(!!b.online) - Number(!!a.online)) || ((b.hire_count || 0) - (a.hire_count || 0)));
-  }, [agents, query, sortBy]);
+    return [...list].sort((a, b) => (Number(!!b.own) - Number(!!a.own))
+      || (Number(!!b.online) - Number(!!a.online))
+      || ((b.hire_count || 0) - (a.hire_count || 0)));
+  }, [own, agents, query, sortBy]);
 
   return (
     <TabScreen>
@@ -210,7 +254,7 @@ function Market() {
         )}
         {!loading && !failed && !shown.length && (
           <div className="rounded-2xl bg-white dark:bg-zinc-900 p-4 text-center text-[13px] text-zinc-500">
-            {agents.length ? t('mobile.market.noMatch') : t('mobile.market.empty')}
+            {agents.length || own.length ? t('mobile.market.noMatch') : t('mobile.market.empty')}
           </div>
         )}
         {shown.map((a) => {
@@ -219,7 +263,7 @@ function Market() {
             <button
               key={a.id}
               type="button"
-              onClick={() => navigate(`/market/${encodeURIComponent(a.id)}`, { state: { agent: a } })}
+              onClick={() => navigate(`/market/${encodeURIComponent(a.id)}`, { state: { agent: a, own: !!a.own } })}
               className="tb-press text-left flex items-center gap-3 rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 p-3"
             >
               <AgentAvatar agent={a} name={name} />
@@ -232,18 +276,22 @@ function Market() {
                 </div>
                 <div className="text-[12px] text-zinc-500 dark:text-zinc-400 truncate">{a.description || a.runtime}</div>
                 <div className="text-[11px] text-zinc-400 truncate">
-                  {owner ? `${t('mobile.detail.by', { owner })} · ` : ''}{t('mobile.market.hired', { n: a.hire_count || 0 })}
+                  {a.own
+                    ? (a.device ? t('mobile.market.ownOn', { device: a.device }) : t('mobile.market.own'))
+                    : `${owner ? `${t('mobile.detail.by', { owner })} · ` : ''}${t('mobile.market.hired', { n: a.hire_count || 0 })} · ${t('mobile.market.paid')}`}
                 </div>
               </div>
             </button>
           );
         })}
 
-        <button type="button" onClick={() => navigate('/backend', { state: { from: '/market' } })}
-          className="tb-press text-left rounded-2xl bg-zinc-900 dark:bg-white p-3 text-white dark:text-zinc-900">
-          <div className="text-[13px] font-semibold">{t('mobile.market.bannerTitle')}</div>
-          <div className="text-[12px] opacity-75">{t('mobile.market.bannerDesc')}</div>
-        </button>
+        {!getBackendUrl() && (
+          <button type="button" onClick={() => navigate('/backend', { state: { from: '/market' } })}
+            className="tb-press text-left rounded-2xl bg-zinc-900 dark:bg-white p-3 text-white dark:text-zinc-900">
+            <div className="text-[13px] font-semibold">{t('mobile.market.bannerTitle')}</div>
+            <div className="text-[12px] opacity-75">{t('mobile.market.bannerDesc')}</div>
+          </button>
+        )}
       </div>
     </TabScreen>
   );
@@ -293,15 +341,18 @@ function AgentDetail() {
   const endRef = useRef(null);
 
   useEffect(() => {
-    if (agent) return;
+    if (agent || location.state?.own) return;
     getPublicCommunityAgent(id).then((r) => setAgent(r.data?.agent || r.data || null)).catch(() => {});
   }, [id, agent]);
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [messages]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const { name, owner } = parseAgent(agent || { id });
+  // 自己的智能体在自己的设备上跑，不花积分、不限访客；市场上别人的按次扣积分
+  const own = !!agent?.own;
   // 访客只能试一轮：已经有一轮完成的回答就要求登录
-  const guestUsed = !user && messages.some((m) => m.role === 'assistant' && !m.pending);
+  const guestUsed = !own && !user && messages.some((m) => m.role === 'assistant' && !m.pending);
+  const ownTaskRef = useRef(null);
 
   function patchLast(patch) {
     setMessages((list) => {
@@ -312,6 +363,51 @@ function AgentDetail() {
     });
   }
 
+  /** 自己的智能体：经后端的 bridge 交给本机或自己其他设备执行，轮询到结束 */
+  async function sendOwn(text, history) {
+    const api = window.electronAPI?.agent;
+    const stop = { stopped: false };
+    abortRef.current = { abort: () => {
+      stop.stopped = true;
+      if (ownTaskRef.current) api?.cancel?.(ownTaskRef.current).catch(() => {});
+    } };
+    try {
+      if (!api?.execute) throw new Error(t('mobile.detail.ownUnavailable'));
+      const raw = agent.raw || agent;
+      let workingDir = '';
+      try { workingDir = localStorage.getItem('tokenbank.agentWorkingDir') || ''; } catch { /* 用默认 */ }
+      const r = await api.execute({
+        agentId: raw.id,
+        prompt: buildPrompt(history, text),
+        options: {
+          mode: 'direct',
+          // 本机的命令行智能体要工作目录；别的设备上的用那台的默认目录
+          workingDir: raw.mesh ? undefined : (workingDir || '/workspace'),
+          sessionKey: `ios-market:${raw.id}`,
+        },
+      });
+      if (!r?.success) throw new Error(r?.error || 'failed');
+      ownTaskRef.current = r.taskId;
+      for (let i = 0; i < 1800 && !stop.stopped; i++) {
+        await new Promise((res) => setTimeout(res, 1000));
+        const st = await api.getTaskStatus(r.taskId).catch(() => null);
+        const task = st?.success ? st.status : null;
+        if (!task || !['completed', 'failed', 'cancelled'].includes(task.status)) continue;
+        const out = String(task.result?.summary || task.result?.output || '').trim();
+        if (task.status === 'completed') patchLast({ content: out, pending: false });
+        else patchLast({ content: out, pending: false, error: task.status === 'cancelled' ? null : (task.error || task.result?.error || task.status) });
+        return;
+      }
+      patchLast((m) => ({ pending: false, content: m.content }));
+    } catch (e) {
+      patchLast((m) => ({ pending: false, content: m.content, error: e?.message || 'failed' }));
+    } finally {
+      ownTaskRef.current = null;
+      setRunning(false);
+      abortRef.current = null;
+    }
+  }
+
   async function send() {
     const text = input.trim();
     if (!text || running || guestUsed) return;
@@ -319,6 +415,7 @@ function AgentDetail() {
     setInput('');
     setMessages([...history, { role: 'user', content: text }, { role: 'assistant', content: '', pending: true }]);
     setRunning(true);
+    if (own) { await sendOwn(text, history); return; }
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     const token = localStorage.getItem('token');
@@ -397,7 +494,9 @@ function AgentDetail() {
           <div className="min-w-0">
             <div className="text-[18px] font-bold text-zinc-900 dark:text-zinc-100 truncate">{name}</div>
             <div className="text-[12px] text-zinc-500 dark:text-zinc-400 truncate">
-              {[owner && t('mobile.detail.by', { owner }), agent?.runtime].filter(Boolean).join(' · ')}
+              {own
+                ? (agent.device ? t('mobile.market.ownOn', { device: agent.device }) : t('mobile.market.own'))
+                : [owner && t('mobile.detail.by', { owner }), agent?.runtime].filter(Boolean).join(' · ')}
             </div>
           </div>
         </div>
@@ -406,7 +505,7 @@ function AgentDetail() {
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col gap-2">
-        {!messages.length && <div className="m-auto text-center text-[13px] text-zinc-500 dark:text-zinc-400 px-6">{t('mobile.detail.empty')}</div>}
+        {!messages.length && <div className="m-auto text-center text-[13px] text-zinc-500 dark:text-zinc-400 px-6">{own ? t('mobile.detail.emptyOwn') : t('mobile.detail.empty')}</div>}
         {messages.map((m, i) => (
           m.role === 'user' ? (
             <div key={i} className="self-end max-w-[85%] rounded-2xl bg-zinc-900 dark:bg-white px-3 py-2 text-[14px] text-white dark:text-zinc-900 whitespace-pre-wrap">{m.content}</div>
@@ -489,7 +588,7 @@ function Me() {
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 px-3 divide-y divide-zinc-900/5 dark:divide-white/10">
           <button type="button" onClick={() => navigate('/backend', { state: { from: '/me' } })} className={`${row} w-full`}>
             <span>{t('mobile.me.backend')}</span>
-            <span className="text-[14px] text-zinc-500">{t('mobile.me.backendNone')} ›</span>
+            <span className="text-[14px] text-zinc-500 truncate ml-3">{getBackendUrl().replace(/^https?:\/\//, '') || t('mobile.me.backendNone')} ›</span>
           </button>
           <label className={row}>
             <span>{t('mobile.me.lang')}</span>
@@ -542,6 +641,7 @@ function Shell() {
   if (loading) return <div className="h-full flex items-center justify-center text-zinc-400">…</div>;
   return (
     <div className="tb-ios-root h-full bg-zinc-100 dark:bg-zinc-950">
+      <FollowOuterTab />
       <Routes>
         <Route path="/welcome" element={<Welcome />} />
         <Route path="/market" element={<Market />} />
@@ -555,18 +655,24 @@ function Shell() {
   );
 }
 
-export default function MarketApp() {
+/**
+ * embed：连了后端时由外层原生壳传入 { tab: 'market' | 'me' }。
+ * 底部标签由外层统一显示；列表里多出自己的智能体，在这里直接对话，不花积分。
+ */
+export default function MarketApp({ embed = null } = {}) {
   return (
-    <MemoryRouter initialEntries={[isOnboarded() ? '/market' : '/welcome']}>
-      <ThemeProvider>
-        <LangProvider>
-          <CurrencyProvider>
-            <AuthProvider>
-              <Shell />
-            </AuthProvider>
-          </CurrencyProvider>
-        </LangProvider>
-      </ThemeProvider>
-    </MemoryRouter>
+    <EmbedContext.Provider value={embed}>
+      <MemoryRouter initialEntries={[embed ? (embed.tab === 'me' ? '/me' : '/market') : (isOnboarded() ? '/market' : '/welcome')]}>
+        <ThemeProvider>
+          <LangProvider>
+            <CurrencyProvider>
+              <AuthProvider>
+                <Shell />
+              </AuthProvider>
+            </CurrencyProvider>
+          </LangProvider>
+        </ThemeProvider>
+      </MemoryRouter>
+    </EmbedContext.Provider>
   );
 }

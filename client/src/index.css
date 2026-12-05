@@ -1576,11 +1576,23 @@ html.tb-ios .tb-ios-composer {
 html.tb-ios .tb-app-shell {
   padding-top: max(0.35rem, env(safe-area-inset-top));
 }
+/* 连了后端：完整版下面有一条「工作台 / 市场」标签栏，底部安全区由它让 */
+html.tb-ios .tb-native-work .tb-app-shell--web {
+  padding-bottom: 0.35rem;
+}
+/* 市场详情页的输入栏在底部标签栏上面，不用再让底部安全区 */
+html.tb-ios .tb-native-market .tb-ios-composer {
+  padding-bottom: 0.5rem;
+}
 html.tb-ios .tb-app-shell .tb-ios-screen {
   padding-top: 0.75rem;
 }
 @media (max-width: 767px) {
   html.tb-ios .tb-app-shell--web > .tb-app-sidebar {
     top: max(0.35rem, env(safe-area-inset-top));
+  }
+  /* 抽屉侧栏不盖住底部标签栏 */
+  html.tb-ios .tb-native-work .tb-app-shell--web > .tb-app-sidebar {
+    bottom: calc(3.25rem + max(0.5rem, env(safe-area-inset-bottom)));
   }
 }

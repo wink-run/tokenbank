@@ -28,7 +28,13 @@ if (native && !hasBackend()) {
   import('./mobile/MarketApp').then(({ default: MarketApp }) => root.render(<MarketApp />));
 } else {
   // Docker / CLI / 已配后端的 iOS App：先挂上资产管理与命令行智能体的 bridge，再渲染（桌面版直接跳过）
-  Promise.all([import('./App'), installWebBridge()]).then(([{ default: App }]) => {
-    root.render(<App />);
+  // App 走公网/蜂窝到后端，1.5 秒常常不够；超时就没有资产和智能体接口
+  Promise.all([
+    import('./App'),
+    installWebBridge(native ? { timeoutMs: 8000 } : undefined),
+    native ? import('./mobile/NativeShell') : null,
+  ]).then(([{ default: App }, , shell]) => {
+    // iOS App 底部多一栏「工作台 / 市场」，可以随时回到智能体市场
+    root.render(shell ? <shell.default App={App} /> : <App />);
   });
 }
