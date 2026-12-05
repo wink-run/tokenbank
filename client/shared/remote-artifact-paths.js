@@ -16,27 +16,37 @@ function pathBasename(full) {
   return parts.length ? parts[parts.length - 1] : full;
 }
 
+const PATH_EDGE = '[\\p{L}\\p{N}._/\\\\-]';
+
+/**
+ * 一次换完。文件名必须唯一，并且是一整段路径的最后一段。
+ * 同名两个文件、或只是更长文件名的前缀，都不换。
+ */
 function swapRemoteArtifactPaths(text, artifacts) {
-  let s = String(text || '');
+  const byName = new Map();
   for (const file of artifacts || []) {
     const url = String(file && file.url || '');
     const name = String(file && file.name || '');
     if (!artifactUrlOk(url) || !name) continue;
-    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    // 盘符前不能是字母，避免把 https:// 里的 s:/ 再拼一次
-    const re = new RegExp(
-      '(?:~/|/(?:Users|home|tmp|var|opt|private|Volumes)|(?<![A-Za-z])[A-Za-z]:[\\\\/])[^\\s`\'"<>|]*?' + esc,
-      'g',
-    );
-    s = s.replace(re, url);
-    // 相对路径如 outputs/成片.mp4。前面已是中转地址时不再改。
-    const rel = new RegExp(
-      '(?<![:/\\w])(?:\\.{1,2}[\\\\/])?(?:[^\\s`\'"<>|\\\\/]+[\\\\/])+' + esc,
-      'g',
-    );
-    s = s.replace(rel, (raw) => (raw.includes('://') || raw.includes('/media/agent/') ? raw : url));
+    if (byName.has(name) && byName.get(name) !== url) byName.set(name, null);
+    else if (!byName.has(name)) byName.set(name, url);
   }
-  return s;
+  const names = [...byName.keys()].filter((name) => byName.get(name)).sort((a, b) => b.length - a.length);
+  if (!names.length) return String(text || '');
+  const nameAlt = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  // 目录名只含路径字符。前面的中文标点不能被卷进路径。
+  const seg = '[\\p{L}\\p{N}._-]+';
+  const prefix = '(?:~/|/(?:Users|home|tmp|var|opt|private|Volumes)/|(?<![A-Za-z])[A-Za-z]:[\\\\/])';
+  const re = new RegExp(
+    `(?<!${PATH_EDGE})(?:${prefix}(?:${seg}[/\\\\])*|(?:${seg}[/\\\\])+)?(?:${nameAlt})(?!${PATH_EDGE})`,
+    'gu',
+  );
+  return String(text || '').replace(re, (hit) => {
+    const norm = hit.replace(/\\/g, '/');
+    if (norm.includes('://') || norm.includes('/media/agent/')) return hit;
+    const base = norm.split('/').pop();
+    return byName.get(base) || hit;
+  });
 }
 
 export function presentRemoteAgentText(text, artifacts) {

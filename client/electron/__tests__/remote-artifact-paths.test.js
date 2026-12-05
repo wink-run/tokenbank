@@ -37,6 +37,20 @@ test('relative output path becomes the proxy url and stays stable', async () => 
   ]), out);
 });
 
+test('a longer filename or a second file with the same name is not retargeted', async () => {
+  const { presentRemoteAgentText } = await load();
+  const urlA = 'https://tokenbank.wink.run/media/agent/at-1/preview.png';
+  const urlB = 'https://tokenbank.wink.run/media/agent/at-2/preview.png';
+  const longer = presentRemoteAgentText('留下 /tmp/pelican.svg.bak', [{ name: 'pelican.svg', url: URL }]);
+  assert.equal(longer, '留下 pelican.svg.bak');
+  const ambiguous = presentRemoteAgentText('/tmp/a/preview.png', [
+    { name: 'preview.png', url: urlA },
+    { name: 'preview.png', url: urlB },
+  ]);
+  assert.equal(ambiguous, 'preview.png');
+  assert.equal(ambiguous.includes('http'), false);
+});
+
 test('unrelayed lessor path keeps only the file name', async () => {
   const { presentRemoteAgentText } = await load();
   const out = presentRemoteAgentText(`写入 ${LOCAL}`, []);

@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 
 const {
+  replaceExactPaths,
   resolveConsumerKey,
   contributeSessionKey,
   isContributeSessionKey,
@@ -175,4 +176,53 @@ test('snapshot delivers a new image even when the reply never names it', () => {
   const same = collectWorkspaceArtifacts(root, '没有新文件', Date.now(), again);
   assert.equal(same.some((a) => a.name === cover), false);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('session temp image is delivered even when the reply never names it', () => {
+  const { sessionTempDir } = require('../workspace-sandbox');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-art-'));
+  const before = snapshotWorkspace(root);
+  const tmp = sessionTempDir(root);
+  fs.mkdirSync(tmp, { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'xueye_ink.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const arts = collectWorkspaceArtifacts(root, '图画好了', Date.now(), before);
+  assert.ok(arts.some((a) => a.name === 'xueye_ink.png' && a.mime === 'image/png'));
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('a fresh image named in tmp is delivered; an old image and a text file are not', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-art-'));
+  const stamp = Date.now();
+  const fresh = path.join(os.tmpdir(), `tb-fresh-${stamp}.png`);
+  const old = path.join(os.tmpdir(), `tb-old-${stamp}.png`);
+  const note = path.join(os.tmpdir(), `tb-note-${stamp}.txt`);
+  fs.writeFileSync(fresh, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  fs.writeFileSync(old, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  fs.writeFileSync(note, 'secret');
+  const past = new Date(Date.now() - 60_000);
+  fs.utimesSync(old, past, past);
+  const started = Date.now() - 1000;
+  const arts = collectWorkspaceArtifacts(root, `看 ${fresh}\n还有 ${old}\n以及 ${note}`, started);
+  const names = arts.map((a) => a.name);
+  assert.ok(names.includes(path.basename(fresh)));
+  assert.equal(names.includes(path.basename(old)), false);
+  assert.equal(names.includes(path.basename(note)), false);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.unlinkSync(fresh);
+  fs.unlinkSync(old);
+  fs.unlinkSync(note);
+});
+
+test('path replacement keeps the whole token and does not retarget a second time', () => {
+  const once = replaceExactPaths('图 /tmp/a.png.bak 和 /tmp/a.png', [
+    ['/tmp/a.png', '/proj/assets/a.png'],
+    ['assets/a.png', '/should-not'],
+  ]);
+  assert.equal(once, '图 /tmp/a.png.bak 和 /proj/assets/a.png');
+  const clash = replaceExactPaths('看 assets/a.png', [
+    ['assets/a.png', '/one'],
+    ['assets/a.png', '/two'],
+  ]);
+  assert.equal(clash, '看 assets/a.png');
 });

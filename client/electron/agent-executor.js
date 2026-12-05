@@ -26,6 +26,30 @@ function readCursorCliModelLabel() {
   }
 }
 
+/**
+ * 把拉回来的文件按对面的相对路径放进本机项目。
+ * 相对路径必须落在项目里，临时目录的文件不放进来。
+ */
+function placeInProject(root, rel, src) {
+  if (!root || !rel || !src || !fs.existsSync(src)) return '';
+  const norm = String(rel).replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!norm || norm.startsWith('/') || /^[A-Za-z]:/.test(norm)) return '';
+  const parts = norm.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..')) return '';
+  let base;
+  try { base = fs.realpathSync(root); } catch { return ''; }
+  const dest = path.resolve(base, ...parts);
+  const back = path.relative(base, dest);
+  if (!back || back.startsWith('..') || path.isAbsolute(back)) return '';
+  try {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+  } catch {
+    return '';
+  }
+  return dest;
+}
+
 /** 短随机 id（不用 nanoid：该包在 Vite 树里是 devDep，打进 asar 会缺模块导致打包版起不来） */
 function nanoid(size = 8) {
   return crypto.randomBytes(Math.ceil(size / 2)).toString('hex').slice(0, size);
@@ -1365,22 +1389,43 @@ class AgentExecutor extends EventEmitter {
 
   /**
    * 跑在别的设备上的任务做完了：产出文件 10MB 以内自动经设备通道拉回本机，大的列着等点了再拉。
-   * 拉到的写进结果的 files（name、size、path），没拉的标 pending 或写原因。
+   * 能放进本机项目的，按原来的相对路径写进去。正文里对面的路径换成这台电脑上的路径。
    */
   async _pullMeshOutputs(taskId) {
+    if (!this._meshPulling) this._meshPulling = new Set();
+    if (this._meshPulling.has(taskId)) return this._meshPullWait?.get(taskId);
+    if (!this._meshPullWait) this._meshPullWait = new Map();
+    this._meshPulling.add(taskId);
+    const job = this._pullMeshOutputsNow(taskId);
+    this._meshPullWait.set(taskId, job);
+    try {
+      return await job;
+    } finally {
+      this._meshPulling.delete(taskId);
+      this._meshPullWait.delete(taskId);
+      try { this._finishHeldMesh(taskId); } catch { /* 状态补不上不影响文件 */ }
+    }
+  }
+
+  async _pullMeshOutputsNow(taskId) {
     const files = require('./mesh/files');
     const glue = require('./mesh/glue');
     const parsed = glue.parseMeshTaskId(taskId);
     if (!parsed) return;
-    const row = this._getDb().prepare('SELECT result FROM agent_tasks WHERE id = ?').get(taskId);
+    const row = this._getDb().prepare('SELECT result, context FROM agent_tasks WHERE id = ?').get(taskId);
     let result = {};
+    let ctx = {};
     try { result = row?.result ? JSON.parse(row.result) : {}; } catch { result = {}; }
+    try { ctx = row?.context ? JSON.parse(row.context) : {}; } catch { ctx = {}; }
     const remote = Array.isArray(result.remoteFiles) ? result.remoteFiles : [];
     if (!remote.length) return;
+    const workingDir = String(ctx.workingDir || '');
     const have = new Map((result.files || []).map((f) => [f.token, f]));
     const out = [];
+    const replacements = [];
     for (const entry of remote) {
       const cur = have.get(entry.token) || { token: entry.token, name: entry.name, size: entry.size, rel: entry.rel || '' };
+      if (entry.rel) cur.rel = entry.rel;
       if (!cur.path && Number(entry.size) <= files.AUTO_PULL_BYTES) {
         try {
           const got = await glue.pullFile({ deviceId: parsed.deviceId, entry, destDir: files.inboxDir(taskId) });
@@ -1389,6 +1434,16 @@ class AgentExecutor extends EventEmitter {
       } else if (!cur.path) {
         cur.pending = true;   // 大文件：点了再拉
       }
+      if (cur.path && workingDir && cur.rel) {
+        const placed = placeInProject(workingDir, cur.rel, cur.path);
+        if (placed) cur.path = placed;
+      }
+      if (cur.path) {
+        for (const alias of require('./contribute-session').pathAliases(entry.origin || '')) {
+          replacements.push([alias, cur.path]);
+        }
+        if (cur.rel && cur.rel.includes('/')) replacements.push([cur.rel, cur.path]);
+      }
       out.push(cur);
     }
     // 输出末尾写一段「产出文件」：游乐场、父任务、tb_task_status 拿到的结果里都能看到文件在哪
@@ -1396,10 +1451,26 @@ class AgentExecutor extends EventEmitter {
     const lines = out.map((f) => (f.path ? `- ${f.name} → ${f.path}`
       : f.pending ? `- ${f.name}（${mb(f.size)}，还在那台设备上，任务详情里点「下载到本机」）`
         : `- ${f.name}：没拉回来（${f.error || '原因不明'}）`));
-    const note = `\n\n产出文件（从 ${glue.parseMeshTaskId(taskId)?.deviceId ? (result.device || '那台设备') : '那台设备'} 拉回本机）：\n${lines.join('\n')}`;
-    const base = String(result.output || '').split('\n\n产出文件（')[0];
-    this.setTaskResultExtra(taskId, { files: out, output: base + note, summary: base + note });
+    const note = `\n\n产出文件（从 ${result.device || '那台设备'} 拉回本机）：\n${lines.join('\n')}`;
+    let base = String(result.output || '').split('\n\n产出文件（')[0];
+    base = require('./contribute-session').replaceExactPaths(base, replacements);
+    this.setTaskResultExtra(taskId, { files: out, output: base + note, summary: base + note, outputsReady: true });
     return out;
+  }
+
+  /** 文件拉完（或确认没有文件）之后，才把任务标成对面报的终态 */
+  _finishHeldMesh(taskId) {
+    const db = this._getDb();
+    const row = db.prepare('SELECT result FROM agent_tasks WHERE id = ?').get(taskId);
+    if (!row) return;
+    let result = {};
+    try { result = row.result ? JSON.parse(row.result) : {}; } catch { return; }
+    const held = result.heldStatus;
+    if (!held || !['completed', 'failed', 'cancelled'].includes(held)) return;
+    delete result.heldStatus;
+    result.outputsReady = true;
+    db.prepare('UPDATE agent_tasks SET status = ?, result = ?, completed_at = COALESCE(completed_at, ?) WHERE id = ?')
+      .run(held, JSON.stringify(result), Date.now(), taskId);
   }
 
   /** 手动拉一个大的产出文件（界面上点「下载到本机」）。跨设备走设备通道，外部智能体走它留下的地址 */
@@ -1414,7 +1485,14 @@ class AgentExecutor extends EventEmitter {
     const entry = (result.remoteFiles || []).find((f) => f.token === token);
     if (!entry) throw new Error('没有这个文件');
     const got = await glue.pullFile({ deviceId: parsed.deviceId, entry, destDir: files.inboxDir(taskId) });
-    const list = (result.files || []).map((f) => (f.token === token ? { ...f, path: got.path, pending: false, error: undefined } : f));
+    let local = got.path;
+    try {
+      const ctxRow = this._getDb().prepare('SELECT context FROM agent_tasks WHERE id = ?').get(taskId);
+      const ctx = ctxRow?.context ? JSON.parse(ctxRow.context) : {};
+      const placed = placeInProject(ctx.workingDir, entry.rel, got.path);
+      if (placed) local = placed;
+    } catch { /* 放不进项目就留在收件箱 */ }
+    const list = (result.files || []).map((f) => (f.token === token ? { ...f, path: local, pending: false, error: undefined } : f));
     this.setTaskResultExtra(taskId, { files: list });
     return { path: got.path, size: got.size };
   }
@@ -1524,12 +1602,17 @@ class AgentExecutor extends EventEmitter {
     if (!row) return true;
     let prev = {};
     try { prev = row.result ? JSON.parse(row.result) : {}; } catch { prev = {}; }
+    // 正在把文件拉回这台电脑，不要用对面的正文把已经换好的路径盖掉
+    if (this._meshPulling?.has(taskId)) return 'hold';
     // 标过「失联」的：那台设备回来了，用真实结果补上；其它终态不再改
     if (TERMINAL.includes(row.status) && !prev.lost) return true;
     if (prev.lost) { delete prev.lost; delete prev.lostReason; }
     const prevText = String(prev.summary || prev.output || '');
-    // 这一包没带正文时留着上一包，避免空 output 把已经拼好的回复清掉
-    const text = incoming.trim().length >= prevText.trim().length ? incoming : prevText;
+    // 文件已经拉回本机时，保留换成了本机路径的正文
+    const text = prev.outputsReady
+      ? prevText
+      : (incoming.trim().length >= prevText.trim().length ? incoming : prevText);
+    const incomingFiles = Array.isArray(resp.metadata?.mesh_files) ? resp.metadata.mesh_files : [];
     const result = {
       ...prev,
       output: text,
@@ -1538,8 +1621,14 @@ class AgentExecutor extends EventEmitter {
       remoteHarness: resp.metadata?.harness_id || prev.remoteHarness || null,
       remoteSteps: Number.isFinite(resp.step_count) ? resp.step_count : (prev.remoteSteps ?? null),
       // 那台设备的产出文件清单（文件还在那台，按需拉）
-      ...(Array.isArray(resp.metadata?.mesh_files) ? { remoteFiles: resp.metadata.mesh_files } : {}),
+      ...(incomingFiles.length ? { remoteFiles: incomingFiles } : {}),
     };
+    // 清单还没拉回本机之前，先别报完成。否则调用方拿到的还是对面的路径
+    if (TERMINAL.includes(status) && incomingFiles.length && !prev.outputsReady) {
+      result.heldStatus = status;
+      db.prepare("UPDATE agent_tasks SET status = 'running', result = ? WHERE id = ?").run(JSON.stringify(result), taskId);
+      return 'hold';
+    }
     if (TERMINAL.includes(status)) {
       const error = status === 'completed' ? null : (resp.error?.message || text || status);
       db.prepare('UPDATE agent_tasks SET status = ?, result = ?, error = ?, completed_at = ? WHERE id = ?')
@@ -1615,7 +1704,7 @@ class AgentExecutor extends EventEmitter {
         lastError = e.message || lastError;
         noteOnce(`查询出错：${e.message}`);
       }
-      if (terminal) {
+      if (terminal === true || terminal === 'hold') {
         // 产出文件：小的先拉回本机，再通知（等着它的父任务拿到的结果里就有本机路径）
         try { await this._pullMeshOutputs(taskId); } catch (e) { console.warn('[mesh] 拉产出文件失败：', e.message); }
         try { this._notifyTaskTerminal(taskId, await this.getTaskStatus(taskId)); } catch { /* 行没了 */ }
@@ -2583,6 +2672,7 @@ class AgentExecutor extends EventEmitter {
       sessionKey = null,
       sessionInstanceId = null,
       stdinPayload = null,
+      isolateTemp = false,
     } = options;
 
     const cliCfg = AGENT_CLI[gatewayAgentId] || {};
@@ -2654,14 +2744,17 @@ class AgentExecutor extends EventEmitter {
       try {
         const { isContributeSessionKey } = require('./contribute-session');
         const confine = options.clientId === 'contribute' || isContributeSessionKey(options.sessionKey);
-        if (confine) {
-          // 会话目录太长。Claude 的临时路径超过 44 字节就会去打开共用的 claude-<uid>，沙箱会拒绝。
+        // 跨设备执行也把临时目录钉在这一单上。否则成图落在系统 /tmp，调用方拿不到。
+        if (confine || isolateTemp) {
           const scratch = require('./workspace-sandbox').sessionTempDir(resolvedCwd);
-          try { fs.mkdirSync(scratch, { recursive: true, mode: 0o700 }); } catch { /* 沙箱里再试 */ }
+          try { fs.mkdirSync(scratch, { recursive: true, mode: 0o700 }); } catch { /* 建不了就仍用系统临时目录 */ }
           spawnEnv.TMPDIR = scratch;
           spawnEnv.TMP = scratch;
           spawnEnv.TEMP = scratch;
           spawnEnv.CLAUDE_CODE_TMPDIR = scratch;
+        }
+        if (confine) {
+          // 会话目录太长。Claude 的临时路径超过 44 字节就会去打开共用的 claude-<uid>，沙箱会拒绝。
           const wrapped = require('./workspace-sandbox').wrapConfinedSpawn({
             executable,
             args,

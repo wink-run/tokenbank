@@ -259,10 +259,6 @@ def _artifact_from_ref(item: dict, resolver=None) -> dict | None:
     }
 
 
-# 文件名两侧。斜杠也算，避免把已经写进中转地址里的文件名再换一次。
-_NAME_EDGE = r"[0-9A-Za-z\u4e00-\u9fff._/\-]"
-
-
 def _dir_tokens(local: str) -> tuple[set, set]:
     """成品所在目录。带斜杠的可整段替换；只有文件夹名的只拿掉代码块里的那一处。"""
     raw = str(local or "").replace("\\", "/").rstrip("/")
@@ -286,18 +282,10 @@ def _nfc(text: str) -> str:
     return unicodedata.normalize("NFC", str(text or ""))
 
 
-def _replace_filename_token(text: str, name: str, url: str) -> str:
-    """单独出现的成品文件名也换成中转地址。雇佣方打不开出租方磁盘上的文件名。"""
-    pat = re.compile(r"(?<!" + _NAME_EDGE + r")" + re.escape(_nfc(name)) + r"(?!" + _NAME_EDGE + r")")
-    return pat.sub(url, _nfc(text))
-
-
 def _strip_local_dirs(text: str, paths: set, names: set) -> str:
-    """目录不是可打开的地址。绝对路径和代码块里的文件夹名都去掉。"""
-    out = text
-    for path in sorted(paths, key=len, reverse=True):
-        if path:
-            out = out.replace(path, "")
+    """目录不是可打开的地址。只拿掉整段目录，不拆开更长的路径。"""
+    mapping = {path: "" for path in paths if path}
+    out = _replace_exact(text, mapping)
 
     def _is_dir(body: str) -> bool:
         token = body.strip().strip("`").replace("\\", "/").rstrip("/")
@@ -315,12 +303,97 @@ def _strip_local_dirs(text: str, paths: set, names: set) -> str:
     return out
 
 
+_EDGE = r"[\w./\\-]"
+
+
+def _path_aliases(local: str) -> list[str]:
+    """同一份文件的几种写法，不把别的路径算进来。"""
+    raw = _nfc(local).replace("\\", "/")
+    found: list[str] = []
+
+    def add(item: str) -> None:
+        if item and item not in found:
+            found.append(item)
+
+    add(raw)
+    if raw.startswith("/private/tmp/"):
+        add("/tmp/" + raw[len("/private/tmp/"):])
+    elif raw.startswith("/tmp/"):
+        add("/private/tmp/" + raw[len("/tmp/"):])
+    home = re.match(r"^/(?:Users|home)/[^/]+(/.*)?$", raw)
+    if home:
+        add("~" + (home.group(1) or ""))
+    return found
+
+
+def _claim(mapping: dict, token: str, url: str) -> None:
+    """同一段只能指向一个地址。第二次指向别处就作废，宁可不换。"""
+    key = _nfc(token).replace("\\", "/")
+    if not key or not url or key == url:
+        return
+    prev = mapping.get(key, "")
+    if prev is None:
+        return
+    if prev and prev != url:
+        mapping[key] = None
+        return
+    mapping[key] = url
+
+
+def _replace_exact(text: str, mapping: dict) -> str:
+    """一次换完。两侧必须是路径边界，换进去的文字不再参与匹配。"""
+    keys = [key for key, url in mapping.items() if key and url is not None]
+    if not keys:
+        return text
+    forms = []
+    lookup = {}
+    for key in sorted(keys, key=len, reverse=True):
+        forms.append(key)
+        lookup[key] = mapping[key]
+        win = key.replace("/", "\\")
+        if win != key:
+            forms.append(win)
+            lookup[win] = mapping[key]
+    alt = "|".join(re.escape(item) for item in forms)
+    pat = re.compile(rf"(?<!{_EDGE})(?:{alt})(?!{_EDGE})")
+
+    def repl(match: re.Match) -> str:
+        return lookup.get(match.group(0), match.group(0))
+
+    return pat.sub(repl, text)
+
+
+def _replace_unlocated_names(text: str, names: dict) -> str:
+    """没有本机路径的旧结果：只按「整段路径的最后一段正好是这个唯一文件名」来换。"""
+    if not names:
+        return text
+    ordered = sorted(names, key=len, reverse=True)
+    name_alt = "|".join(re.escape(name) for name in ordered)
+    # 目录名只含路径字符。标点留在句子里，不能被算进路径。
+    seg = r"[\w.-]+"
+    prefix = (
+        r"(?:~/"
+        r"|/(?:Users|home|tmp|var|opt|private|Volumes)/"
+        r"|(?<![A-Za-z])[A-Za-z]:[\\/])"
+    )
+    pat = re.compile(
+        rf"(?<!{_EDGE})(?:{prefix}(?:{seg}[\\/])*|(?:{seg}[\\/])+)(?:{name_alt})(?!{_EDGE})"
+    )
+
+    def repl(match: re.Match) -> str:
+        raw = match.group(0).replace("\\", "/")
+        if "://" in raw or "/media/agent/" in raw:
+            return match.group(0)
+        base = raw.rsplit("/", 1)[-1]
+        return names.get(base) or match.group(0)
+
+    return pat.sub(repl, text)
+
+
 def rewrite_artifact_paths(text: str, artifacts: list) -> str:
-    """把正文中的出租方路径换成已发布的中转地址。远程雇佣不能留下本机路径。"""
+    """正文里的出租方路径换成中转地址。只换整段，且一段只对应一个文件。"""
     out = _nfc(text)
-    dir_paths: set[str] = set()
-    dir_names: set[str] = set()
-    named = []
+    ready = []
     for art in artifacts or []:
         if not isinstance(art, dict):
             continue
@@ -328,35 +401,48 @@ def rewrite_artifact_paths(text: str, artifacts: list) -> str:
         name = _nfc(art.get("name") or "")
         if not url or not name:
             continue
-        local = _nfc(art.get("local") or "")
-        if local:
-            out = out.replace(local, url)
-            # 正文里常写工作目录下的相对路径，如 outputs/成片.mp4
-            parts = [p for p in local.replace("\\", "/").split("/") if p]
-            for i in range(1, len(parts) - 1):
-                rel = "/".join(parts[i:])
-                if rel:
-                    out = out.replace(rel, url)
-            paths, names = _dir_tokens(local)
-            dir_paths.update(paths)
-            dir_names.update(names)
-        pat = re.compile(_PATH_PREFIX + r"[^\s`'\"<>|]*?" + re.escape(name))
-        out = pat.sub(url, out)
-        # 至少带一层目录。已经换成的中转地址不再改。
-        rel_pat = re.compile(
-            r"(?<![:/\w])(?:\.{1,2}[\\/])?(?:[^\s`'\"<>|\\/]+[\\/])+" + re.escape(name)
-        )
-
-        def _keep_url(match: re.Match, repl: str = url) -> str:
-            raw = match.group(0)
-            if "://" in raw or "/media/agent/" in raw:
-                return raw
-            return repl
-
-        out = rel_pat.sub(_keep_url, out)
-        named.append((name, url))
-    for name, url in named:
-        out = _replace_filename_token(out, name, url)
+        ready.append((name, url, _nfc(art.get("local") or "").replace("\\", "/")))
+    exact: dict[str, str | None] = {}
+    suffixes: dict[str, str | None] = {}
+    bare: dict[str, str | None] = {}
+    no_local: dict[str, str | None] = {}
+    dir_paths: set[str] = set()
+    dir_names: set[str] = set()
+    for name, url, local in ready:
+        _claim(bare, name, url)
+        if not local:
+            _claim(no_local, name, url)
+            continue
+        for alias in _path_aliases(local):
+            _claim(exact, alias, url)
+            if alias.startswith("./"):
+                continue
+            if not alias.startswith("/") and not alias.startswith("~") and not re.match(r"^[A-Za-z]:/", alias):
+                _claim(exact, "./" + alias, url)
+        parts = [p for p in local.split("/") if p and p not in (".", "..")]
+        for i in range(1, len(parts) - 1):
+            rel = "/".join(parts[i:])
+            _claim(suffixes, rel, url)
+            _claim(suffixes, "./" + rel, url)
+        paths, names = _dir_tokens(local)
+        dir_paths.update(paths)
+        for alias in _path_aliases(local):
+            parent = alias.rsplit("/", 1)[0] if "/" in alias else ""
+            if parent and parent not in ("~",):
+                dir_paths.add(parent)
+        dir_names.update(names)
+    for rel, url in suffixes.items():
+        if url:
+            _claim(exact, rel, url)
+    for name, url in bare.items():
+        if url:
+            _claim(exact, name, url)
+    located = {name for name, _url, local in ready if local}
+    for name in list(no_local):
+        if name in located or bare.get(name) is None:
+            no_local[name] = None
+    out = _replace_exact(out, exact)
+    out = _replace_unlocated_names(out, {name: url for name, url in no_local.items() if url})
     if dir_paths or dir_names:
         out = _strip_local_dirs(out, dir_paths, dir_names)
     return out

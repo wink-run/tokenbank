@@ -138,10 +138,29 @@ function collectMeshOutputs(executor, taskId, workingDir, before) {
     try {
       if (done) {
         const files = require('./mesh/files');
-        const changed = require('./contribute-session').listChangedFiles(workingDir, before, { max: 50 });
+        const session = require('./contribute-session');
+        const changed = session.listChangedFiles(workingDir, before, { max: 50 });
+        // 正文里点名、写在 /tmp 的图。目录对照看不到工作目录外面的文件
+        let text = String(task?.result?.output || task?.result?.summary || '');
+        if (!text.trim() && Array.isArray(task?.steps)) {
+          try { text = require('./agent-executor').textFromMeshSteps(task.steps); } catch { /* 没有步骤就只靠目录对照 */ }
+        }
+        const named = session.mentionedTempOutputs(text, Number(task?.started_at) || Number(task?.created_at) || 0);
+        const seen = new Set(changed.map((f) => f.path));
+        const all = changed.slice();
+        for (const f of named) {
+          if (seen.has(f.path)) continue;
+          seen.add(f.path);
+          all.push(f);
+        }
         const list = [];
-        for (const f of changed) {
-          try { list.push({ ...(await files.offerFile(f.path, { taskId })), rel: path.relative(workingDir, f.path) }); } catch { /* 读不了就跳过 */ }
+        for (const f of all) {
+          try {
+            const relRaw = path.relative(workingDir, f.path);
+            // 临时目录在项目外，不能按相对路径写进调用方的项目
+            const rel = relRaw && !relRaw.startsWith('..') && !path.isAbsolute(relRaw) ? relRaw.split(path.sep).join('/') : '';
+            list.push({ ...(await files.offerFile(f.path, { taskId })), rel, origin: f.path });
+          } catch { /* 读不了就跳过 */ }
         }
         if (list.length) executor.setTaskResultExtra(taskId, { mesh_files: list });
       }
@@ -742,6 +761,8 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
       continueSession,
       cliSessionId: cliSessionId || undefined,
       workingDir,
+      // 别的设备派来的：临时文件写进这一单自己的目录，做完才能随结果交回去
+      isolateTemp: fromMesh,
       // 只有请求显式打开 stream 才边收边推。background 马上返回，不占着连接。
       stream: !!body.stream && !body.background,
       callContext: callContext || undefined,

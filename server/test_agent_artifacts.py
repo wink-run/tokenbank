@@ -49,6 +49,8 @@ def test_publish_rewrites_local_path():
     assert LOCAL not in rewritten
     assert "pelican_bicycle.png" not in rewritten.replace(url, "")
     assert "other.png" in rewritten
+    home = "~/.tokenbank/contribute-workspaces/app_claude-code/u1/pelican_bicycle.png"
+    assert rewrite_artifact_paths("图 " + home, stored) == "图 " + url
     # 旧客户端不带 localPath 时，仍按文件名收掉绝对路径
     bare = dict(stored[0])
     bare["local"] = ""
@@ -280,3 +282,53 @@ def test_publish_takes_cos_refs_without_reupload(tmp_path):
     assert stored[0]["kind"] == "file"
     assert not any(tmp_path.iterdir())
     assert public_artifacts(stored)[0]["size"] == 300 * 1024 * 1024
+
+
+def test_rewrite_tmp_and_private_tmp_alias():
+    """配图常落在 /tmp，macOS 上真实路径是 /private/tmp。两种写法都要换成调用方打得开的地址。"""
+    tmp = tempfile.mkdtemp(prefix="tb-art-")
+    local = "/private/tmp/tb-abc/xueye_ink.png"
+    stored = publish_agent_artifacts(
+        "task_tmp",
+        [{
+            "name": "xueye_ink.png",
+            "mime": "image/png",
+            "dataUrl": DATA,
+            "localPath": local,
+        }],
+        media_dir=Path(tmp),
+        origin="https://tokenbank.wink.run",
+    )
+    url = stored[0]["url"]
+    text = "图在 /tmp/tb-abc/xueye_ink.png ，也写了 " + local
+    rewritten = rewrite_artifact_paths(text, stored)
+    assert "/tmp/tb-abc" not in rewritten
+    assert "/private/tmp" not in rewritten
+    assert rewritten.count(url) == 2
+    # 更长的文件名、另一条绝对路径，不能被当成同一张图
+    kept = rewrite_artifact_paths(
+        "/private/tmp/tb-abc/xueye_ink.png.bak 和 /Users/other/xueye_ink.png",
+        stored,
+    )
+    assert kept == "/private/tmp/tb-abc/xueye_ink.png.bak 和 /Users/other/xueye_ink.png"
+
+
+def test_same_filename_is_not_guessed():
+    """两个成品同名时，不靠文件名猜。只有整段路径才换成各自的地址。"""
+    tmp = tempfile.mkdtemp(prefix="tb-art-")
+    stored = publish_agent_artifacts(
+        "task_same",
+        [
+            {"name": "preview.png", "mime": "image/png", "dataUrl": DATA, "localPath": "/work/a/preview.png"},
+            {"name": "preview.png", "mime": "image/png", "dataUrl": DATA, "localPath": "/work/b/preview.png"},
+        ],
+        media_dir=Path(tmp),
+        origin="https://tokenbank.wink.run",
+    )
+    assert len(stored) == 2
+    text = "单独写 preview.png ，甲 /work/a/preview.png ，乙 /work/b/preview.png"
+    rewritten = rewrite_artifact_paths(text, stored)
+    assert "preview.png ，甲" in rewritten
+    assert stored[0]["url"] in rewritten
+    assert stored[1]["url"] in rewritten
+    assert rewritten.index(stored[0]["url"]) < rewritten.index(stored[1]["url"])

@@ -3,6 +3,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const http = require('../agent-http');
 const routes = require('../agent-routes');
@@ -266,6 +269,48 @@ test('跑在其他设备上的任务做完：小文件自动拉回、大文件�
   } finally {
     executor._pollMeshTask = pollerOrig;
     glue.pullFile = pullOrig;
+  }
+}));
+
+test('拉回的图写进本机项目，正文里的临时路径换成这台电脑上的路径', () => withDb(async () => {
+  const glue = require('../mesh/glue');
+  const pollerOrig = executor._pollMeshTask;
+  const pullOrig = glue.pullFile;
+  executor._pollMeshTask = () => {};
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-mesh-proj-'));
+  const blob = Buffer.from('png');
+  glue.pullFile = async ({ entry, destDir }) => {
+    fs.mkdirSync(destDir, { recursive: true });
+    const dest = path.join(destDir, entry.name);
+    fs.writeFileSync(dest, blob);
+    return { path: dest, size: blob.length };
+  };
+  try {
+    executor.trackMeshTask('mesh:dev-e:t9', {
+      agentId: 'mine:claude-code@mini', device: 'mini', prompt: '出图', workingDir: project,
+    });
+    const held = executor._applyMeshResponse('mesh:dev-e:t9', {
+      status: 'completed', metadata: { mesh_device: 'mini', mesh_files: [
+        {
+          token: 'cccccccccc', name: 'xueye_ink.png', size: blob.length, sha256: 'x',
+          rel: 'assets/snow-poem/xueye_ink.png', origin: '/tmp/tb-art/xueye_ink.png',
+        },
+      ] },
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '图在 /tmp/tb-art/xueye_ink.png' }] }],
+    });
+    assert.equal(held, 'hold');
+    assert.equal((await executor.getTaskStatus('mesh:dev-e:t9')).status, 'running');
+    await executor._pullMeshOutputs('mesh:dev-e:t9');
+    const row = await executor.getTaskStatus('mesh:dev-e:t9');
+    const dest = path.join(project, 'assets', 'snow-poem', 'xueye_ink.png');
+    assert.equal(row.status, 'completed');
+    assert.equal(fs.readFileSync(dest, 'utf8'), 'png');
+    assert.match(row.result.output, new RegExp(dest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.doesNotMatch(row.result.output, /\/tmp\/tb-art\/xueye_ink\.png/);
+  } finally {
+    executor._pollMeshTask = pollerOrig;
+    glue.pullFile = pullOrig;
+    fs.rmSync(project, { recursive: true, force: true });
   }
 }));
 
