@@ -1,8 +1,11 @@
-// iOS App 连了 Docker 后端：底部固定「工作台 / 市场 / 我的」三栏。
-// 工作台是完整版，市场和我的是市场模式的页面；各只挂载一次，切换时隐藏不卸载，正在跑的对话和填了一半的内容不丢。
-import React, { Suspense, lazy, useState } from 'react';
+// iOS App 外壳：底部固定「智能体 / 工作台 / 我的」三栏，配没配后端都一样。
+// 智能体和我的是市场模式的页面；工作台连了后端是完整版，没连就在这一栏引导绑定后端。
+// 各栏只挂载一次，切换时隐藏不卸载，正在跑的对话和填了一半的内容不丢。
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { LangProvider, useLang } from '../store/lang';
 import TabBarView, { TAB_ICONS } from './TabBarView';
+import BackendSettings from './BackendSettings';
+import { getBackendUrl, probeBackend, reloadApp } from '../platform/native';
 
 const MarketApp = lazy(() => import('./MarketApp'));
 
@@ -11,8 +14,8 @@ function Bar({ tab, onSelect }) {
   return (
     <TabBarView
       tabs={[
+        { key: 'agents', label: t('mobile.tab.agents'), icon: TAB_ICONS.agents },
         { key: 'work', label: t('mobile.tab.work'), icon: TAB_ICONS.work },
-        { key: 'market', label: t('mobile.tab.market'), icon: TAB_ICONS.market },
         { key: 'me', label: t('mobile.tab.me'), icon: TAB_ICONS.me },
       ]}
       active={tab}
@@ -21,26 +24,118 @@ function Bar({ tab, onSelect }) {
   );
 }
 
-export default function NativeShell({ App }) {
-  const [tab, setTab] = useState('work');
-  const [marketOpened, setMarketOpened] = useState(false);
-  const select = (key) => {
-    if (key !== 'work') setMarketOpened(true);
-    setTab(key);
+/** 没连后端时的工作台：说明能解锁什么，下面直接填地址、测试、保存 */
+function WorkGuide() {
+  const { t } = useLang();
+  return (
+    <div className="tb-ios-root h-full overflow-y-auto bg-zinc-100 dark:bg-zinc-950">
+      <div className="tb-ios-screen px-4 pt-2 flex flex-col gap-2">
+        <h1 className="text-[28px] font-bold tracking-tight text-zinc-900 dark:text-zinc-100">{t('mobile.tab.work')}</h1>
+        <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 p-3">
+          <div className="text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">{t('mobile.work.guideTitle')}</div>
+          <div className="mt-1 text-[13px] text-zinc-500 dark:text-zinc-400">{t('mobile.work.guideDesc')}</div>
+        </div>
+      </div>
+      <BackendSettings embedded />
+    </div>
+  );
+}
+
+/** 刚在工作台绑定完后端的那次重载停在工作台，其余从「智能体」开始 */
+function startTab() {
+  try {
+    const v = sessionStorage.getItem('tb.startTab');
+    sessionStorage.removeItem('tb.startTab');
+    if (v === 'work') return 'work';
+  } catch { /* 用默认 */ }
+  return 'agents';
+}
+
+/** 键盘弹出时：WebView 自己缩小（resize: native），底部栏先藏起来，免得顶在键盘上面被误点 */
+function useKeyboardOpen() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let subs = [];
+    let alive = true;
+    import('@capacitor/keyboard').then(({ Keyboard }) => {
+      if (!alive) return;
+      Promise.all([
+        Keyboard.addListener('keyboardWillShow', () => { setOpen(true); document.documentElement.classList.add('tb-kb-open'); }),
+        Keyboard.addListener('keyboardWillHide', () => { setOpen(false); document.documentElement.classList.remove('tb-kb-open'); }),
+      ]).then((h) => { if (alive) subs = h; else h.forEach((x) => x.remove()); });
+    }).catch(() => { /* 网页里没有这个插件 */ });
+    return () => { alive = false; subs.forEach((x) => x.remove()); };
+  }, []);
+  return open;
+}
+
+/** 绑了后端却连不上：顶部一条提示，可以重试或去改地址。启动时和回到前台时各测一次 */
+function BackendBanner({ onEdit }) {
+  const { t } = useLang();
+  const [down, setDown] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const check = async (reloadIfBack) => {
+    setChecking(true);
+    const r = await probeBackend(getBackendUrl(), { timeoutMs: 6000 });
+    setChecking(false);
+    // 启动时没连上，bridge 没装好：连上了就整页重载，把资产和智能体接口接回来
+    if (r.ok && reloadIfBack) { reloadApp(); return; }
+    setDown(!r.ok);
   };
+  useEffect(() => {
+    check(false);
+    const onVis = () => { if (document.visibilityState === 'visible') check(false); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!down) return null;
+  let host = getBackendUrl();
+  try { host = new URL(host).host; } catch { /* 原样显示 */ }
+  return (
+    <div className="fixed left-3 right-3 z-50 top-[calc(env(safe-area-inset-top)+6px)] rounded-2xl bg-amber-50/95 dark:bg-amber-950/90 backdrop-blur border border-amber-200 dark:border-amber-800 shadow-lg px-3 py-2 flex items-center gap-2">
+      <div className="flex-1 min-w-0 text-[13px] text-amber-900 dark:text-amber-100">
+        <div className="font-medium">{t('mobile.backend.down')}</div>
+        <div className="text-[12px] opacity-75 truncate">{host}</div>
+      </div>
+      <button type="button" disabled={checking} onClick={() => check(true)} className="px-2.5 py-1 rounded-full text-[13px] font-medium text-amber-900 dark:text-amber-100 bg-amber-200/70 dark:bg-amber-800/70 disabled:opacity-50">
+        {checking ? '…' : t('mobile.chat.retry')}
+      </button>
+      <button type="button" onClick={() => { setDown(false); onEdit(); }} className="px-2.5 py-1 rounded-full text-[13px] font-medium text-amber-900 dark:text-amber-100">
+        {t('mobile.backend.edit')}
+      </button>
+    </div>
+  );
+}
+
+export default function NativeShell({ App = null }) {
+  const [tab, setTab] = useState(startTab);
+  // 智能体栏进了下一级（对话、登录、后端设置）：和系统 App 一样不显示底部栏
+  const [pushed, setPushed] = useState(false);
+  const keyboard = useKeyboardOpen();
+  // 工作台里点了「试一下」：切到智能体栏，由那边打开对话
+  useEffect(() => {
+    const go = () => setTab('agents');
+    window.addEventListener('tb:open-agent', go);
+    return () => window.removeEventListener('tb:open-agent', go);
+  }, []);
+  const hide = (on) => (on ? undefined : { display: 'none' });
+  const hideBar = keyboard || (tab !== 'work' && pushed);
   return (
     <div className="h-full flex flex-col">
-      <div className="tb-native-work flex-1 min-h-0" style={tab === 'work' ? undefined : { display: 'none' }}>
-        <App />
+      <div className="tb-native-market flex-1 min-h-0" style={hide(tab !== 'work')}>
+        <Suspense fallback={null}>
+          <MarketApp tab={tab === 'work' ? null : tab} onPushed={setPushed} />
+        </Suspense>
       </div>
-      {marketOpened && (
-        <div className="tb-native-market flex-1 min-h-0" style={tab === 'work' ? { display: 'none' } : undefined}>
-          <Suspense fallback={null}>
-            <MarketApp embed={{ tab: tab === 'work' ? null : tab }} />
-          </Suspense>
-        </div>
+      <div className="tb-native-work flex-1 min-h-0" style={hide(tab === 'work')}>
+        {App ? <App /> : <LangProvider><WorkGuide /></LangProvider>}
+      </div>
+      {!hideBar && <LangProvider><Bar tab={tab} onSelect={setTab} /></LangProvider>}
+      {App && (
+        <LangProvider>
+          <BackendBanner onEdit={() => { setTab('me'); window.dispatchEvent(new Event('tb:open-backend')); }} />
+        </LangProvider>
       )}
-      <LangProvider><Bar tab={tab} onSelect={select} /></LangProvider>
     </div>
   );
 }

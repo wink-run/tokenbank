@@ -5488,7 +5488,7 @@ export default function Providers() {
 
       {/* Header：与资源页同构（标题 + 副标题 + 下划线 Tab） */}
       <div>
-        <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50 tracking-tight">{t('providers.title')}</h1>
+        <h1 className="tb-page-title text-xl font-semibold text-zinc-900 dark:text-zinc-50 tracking-tight">{t('providers.title')}</h1>
         <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
           {t('providers.subtitle')}
         </p>

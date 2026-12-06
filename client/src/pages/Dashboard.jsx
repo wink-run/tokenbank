@@ -711,7 +711,7 @@ export default function Dashboard() {
       {/* 头部：标题 + 时间胶囊；下一行设备胶囊（每台带请求数），窄屏一行左右滑 */}
       <div className="space-y-2">
         <div className="flex items-center gap-3 flex-wrap">
-          <h1 className="text-[17px] font-bold text-zinc-900 dark:text-zinc-100 tracking-tight shrink-0">{t('dashboard.title')}</h1>
+          <h1 className="tb-page-title text-[17px] font-bold text-zinc-900 dark:text-zinc-100 tracking-tight shrink-0">{t('dashboard.title')}</h1>
           <div role="radiogroup" aria-label={t('dashboard.timeLabel')} className="ml-auto flex flex-nowrap items-center gap-1.5">
             {RANGE_KEYS.map(r => (
               <button key={r} type="button" role="radio" aria-checked={range === r} onClick={() => setRange(r)}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { MemoryRouter, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './store/index';
 import KeepAliveRoutes, { findRouteConfig } from './components/KeepAliveRoutes';
@@ -25,6 +25,8 @@ import { UpdaterProvider } from './store/updater';
 import { useDeviceReporter } from './hooks/useDeviceReporter';
 import { isNativeApp } from './platform/native';
 import BackendSettings from './mobile/BackendSettings';
+import WorkHome, { WorkPageBar, workPageTitle } from './mobile/WorkHome';
+import useEdgeSwipeBack, { usePushAnimation } from './mobile/useEdgeSwipeBack';
 
 const SIDEBAR_COLLAPSED_KEY = 'tokenbank.sidebarCollapsed';
 
@@ -65,6 +67,9 @@ function Layout() {
   const { t } = useLang();
   const navigate = useNavigate();
   const cliMode = !isElectron();
+  // iOS App：不用左侧抽屉，工作台首页是分组列表，内页顶上一条返回栏
+  const native = isNativeApp();
+  const HOME = native ? '/home' : '/gateway';
   // Docker / CLI Web：未登录不能进任何业务页。桌面仍允许游客。
   const authed = cliMode ? !!user : !!(user || guest);
   // 手机浏览器：侧栏改为抽屉，不占主区宽度
@@ -92,6 +97,11 @@ function Layout() {
     () => findRouteConfig(KEEP_ALIVE_ROUTE_CONFIGS, location.pathname),
     [location.pathname],
   );
+  const onNativeHome = native && location.pathname === '/home';
+  const nativeInner = native && authed && !onNativeHome && location.pathname !== '/login';
+  const swipe = useEdgeSwipeBack(nativeInner ? '/home' : null);
+  const pageRef = useRef(null);
+  usePushAnimation(pageRef, native ? (nativeInner ? 2 : 1) : 1);
   // 网页版：切页面时把路径写回地址栏（不新增历史记录），能刷新、能复制链接
   useEffect(() => {
     if (isElectron()) return;
@@ -101,6 +111,15 @@ function Layout() {
       }
     } catch { /* 地址栏不同步不影响使用 */ }
   }, [location.pathname]);
+
+  // iOS App 没有游乐场：页面里「试一下 / 游乐场」改成到「智能体」栏打开那个智能体的对话，工作台留在原页
+  useEffect(() => {
+    if (!native || location.pathname !== '/debug') return;
+    const st = location.state || {};
+    const id = st.agentId || (st.hubRoute ? `route:${st.hubRoute}` : '');
+    window.dispatchEvent(new CustomEvent('tb:open-agent', { detail: { id } }));
+    navigate(-1);
+  }, [native, location.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!isElectron() || !window.electronAPI?.app?.onNavigate) return;
@@ -158,7 +177,7 @@ function Layout() {
       {isElectron() && authed && !sidebarCollapsed && (
         <div className={`electron-drag fixed top-0 left-40 ${dragRight} h-9 z-40`} aria-hidden />
       )}
-      {cliMode && isNarrow && authed && !sidebarCollapsed && (
+      {!native && cliMode && isNarrow && authed && !sidebarCollapsed && (
         <button
           type="button"
           aria-label={t('sidebar.collapse')}
@@ -166,11 +185,11 @@ function Layout() {
           onClick={toggleSidebar}
         />
       )}
-      {authed && !sidebarCollapsed && (
+      {!native && authed && !sidebarCollapsed && (
         <Sidebar onToggleCollapse={cliMode ? toggleSidebar : undefined} />
       )}
       <main className="tb-app-main relative flex flex-col flex-1 min-h-0 min-w-0 overflow-hidden">
-        {authed && cliMode && sidebarCollapsed && isNarrow && (
+        {!native && authed && cliMode && sidebarCollapsed && isNarrow && (
           <div className="tb-mobile-nav shrink-0 flex items-center gap-2 h-11 px-2 border-b border-zinc-900/5 dark:border-white/10">
             <button
               type="button"
@@ -186,7 +205,7 @@ function Layout() {
             <span className="text-[13px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 truncate">Token Bank</span>
           </div>
         )}
-        {authed && cliMode && sidebarCollapsed && !isNarrow && (
+        {!native && authed && cliMode && sidebarCollapsed && !isNarrow && (
           <button
             type="button"
             onClick={toggleSidebar}
@@ -199,14 +218,18 @@ function Layout() {
             </svg>
           </button>
         )}
-        <div className="relative flex-1 min-h-0 min-w-0 overflow-y-auto">
+        {nativeInner && (
+          <WorkPageBar title={workPageTitle(t, location.pathname)} onBack={() => navigate('/home', { replace: true })} />
+        )}
+        <div ref={pageRef} className="relative flex-1 min-h-0 min-w-0 overflow-y-auto" {...swipe.handlers} style={nativeInner ? swipe.style : undefined}>
+        {onNativeHome && authed && <WorkHome />}
         {/* 缓存层始终挂载，切换菜单 / 登录页时仅 hidden，保留 Debug 等页面 state */}
         {authed && (
           <KeepAliveRoutes configs={KEEP_ALIVE_ROUTE_CONFIGS} user={user} guest={cliMode ? false : guest} />
         )}
 
         {location.pathname === '/' && (
-          <Navigate to={authed ? '/gateway' : '/login'} replace />
+          <Navigate to={authed ? HOME : '/login'} replace />
         )}
         {cliMode && !user && location.pathname !== '/login' && location.pathname !== '/' && location.pathname !== '/backend' && (
           // 记住原来要去的页面：登录状态确认后回到那里，而不是首页
@@ -227,7 +250,7 @@ function Layout() {
         )}
         {isNativeApp() && location.pathname === '/backend' && (
           <div className="relative z-10 min-h-full">
-            <BackendSettings onBack={() => navigate(authed ? '/gateway' : '/login', { replace: true })} />
+            <BackendSettings onBack={() => navigate(authed ? HOME : '/login', { replace: true })} />
           </div>
         )}
         {/* 圈子已并入「交易」：旧入口统一转到交易 → 圈子 */}
@@ -238,8 +261,8 @@ function Layout() {
             state={{ ...(location.state || {}), tradeTab: 'circles', circlesView: location.pathname === '/circles/browse' ? 'discover' : 'mine' }}
           />
         )}
-        {!keepAliveMatch && !isLegacyCircles && location.pathname !== '/login' && location.pathname !== '/' && !(isNativeApp() && location.pathname === '/backend') && (
-          <Navigate to={authed ? '/gateway' : '/login'} replace />
+        {!keepAliveMatch && !isLegacyCircles && location.pathname !== '/login' && location.pathname !== '/' && !(native && (location.pathname === '/backend' || location.pathname === '/home' || location.pathname === '/debug')) && (
+          <Navigate to={authed ? HOME : '/login'} replace />
         )}
         </div>
       </main>
@@ -253,6 +276,7 @@ function Layout() {
 function initialEntry() {
   try {
     if (isElectron()) return '/';
+    if (isNativeApp()) return '/home';
     const path = window.location.pathname || '/';
     return findRouteConfig(KEEP_ALIVE_ROUTE_CONFIGS, path) || path === '/login' || path === '/network' ? path : '/';
   } catch { return '/'; }

@@ -69,6 +69,36 @@ export function markOnboarded() {
   try { localStorage.setItem(ONBOARDED_KEY, '1'); } catch { /* 下次再显示欢迎页 */ }
 }
 
+// 后端地址、登录和引导状态另存一份到原生存储（UserDefaults）：
+// WebView 的 localStorage 可能被系统清掉，清了就从原生存储找回，不用重新绑定后端、重新登录。
+const DURABLE_KEYS = [BACKEND_KEY, ONBOARDED_KEY, 'token', 'serverUrl'];
+
+/** 启动时、渲染前调用：补回丢失的键，之后对这些键的写入同步到原生存储 */
+export async function restoreDurableStorage() {
+  if (!isNativeApp()) return;
+  let Preferences;
+  try { ({ Preferences } = await import('@capacitor/preferences')); } catch { return; }
+  await Promise.all(DURABLE_KEYS.map(async (key) => {
+    try {
+      const local = localStorage.getItem(key);
+      if (local != null) { await Preferences.set({ key, value: local }); return; }
+      const { value } = await Preferences.get({ key });
+      if (value != null) localStorage.setItem(key, value);
+    } catch { /* 原生存储不可用就只用 localStorage */ }
+  }));
+  const proto = Storage.prototype;
+  const origSet = proto.setItem;
+  const origRemove = proto.removeItem;
+  proto.setItem = function setItem(key, value) {
+    origSet.call(this, key, value);
+    if (this === window.localStorage && DURABLE_KEYS.includes(key)) Preferences.set({ key, value: String(value) }).catch(() => {});
+  };
+  proto.removeItem = function removeItem(key) {
+    origRemove.call(this, key);
+    if (this === window.localStorage && DURABLE_KEYS.includes(key)) Preferences.remove({ key }).catch(() => {});
+  };
+}
+
 /** 换后端或断开后整页重载：bridge、缓存页面和登录同步都按新后端重新来 */
 export function reloadApp() {
   window.location.replace(window.location.origin + '/');

@@ -1,9 +1,9 @@
-// iOS App 底部标签栏（只管样子）：市场模式和连了后端的完整版共用。
+// iOS App 底部标签栏（只管样子）：智能体 / 工作台 / 我的。
 import React from 'react';
 
 export const TAB_ICONS = {
   work: 'M4 5h16v11H4zM8 20h8M12 16v4',
-  market: 'M3 9l1.5-5h15L21 9M3 9v11h18V9M3 9h18M9 20v-6h6v6',
+  agents: 'M12 3v3M7 6h10a3 3 0 013 3v7a3 3 0 01-3 3H7a3 3 0 01-3-3V9a3 3 0 013-3zM9.5 12v1M14.5 12v1M2 12v2M22 12v2',
   me: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0',
 };
 

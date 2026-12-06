@@ -5220,7 +5220,7 @@ export default function Gateway() {
         <span className="relative flex h-2.5 w-2.5" aria-hidden>
           <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${status?.running ? 'bg-green-500' : 'bg-zinc-400'}`} />
         </span>
-        <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100">{t('gateway.title')}</h1>
+        <h1 className="tb-page-title text-xl font-semibold text-zinc-900 dark:text-zinc-100">{t('gateway.title')}</h1>
         {status && !status.running && (
           <span className="text-xs px-2 py-0.5 rounded-full border bg-zinc-100 dark:bg-zinc-800 text-zinc-500 border-zinc-300 dark:border-zinc-700">{t('gateway.stopped')}</span>
         )}

@@ -1399,7 +1399,7 @@ function ModelChipGroups({
       <div className="flex flex-wrap items-center gap-2">
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t('psrc.chips.search')}
           className="min-h-[36px] md:min-h-[30px] w-full md:w-56 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white/80 dark:bg-zinc-900 text-sm md:text-xs text-zinc-900 dark:text-zinc-100" />
-        <div className="flex flex-wrap gap-1">
+        <div className="tb-tabrow min-w-0 max-w-full flex flex-wrap gap-1">
           {['', ...types].map(tp => (
             <button key={tp || 'all'} type="button" aria-pressed={typeFilter === tp} onClick={() => setTypeFilter(tp)}
               className={`min-h-[32px] md:min-h-[26px] px-2 rounded-lg text-xs border ${typeFilter === tp

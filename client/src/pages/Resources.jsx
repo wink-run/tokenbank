@@ -4017,7 +4017,7 @@ export default function Resources() {
     return (
       <div className="flex flex-col h-full min-h-0 bg-transparent">
         <header className="shrink-0 px-4 pt-4 pb-2">
-          <h1 className="text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('resources.title')}</h1>
+          <h1 className="tb-page-title text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('resources.title')}</h1>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('resources.subtitle')}</p>
         </header>
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 flex">
@@ -4047,8 +4047,8 @@ export default function Resources() {
         <div className="flex flex-wrap items-start gap-3">
           {/* 窄屏说明独占一行，避免被右侧按钮挤成逐字折行 */}
           <div className="min-w-0 basis-full md:basis-auto md:flex-1">
-            <h1 className="text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('resources.title')}</h1>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">{t('resources.subtitle')}</p>
+            <h1 className="tb-page-title text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('resources.title')}</h1>
+            <p className="tb-page-title text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">{t('resources.subtitle')}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {(() => {
@@ -4103,7 +4103,7 @@ export default function Resources() {
           </div>
         </div>
         {/* 主导航：资产类型直接作为一级 Tab（带数量），「发现」与之以竖线分隔 */}
-        <div className="mt-4 flex flex-wrap items-end gap-x-6 gap-y-1 border-b border-zinc-200/80 dark:border-white/[0.08]" role="tablist">
+        <div className="tb-tabrow mt-4 flex flex-wrap items-end gap-x-6 gap-y-1 border-b border-zinc-200/80 dark:border-white/[0.08]" role="tablist">
           {TYPE_OPTIONS.map(opt => {
             const active = viewTab !== 'recommend' && typeFilter === opt.id;
             const n = typeCounts[opt.id || 'all'];

@@ -18,6 +18,10 @@
     "ios:open": "cap open ios"
   },
   "dependencies": {
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/haptics": "^8.0.2",
+    "@capacitor/keyboard": "^8.0.6",
+    "@capacitor/preferences": "^8.0.1",
     "@fontsource/inter": "^5.2.8",
     "@lobehub/icons-static-svg": "^1.91.0",
     "adm-zip": "^0.6.0",

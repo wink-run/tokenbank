@@ -732,8 +732,26 @@ const locales = {
   },
 };
 
+// iOS App 没有游乐场，这些按钮在 App 里是去「智能体」栏对话
+const NATIVE_OVERRIDES = {
+  zh: { 'gw2.pro.tryPlay': '对话', 'gw2.route.try': '去对话' },
+  en: { 'gw2.pro.tryPlay': 'Chat', 'gw2.route.try': 'Chat' },
+};
+function isNativeShell() {
+  try { return !!window.Capacitor?.isNativePlatform?.(); } catch { return false; }
+}
+
+const dictCache = {};
+function dictFor(lang) {
+  if (!dictCache[lang]) {
+    const base = locales[lang] || locales.zh;
+    dictCache[lang] = isNativeShell() ? { ...base, ...(NATIVE_OVERRIDES[lang] || NATIVE_OVERRIDES.zh) } : base;
+  }
+  return dictCache[lang];
+}
+
 export function makeT(lang) {
-  const dict = locales[lang] || locales.zh;
+  const dict = dictFor(lang);
   return (key, vars) => {
     let s = dict[key] ?? key;
     if (vars && typeof s === 'string') {

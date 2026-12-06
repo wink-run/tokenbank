@@ -5,5 +5,11 @@
   "ios": {
     "contentInset": "never",
     "scheme": "Token Bank"
+  },
+  "plugins": {
+    "Keyboard": {
+      "resize": "native",
+      "resizeOnFullScreen": true
+    }
   }
 }

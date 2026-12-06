@@ -28,6 +28,11 @@ import ServiceIcon from '../components/ServiceIcon';
 import { resolveBrandIcon } from '../lib/brandIcons';
 import { getServerUrl } from '../config';
 import { copyText } from '../lib/resource-enable';
+import { isNativeApp } from '../platform/native';
+
+// iOS App 里「租用」就是智能体栏，交易页只留出租和收支
+const NATIVE = isNativeApp();
+const DEFAULT_TRADE_TAB = NATIVE ? 'supply' : 'hire';
 function multiplierToStars(m) {
   const n = m >= 1.3 ? 5 : m >= 1.1 ? 4 : m >= 0.9 ? 3 : m >= 0.7 ? 2 : 1;
   return '★'.repeat(n) + '☆'.repeat(5 - n);
@@ -1894,9 +1899,10 @@ export default function Contribute() {
   const pageActive = location.pathname === '/contribute';
   const [tab, setTab] = useState(() => {
     try {
-      const v = localStorage.getItem('tokenbank.trade.tab') || 'hire';
-      return ['hire', 'supply', 'earnings'].includes(v) ? v : 'hire';
-    } catch { return 'hire'; }
+      const v = localStorage.getItem('tokenbank.trade.tab') || DEFAULT_TRADE_TAB;
+      const ok = NATIVE ? ['supply', 'earnings'] : ['hire', 'supply', 'earnings'];
+      return ok.includes(v) ? v : DEFAULT_TRADE_TAB;
+    } catch { return DEFAULT_TRADE_TAB; }
   });
   // 圈子 = 交易范围：共享给雇佣筛选、上架范围、圈子管理
   const [myCircles, setMyCircles] = useState(null);
@@ -1933,6 +1939,7 @@ export default function Contribute() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 每次导航触发一次
   }, [location.key]);
   function changeTab(id) {
+    if (NATIVE && id === 'hire') id = DEFAULT_TRADE_TAB;
     setTab(id);
     try { localStorage.setItem('tokenbank.trade.tab', id); } catch { /* ignore */ }
   }
@@ -2055,7 +2062,7 @@ export default function Contribute() {
   }, [tab, latestSettlement, earnSeen, markEarnSeen]);
 
   const TABS = [
-    { id: 'hire', label: t('contribute.tab.buy') },
+    ...(NATIVE ? [] : [{ id: 'hire', label: t('contribute.tab.buy') }]),
     { id: 'supply', label: t('contribute.tab.sell'), count: liveTaskCount || null },
     { id: 'earnings', label: t('contribute.tab.money'), count: newSettlements || null },
   ];
@@ -2066,8 +2073,8 @@ export default function Contribute() {
         <div className="flex flex-wrap items-start gap-3">
           {/* 窄屏说明独占一行，积分和状态落到下一行 */}
           <div className="min-w-0 basis-full md:basis-auto md:flex-1">
-            <h1 className="text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('contribute.title')}</h1>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">{t('contribute.subtitle')}</p>
+            <h1 className="tb-page-title text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('contribute.title')}</h1>
+            <p className="tb-page-title text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">{t('contribute.subtitle')}</p>
           </div>
           <div className="electron-no-drag relative z-50 flex flex-wrap items-center gap-2">
           </div>

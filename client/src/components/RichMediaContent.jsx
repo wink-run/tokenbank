@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { haptic } from '../platform/haptics';
 import { resolveMediaUrl } from '../lib/mediaUrl';
 import { isMarkdownStable, softenStreamingMarkdown } from '../lib/stream-markdown';
 import {
@@ -425,10 +426,8 @@ function renderTextBlock(text, keyPrefix, theme = 'default', density = 'default'
         );
       }
       return (
-        <pre key={key}
-          className={`${codeBlockSize} font-mono overflow-x-auto rounded-lg bg-zinc-900 dark:bg-zinc-950 text-zinc-100 px-3 py-2 my-1 max-h-80 overflow-y-auto whitespace-pre-wrap break-words`}>
-          {b.text}
-        </pre>
+        <CodeBlock key={key} text={b.text}
+          className={`${codeBlockSize} font-mono overflow-x-auto rounded-lg bg-zinc-900 dark:bg-zinc-950 text-zinc-100 px-3 py-2 my-1 max-h-80 overflow-y-auto whitespace-pre-wrap break-words`} />
       );
     }
     if (b.type === 'hr') {
@@ -501,6 +500,33 @@ function renderTextBlock(text, keyPrefix, theme = 'default', density = 'default'
       </p>
     );
   });
+}
+
+/** 代码块：右上角「复制」。触屏上一直显示，有鼠标时悬停才出现 */
+function CodeBlock({ text, className }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const onCopy = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(String(text || ''));
+      haptic('tap');
+      setCopied(true);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 1500);
+    } catch { /* 剪贴板不可用 */ }
+  };
+  return (
+    <div className="relative group">
+      <pre className={className}>{text}</pre>
+      <button type="button" onClick={onCopy} aria-label="copy"
+        className="absolute top-1.5 right-1.5 rounded-md bg-white/15 px-2 py-0.5 text-[11px] text-zinc-100 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 transition-opacity">
+        {copied ? '✓' : '⧉'}
+      </button>
+    </div>
+  );
 }
 
 /** 轻量 Markdown 渲染（标题/列表/表格/引用/代码块/行内样式） */
