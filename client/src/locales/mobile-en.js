@@ -9,6 +9,8 @@ export default {
   'mobile.work.gatewayOn': 'Gateway running',
   'mobile.work.gatewayOff': 'Gateway stopped',
   'mobile.work.port': 'Port {port}',
+  'mobile.work.backend': 'Backend',
+  'mobile.work.switch': 'Switch',
   'mobile.work.desc.gateway': 'Apps, agents and routes',
   'mobile.work.desc.providers': 'Providers and models',
   'mobile.work.desc.resources': 'Skills, prompts, MCP and agent templates',

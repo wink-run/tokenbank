@@ -203,7 +203,7 @@ function SkillToolUsageSection({ skillUsage, toolUsage, mcpUsage, rangeLabel, lo
   );
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 [&>*]:min-w-0">
       <Card
         title={t('dashboard.skillUsage')}
         hint={t('dashboard.skillUsageHint')}
@@ -706,7 +706,7 @@ export default function Dashboard() {
   const rangeLabel = t(`profile.range.${range}`);
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 bg-transparent text-zinc-900 dark:text-zinc-100 min-h-full">
+    <div className="flex-1 min-w-0 overflow-x-hidden overflow-y-auto px-4 py-4 space-y-4 bg-transparent text-zinc-900 dark:text-zinc-100 min-h-full">
 
       {/* 头部：标题 + 时间胶囊；下一行设备胶囊（每台带请求数），窄屏一行左右滑 */}
       <div className="space-y-2">
@@ -776,7 +776,7 @@ export default function Dashboard() {
       </div>
 
       {/* Summary cards — 5列 */}
-      <div className={`grid grid-cols-2 gap-2.5 ${comp?.count > 0 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
+      <div className={`grid grid-cols-2 gap-2.5 [&>*]:min-w-0 ${comp?.count > 0 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
         {[
           {
             label: t('dashboard.estCost'),
@@ -834,7 +834,7 @@ export default function Dashboard() {
 
       {/* 请求去向 + 趋势：没有分层数据就不画去向；趋势只有这台电脑的数据时放到下面「这台电脑的明细」 */}
       {(hasTiers || !trendFromLocal) && (
-      <div className={`grid grid-cols-1 gap-4 ${hasTiers && !trendFromLocal ? 'md:grid-cols-5' : ''}`}>
+      <div className={`grid grid-cols-1 gap-4 [&>*]:min-w-0 ${hasTiers && !trendFromLocal ? 'md:grid-cols-5' : ''}`}>
         {hasTiers && <div className={`${!trendFromLocal ? 'md:col-span-2' : ''} tb-soft-card rounded-2xl p-5 flex flex-col gap-4`}>
           <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('dashboard.requestMix')}</div>
           {(() => {
@@ -1084,13 +1084,13 @@ export default function Dashboard() {
       )}
 
       {/* 订阅：月付按天折算 */}
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 [&>*]:min-w-0">
         <div className="tb-soft-card rounded-2xl p-5">
           <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200 mb-3">{t('dashboard.subs')}</div>
           {billableSubs.length === 0 ? (
             <p className="text-xs text-zinc-500">{t('dashboard.subsEmpty')}</p>
           ) : (
-            <table className="w-full text-xs">
+            <div className="overflow-x-auto"><table className="w-full text-xs">
               <thead>
                 <tr className="text-[11px] text-zinc-400 dark:text-zinc-500 text-left">
                   <th className="font-normal py-1.5 pr-3">{t('dashboard.col.sub')}</th>
@@ -1109,7 +1109,7 @@ export default function Dashboard() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
           <p className="mt-2 text-[11px] text-zinc-400">{t('dashboard.subsNote')}</p>
         </div>
@@ -1125,7 +1125,7 @@ export default function Dashboard() {
           ) : txInRange.length === 0 ? (
             <p className="text-xs text-zinc-500">{t('dashboard.creditFlowEmpty')}</p>
           ) : (
-            <table className="w-full text-xs">
+            <div className="overflow-x-auto"><table className="w-full text-xs">
               <tbody>
                 {txInRange.slice(0, 8).map((tx, i) => {
                   const d = Number(tx.delta) || 0;
@@ -1142,7 +1142,7 @@ export default function Dashboard() {
                   );
                 })}
               </tbody>
-            </table>
+            </table></div>
           )}
         </div>
       </div>

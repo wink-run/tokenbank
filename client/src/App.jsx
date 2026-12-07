@@ -250,7 +250,7 @@ function Layout() {
         )}
         {isNativeApp() && location.pathname === '/backend' && (
           <div className="relative z-10 min-h-full">
-            <BackendSettings onBack={() => navigate(authed ? HOME : '/login', { replace: true })} />
+            <BackendSettings underBar={nativeInner} onBack={() => navigate(authed ? HOME : '/login', { replace: true })} />
           </div>
         )}
         {/* 圈子已并入「交易」：旧入口统一转到交易 → 圈子 */}

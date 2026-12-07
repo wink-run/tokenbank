@@ -9,6 +9,8 @@ export default {
   'mobile.work.gatewayOn': '网关运行中',
   'mobile.work.gatewayOff': '网关未运行',
   'mobile.work.port': '端口 {port}',
+  'mobile.work.backend': '后端',
+  'mobile.work.switch': '切换',
   'mobile.work.desc.gateway': '应用接入、智能体和路由',
   'mobile.work.desc.providers': '模型供应商和可用模型',
   'mobile.work.desc.resources': '技能、提示词、MCP 和智能体模板',

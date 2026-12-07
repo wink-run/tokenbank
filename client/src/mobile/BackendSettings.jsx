@@ -5,8 +5,8 @@ import {
   getBackendUrl, setBackendUrl, probeBackend, reloadApp, markOnboarded, normalizeBackendUrl,
 } from '../platform/native';
 
-/** embedded：放在工作台引导页里，不画返回和大标题 */
-export default function BackendSettings({ onBack, embedded = false }) {
+/** embedded：放在工作台引导页里，不画返回和大标题。underBar：上面已有工作台返回栏，只省掉自己的返回和大标题 */
+export default function BackendSettings({ onBack, embedded = false, underBar = false }) {
   const { t } = useLang();
   const current = getBackendUrl();
   const [url, setUrl] = useState(current);
@@ -47,15 +47,15 @@ export default function BackendSettings({ onBack, embedded = false }) {
   const gw = result?.gateway;
   return (
     <div className={embedded ? 'flex flex-col pt-3 pb-4' : 'tb-ios-screen flex flex-col min-h-full'}>
-      {!embedded && <div className="tb-ios-nav flex items-center gap-2 px-4 pb-2">
+      {!embedded && !underBar && <div className="tb-ios-nav flex items-center gap-2 px-4 pb-2">
         {onBack && (
           <button type="button" onClick={onBack} className="text-[15px] text-blue-600 dark:text-blue-400 -ml-1 py-1">
             ‹ {t('mobile.backend.back')}
           </button>
         )}
       </div>}
-      <div className="px-4 flex flex-col gap-3">
-        {!embedded && <h1 className="text-[26px] font-bold tracking-tight text-zinc-900 dark:text-zinc-100">{t('mobile.backend.title')}</h1>}
+      <div className={`px-4 flex flex-col gap-3 ${underBar ? 'pt-3' : ''}`}>
+        {!embedded && !underBar && <h1 className="text-[26px] font-bold tracking-tight text-zinc-900 dark:text-zinc-100">{t('mobile.backend.title')}</h1>}
         {current && (
           <div className="text-[12px] text-zinc-500 dark:text-zinc-400 break-all">{t('mobile.backend.current', { url: current })}</div>
         )}

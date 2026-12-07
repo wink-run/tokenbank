@@ -5,6 +5,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
 import { getGateway } from '../api/adapter';
+import { getBackendUrl } from '../platform/native';
 
 export const WORK_PAGES = [
   { to: '/gateway', labelKey: 'nav.gateway', descKey: 'mobile.work.desc.gateway', color: 'bg-blue-500', glyph: 'M4 6h16M4 12h16M4 18h10' },
@@ -50,6 +51,26 @@ function GatewayCard() {
   );
 }
 
+/** 现在连的是哪台后端，右边「切换」进地址页换一台 */
+function BackendCard() {
+  const { t } = useLang();
+  const navigate = useNavigate();
+  let host = getBackendUrl();
+  try { host = new URL(host).host; } catch { /* 原样显示 */ }
+  return (
+    <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 p-4 flex items-center gap-3">
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] text-zinc-500 dark:text-zinc-400">{t('mobile.work.backend')}</div>
+        <div className="text-[15px] text-zinc-900 dark:text-zinc-100 truncate">{host || t('mobile.me.backendNone')}</div>
+      </div>
+      <button type="button" onClick={() => navigate('/backend')}
+        className="tb-press shrink-0 rounded-full bg-zinc-100 dark:bg-zinc-800 px-4 py-1.5 text-[15px] font-semibold text-blue-600 dark:text-blue-400">
+        {t('mobile.work.switch')}
+      </button>
+    </div>
+  );
+}
+
 export default function WorkHome() {
   const { t } = useLang();
   const navigate = useNavigate();
@@ -74,6 +95,7 @@ export default function WorkHome() {
           </button>
         ))}
       </div>
+      <BackendCard />
     </div>
   );
 }
