@@ -17,6 +17,18 @@ function setup() {
   return { issuer, keys, cert };
 }
 
+test('identity: 吊销后换一把密钥，旧的留底，下次读到的是新的', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-secret-'));
+  const first = identity.loadOrCreateDeviceSecret(dir);
+  const next = identity.rotateDeviceSecret(dir);
+  assert.notEqual(next.toString('hex'), first.toString('hex'));
+  assert.equal(identity.loadOrCreateDeviceSecret(dir).toString('hex'), next.toString('hex'));
+  assert.equal(fs.readFileSync(path.join(dir, 'secret.key.revoked'), 'utf8').trim(), first.toString('hex'));
+});
+
 test('identity: 本人、签名正确、endpoint 对得上才放行', () => {
   const { keys, cert } = setup();
   const ok = identity.checkPeer(cert, { issuerKeys: keys, remoteEndpointId: 'EP_A', selfUserId: '42' });

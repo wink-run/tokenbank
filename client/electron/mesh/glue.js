@@ -203,7 +203,7 @@ function certKid(cert) {
   try { return JSON.parse(Buffer.from(String(cert).split('.')[0], 'base64url').toString('utf8')).kid || ''; } catch { return ''; }
 }
 
-async function ensureCloudCert({ force = false } = {}) {
+async function ensureCloudCert({ force = false, rotated = false } = {}) {
   if (!cloud?.ready) return false;
   const identity = require('./identity');
   const { endpointIdFromSecret } = require('./keys');
@@ -216,6 +216,12 @@ async function ensureCloudCert({ force = false } = {}) {
   try {
     r = await cloud.requestCert({ endpointId, name });
   } catch (e) {
+    // 这把密钥已经作废（设备删过，或同一设备号换过密钥）。换一把再领，只试一次
+    if (!rotated && e.status === 403 && /已经吊销/.test(String(e.message || ''))) {
+      logLine('[mesh] 这把设备密钥已被吊销，换一把重新入网');
+      identity.rotateDeviceSecret(meshDir());
+      return ensureCloudCert({ force: true, rotated: true });
+    }
     // 设备还没登记到这个账号：先注册再领。原 id 属于别的账号时，改用云端发的新 id
     if (e.status !== 404 || !/没有注册|不属于这个账号/.test(String(e.message || ''))) throw e;
     const row = await cloud.registerDevice({ name, platform: reportedPlatform() });
@@ -246,8 +252,15 @@ async function ensureCloudCert({ force = false } = {}) {
   if (switchedUser) next.peers = [];
   writeConfig(next);
   logLine(`[mesh] 已领到设备证书（${new Date(r.expires_at * 1000).toLocaleDateString()} 到期）`);
-  if (node) {
-    if (switchedUser) { await stop(); await startFromConfig({}); } else node.updateCert(r.cert, r.issuer_keys);
+  // 换了密钥后，正在跑的节点还握着旧钥匙，证书对不上，必须停掉再用新钥匙起来
+  const issuedEp = String(certClaims(r.cert)?.endpoint_id || '');
+  const keyChanged = !!(node?.key?.endpointId && issuedEp && node.key.endpointId !== issuedEp);
+  if (node && (switchedUser || keyChanged)) {
+    await stop();
+    await startFromConfig({});
+    startCloudSync();
+  } else if (node) {
+    node.updateCert(r.cert, r.issuer_keys);
   }
   return true;
 }

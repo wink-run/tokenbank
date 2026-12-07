@@ -22,16 +22,33 @@ function fromB64url(s) {
 
 // ── 设备密钥 ─────────────────────────────────────────────────────────────────
 
+function secretFile(dir) { return path.join(dir, 'secret.key'); }
+
+function writeDeviceSecret(dir, secret) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(secretFile(dir), secret.toString('hex'), { mode: 0o600 });
+}
+
 /** ~/.tokenbank/mesh/secret.key（只有本人可读）；没有就生成 */
 function loadOrCreateDeviceSecret(dir) {
-  const file = path.join(dir, 'secret.key');
   try {
-    const hex = fs.readFileSync(file, 'utf8').trim();
+    const hex = fs.readFileSync(secretFile(dir), 'utf8').trim();
     if (/^[0-9a-f]{64}$/i.test(hex)) return Buffer.from(hex, 'hex');
   } catch { /* 第一次启动 */ }
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const secret = crypto.randomBytes(32);
-  fs.writeFileSync(file, secret.toString('hex'), { mode: 0o600 });
+  writeDeviceSecret(dir, secret);
+  return secret;
+}
+
+/** 云端已吊销这把密钥时换一把。旧的留在 secret.key.revoked，方便对照是哪一把被作废 */
+function rotateDeviceSecret(dir) {
+  const file = secretFile(dir);
+  try {
+    const old = fs.readFileSync(file, 'utf8').trim();
+    if (/^[0-9a-f]{64}$/i.test(old)) fs.writeFileSync(`${file}.revoked`, old, { mode: 0o600 });
+  } catch { /* 没有旧的 */ }
+  const secret = crypto.randomBytes(32);
+  writeDeviceSecret(dir, secret);
   return secret;
 }
 
@@ -179,6 +196,7 @@ module.exports = {
   issueHireTicket,
   verifyHireTicket,
   loadOrCreateDeviceSecret,
+  rotateDeviceSecret,
   generateIssuer,
   issueCert,
   verifyCert,
