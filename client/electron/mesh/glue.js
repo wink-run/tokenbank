@@ -103,8 +103,15 @@ function selfLoad() {
   return { running, max: maxTasks() };
 }
 
+/** 和桌面登记用同一个说法。process.platform 的 darwin 不是另一台电脑。 */
+function reportedPlatform() {
+  if (process.platform === 'darwin') return 'macOS';
+  if (process.platform === 'win32') return 'Windows';
+  return process.platform;
+}
+
 async function describeSelf() {
-  const out = { platform: process.platform, apps: [], assistants: [], externals: [], models: [], workspaces: [], sessions: [], load: selfLoad() };
+  const out = { platform: reportedPlatform(), apps: [], assistants: [], externals: [], models: [], workspaces: [], sessions: [], load: selfLoad() };
   try { out.version = require('../../package.json').version; } catch { out.version = ''; }
   // 先确认能不能跑再报：跑不起来的照样列出，标上 ready:false 和原因，别的设备不会往这儿派（借鉴 agentmesh 发布前先探活）
   try {
@@ -211,7 +218,7 @@ async function ensureCloudCert({ force = false } = {}) {
   } catch (e) {
     // 设备还没登记到这个账号：先注册再领。原 id 属于别的账号时，改用云端发的新 id
     if (e.status !== 404 || !/没有注册|不属于这个账号/.test(String(e.message || ''))) throw e;
-    const row = await cloud.registerDevice({ name, platform: os.platform() });
+    const row = await cloud.registerDevice({ name, platform: reportedPlatform() });
     const id = String(row?.id || '').trim();
     if (id && id !== cloud.deviceId) {
       cloud.deviceId = id;

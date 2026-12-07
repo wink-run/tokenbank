@@ -1,0 +1,3 @@
+NSCameraUsageDescription = "Take a photo to send to an agent as an attachment.";
+NSPhotoLibraryUsageDescription = "Pick photos to send to an agent as attachments.";
+NSLocalNetworkUsageDescription = "Token Bank needs local network access to reach the Docker backend you host yourself.";

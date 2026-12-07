@@ -12,6 +12,7 @@ export function formatLegacyPlatform(platform) {
   const p = String(platform).trim();
   if (p === 'MacIntel' || p === 'MacPPC') return 'macOS';
   if (p === 'Win32') return 'Windows';
+  if (/^darwin$/i.test(p)) return 'macOS';
   if (/^darwin\//i.test(p)) return p.replace(/^darwin\//i, 'macOS ');
   return p;
 }
@@ -46,14 +47,21 @@ function isLegacyMacPlaceholder(device) {
   return PLACEHOLDER_NAMES.has(normalizedTitle(device)) && isFrozenMacPlatform(device?.platform);
 }
 
-/** 同一台机器的归并键：展示名 + 系统。版本号不同仍视为同一台。 */
+/** 归并用的系统。darwin 和 macOS 15 都是同一台 Mac，换 IP 不能拆成两台。 */
+function platformIdentity(platform) {
+  const p = formatLegacyPlatform(platform).trim().toLowerCase();
+  if (p === 'darwin' || p === 'macintel' || p === 'macppc' || p.startsWith('macos')) return 'macos';
+  if (p === 'win32' || p.startsWith('windows')) return 'windows';
+  return p;
+}
+
+/** 同一台机器的归并键：展示名 + 系统。版本号、IP、darwin/macOS 写法不同仍视为同一台。 */
 export function deviceIdentityKey(device) {
   const name = normalizedTitle(device);
-  const platform = formatLegacyPlatform(device?.platform).trim().toLowerCase();
   if (!name) return '';
   // 「桌面设备 / macOS」两台 Mac 都会报到。占位名不能把它们收成一台，按设备 id 分开。
   if (isLegacyMacPlaceholder(device)) return `id:${device?.device_id || name}`;
-  return `${name}\0${platform}`;
+  return `${name}\0${platformIdentity(device?.platform)}`;
 }
 
 function _versionScore(version) {

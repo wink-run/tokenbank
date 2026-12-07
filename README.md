@@ -511,6 +511,8 @@ The `gateway-data/` volume is mounted automatically; **`local-config.json` is cr
 | `11430` | Model requests (`OPENAI_BASE_URL=http://host:11430/v1`); agent API at `http://host:11430/v1/agent` |
 | `11431` | Web management UI |
 
+**Sign-in:** opening `:11431` from another device (the iOS app, a browser on another computer, or the Docker host through the port mapping) asks for a username and password. Set them with `TOKENBANK_USERNAME` / `TOKENBANK_PASSWORD`; if you don't, the first start generates a random password and prints it to the container log (`docker logs <container> | grep remote-auth`), then keeps it in `/data/.llm-agent/remote-auth.json`. Changing the variables and restarting signs everyone out.
+
 **Separate deployment:** the server and the gateway can be deployed and updated independently; see [DEPLOY.md](./DEPLOY.md).
 
 ```bash

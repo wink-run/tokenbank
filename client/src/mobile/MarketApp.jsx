@@ -14,7 +14,7 @@ import { getBackendUrl } from '../platform/native';
 import BackendSettings from './BackendSettings';
 import useEdgeSwipeBack, { usePushAnimation } from './useEdgeSwipeBack';
 import { useMeshDevices, withMeshAgents, deviceLabel } from '../api/meshDevices';
-import { parseAgent, AgentAvatar, agentMeta } from './agentCards';
+import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
 import AgentChat from './AgentChat';
 import { useChats, isRunning, resumePending } from './chatStore';
 
@@ -262,7 +262,7 @@ function AgentRow({ agent: a, conv, first }) {
           )}
           {!busy && conv?.unread && <span className="shrink-0 w-2 h-2 rounded-full bg-blue-600" aria-label="unread" />}
         </div>
-        <div className={`text-[12px] truncate ${conv?.unread ? 'text-zinc-800 dark:text-zinc-200' : 'text-zinc-500 dark:text-zinc-400'}`}>{lastText || a.description || a.runtime}</div>
+        <div className={`text-[12px] truncate ${conv?.unread ? 'text-zinc-800 dark:text-zinc-200' : 'text-zinc-500 dark:text-zinc-400'}`}>{lastText || agentDesc(a, t) || a.runtime}</div>
         <div className="text-[11px] text-zinc-400 truncate">{agentMeta(t, a, owner)}</div>
       </div>
       </div>
@@ -346,7 +346,13 @@ function Market() {
       return [name, owner, a.description, a.runtime, ...(a.variants || []).map((v) => v.device)]
         .some((x) => String(x || '').toLowerCase().includes(q));
     };
-    const sort = (list) => [...list].sort((a, b) => (Number(!!b.online) - Number(!!a.online))
+    // 同组内：最近用过的在前（老会话没有 lastUsedAt 就看它最后更新的时间），没用过的再按在线、热度
+    const usedAt = (a) => {
+      const c = chats.convs[a.id];
+      return c?.lastUsedAt || (c?.messages?.length ? c.updatedAt || 0 : 0);
+    };
+    const sort = (list) => [...list].sort((a, b) => (usedAt(b) - usedAt(a))
+      || (Number(!!b.online) - Number(!!a.online))
       || ((b.hire_count || 0) - (a.hire_count || 0)));
     const own = [...mine.filter((a) => !a.hired && a.kind !== 'route'), ...published];
     // 「全部」里自己发布的只出现在「我的」；单独筛圈子或公开时也列出来，看得到自己往哪里发了什么
@@ -355,12 +361,12 @@ function Market() {
       : [];
     const others = [...hired, ...market, ...selfShared];
     return [
-      { key: 'route', scope: 'mine', items: mine.filter((a) => a.kind === 'route').filter(keep) },
+      { key: 'route', scope: 'mine', items: sort(mine.filter((a) => a.kind === 'route').filter(keep)) },
       { key: 'mine', scope: 'mine', items: sort(own.filter(keep)) },
       { key: 'circle', scope: 'circle', items: sort(others.filter((a) => scopeOf(a) === 'circle').filter(keep)) },
       { key: 'public', scope: 'public', items: sort(others.filter((a) => scopeOf(a) === 'public').filter(keep)) },
     ].filter((g) => g.items.length && (scope === 'all' || g.scope === scope));
-  }, [mine, agents, query, onlineOnly, scope, user]);
+  }, [mine, agents, query, onlineOnly, scope, user, chats]);
   const total = sections.reduce((n, g) => n + g.items.length, 0);
   const onRefresh = () => Promise.all([refresh(), reloadMine()]);
 
@@ -534,7 +540,10 @@ function BackendRoute() {
   const from = location.state?.from || '/me';
   return (
     <div className="h-full overflow-y-auto">
-      <BackendSettings onBack={() => navigate(from, { replace: true })} />
+      <BackendSettings
+        onBack={() => navigate(from, { replace: true })}
+        onLogin={() => navigate('/login', { state: { from: '/backend' } })}
+      />
     </div>
   );
 }
@@ -566,8 +575,14 @@ function Shell({ onPushed }) {
   useEffect(() => {
     // 等外层切到「我的」、FollowOuterTab 先跳到 /me 之后再进下一级
     const open = () => setTimeout(() => navigate('/backend', { state: { from: '/me' } }), 120);
+    // 工作台引导页点了「登录」：登录完回到后端设置，直接列出账号下的后端
+    const login = () => setTimeout(() => navigate('/login', { state: { from: '/backend' } }), 120);
     window.addEventListener('tb:open-backend', open);
-    return () => window.removeEventListener('tb:open-backend', open);
+    window.addEventListener('tb:open-login', login);
+    return () => {
+      window.removeEventListener('tb:open-backend', open);
+      window.removeEventListener('tb:open-login', login);
+    };
   }, [navigate]);
   // 工作台「试一下」：打开这个智能体的对话（合并过的按设备找到那一行，并默认选中那台设备）
   useEffect(() => {

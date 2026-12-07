@@ -8,6 +8,7 @@ import { buildAccountsSummary } from '../lib/accountsSummary';
 import { buildAccountsConfig } from '../lib/account-config-sync';
 import { alignSyncAccountSecretsFromCloud } from '../lib/sync-account-secrets';
 import { getSyncServerBase } from '../config';
+import { isRelayBackend } from '../platform/native';
 
 /** 设备网络（桌面版）：注册完把云端地址、登录令牌、设备号交给主进程，它去领证书、拉地址簿；退出登录传 null */
 async function _shareMeshCloud(deviceId) {
@@ -291,6 +292,8 @@ export function useDeviceReporter(user) {
   const timerRef = useRef(null);
 
   useEffect(() => {
+    // 手机经中继打开的是别的电脑（桌面版自己在报），手机这边不能拿它的配置再登记一遍
+    if (isRelayBackend()) return undefined;
     if (!user) {
       // 退出登录：证书来自云端的设备网络一起停
       _shareMeshCloud(null);

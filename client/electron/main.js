@@ -1,4 +1,6 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, shell, clipboard, dialog, nativeTheme } = require('electron');
+// 手机经官方中继连这台电脑时要调用同一批 IPC handler：在任何 handler 注册之前装上记录
+require('./relay-api').capture(ipcMain, app);
 const path = require('path');
 const fs = require('fs');
 const os = require('os');

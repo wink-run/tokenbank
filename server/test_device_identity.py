@@ -39,6 +39,9 @@ def test_existing_computer_is_reused_instead_of_a_new_id():
     ) is None
     # 系统不同仍是两台
     assert pick_existing_device_id(rows, "macbookair", "Linux") is None
+    # 换了 IP 之后设备网络用 darwin 再登记，仍是原来那台 Mac
+    assert pick_existing_device_id(rows, "macbookair", "darwin") == "dev-9af85dfe8437e5e7"
+    assert pick_existing_device_id(rows, "macbookair", "macOS 15.5 · Apple Silicon") == "dev-9af85dfe8437e5e7"
 
 
 def test_linux_kernel_upgrade_is_same_device():

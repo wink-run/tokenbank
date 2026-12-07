@@ -23,6 +23,16 @@ function appRuntime(agent) {
   return m ? m[1].split('@')[0] : '';
 }
 
+// 本机应用名片的简介是桌面端写死的一句中文样板，按当前语言换成同义的说明
+const APP_DESC_RE = /^(.+?)[：:]\s*(?:在出租者本机的该应用里执行|runs inside that app on the owner)/;
+
+/** 名片简介，按当前语言显示 */
+export function agentDesc(agent, t) {
+  const d = String(agent?.description || '').trim();
+  const m = d.match(APP_DESC_RE);
+  return m ? t('mobile.market.appDesc', { name: m[1].trim() }) : d;
+}
+
 const AVATAR_COLORS = ['bg-indigo-500', 'bg-rose-500', 'bg-amber-500', 'bg-emerald-500', 'bg-sky-500', 'bg-fuchsia-500', 'bg-teal-500'];
 function avatarColor(label) {
   let h = 0;

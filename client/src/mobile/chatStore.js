@@ -13,6 +13,7 @@ const STORE_KEY = 'tb.mobile.chats.v1';
 const HISTORY_KEY = 'tb.mobile.chatHistory.v1';
 export const MAX_HISTORY = 20;
 const EMPTY = [];
+const NO_SHARE = { shareId: '', shareUrl: '', foreignTurn: null };
 const MAX_CONVS = 60;
 const MAX_MESSAGES = 120;
 const POLL_MS = 1500;
@@ -103,7 +104,9 @@ function finishMessage(key, msgId, patch) {
   // 出错和用户主动停的不震
   if (!failed) haptic('success');
   if (openKey !== key) setConv(key, () => ({ unread: true }));
+  const ctl = runners.get(key);
   runners.delete(key);
+  if (ctl?.share) finishTurn(key, ctl.share, !failed);
 }
 
 // ── 订阅 ──────────────────────────────────────────────────────────────────────
@@ -141,7 +144,12 @@ function archive(key) {
   const c = state.convs[key];
   const messages = (c?.messages || []).filter((m) => !m.pending);
   if (!messages.length) return;
-  const item = { sessionId: c.sessionId, messages: messages.slice(-MAX_MESSAGES), updatedAt: c.updatedAt || Date.now() };
+  const item = {
+    sessionId: c.sessionId,
+    messages: messages.slice(-MAX_MESSAGES),
+    updatedAt: c.updatedAt || Date.now(),
+    ...(c.shareId ? { shareId: c.shareId, shareUrl: c.shareUrl || '' } : {}),
+  };
   const rest = (history[key] || []).filter((h) => h.sessionId !== item.sessionId);
   history = { ...history, [key]: [item, ...rest].slice(0, MAX_HISTORY) };
   saveHistory();
@@ -151,7 +159,7 @@ function archive(key) {
 export function newChat(key) {
   if (runners.has(key)) return;
   archive(key);
-  setConv(key, () => ({ sessionId: newId('s'), messages: [], unread: false, updatedAt: Date.now() }));
+  setConv(key, () => ({ sessionId: newId('s'), messages: [], unread: false, updatedAt: Date.now(), ...NO_SHARE }));
 }
 
 /** 这个智能体的历史对话，新的在前 */
@@ -168,7 +176,14 @@ export function openHistory(key, sessionId) {
   archive(key);
   history = { ...history, [key]: (history[key] || []).filter((h) => h.sessionId !== sessionId) };
   saveHistory();
-  setConv(key, () => ({ sessionId: item.sessionId, messages: item.messages, unread: false, updatedAt: Date.now() }));
+  setConv(key, () => ({
+    sessionId: item.sessionId,
+    messages: item.messages,
+    unread: false,
+    updatedAt: Date.now(),
+    ...NO_SHARE,
+    ...(item.shareId ? { shareId: item.shareId, shareUrl: item.shareUrl || '' } : {}),
+  }));
 }
 
 export function deleteHistory(key, sessionId) {
@@ -213,12 +228,33 @@ function agentSnapshot(agent) {
  * 发一句话。retryOf：重新生成 / 重试时替换掉的那条回复。
  * ctx: { loggedIn }
  */
+// 附件原件只放内存：本机只存缩略图和文件名，重新生成时还能再发一次
+const attachMem = new Map(); // 用户消息 id → [{ kind, dataUrl, name }]
+
 export function sendMessage(key, agent, text, ctx = {}) {
-  const body = String(text || '').trim();
+  const atts = Array.isArray(ctx.attachments) ? ctx.attachments.filter((a) => a?.dataUrl) : [];
+  const imgs = atts.filter((a) => a.kind === 'image');
+  const files = atts.filter((a) => a.kind !== 'image');
+  // 只发了附件：补一句说明，不然命令行智能体收不到任务描述
+  const body = String(text || '').trim()
+    || (files.length ? ctx.fileOnlyText : imgs.length ? ctx.imageOnlyText : '') || '';
   if (!body || runners.has(key)) return false;
   const conv = state.convs[key];
   const history = (conv?.messages || []).filter((m) => !m.pending);
-  const userMsg = { id: newId('u'), role: 'user', content: body, at: Date.now() };
+  const userMsg = {
+    id: newId('u'),
+    role: 'user',
+    content: body,
+    at: Date.now(),
+    ...(imgs.length ? { images: imgs.map((a) => a.thumb || a.dataUrl) } : {}),
+    ...(files.length ? { files: files.map((a) => ({ name: a.name || 'file' })) } : {}),
+    ...(ctx.author ? { author: ctx.author } : {}),
+  };
+  if (atts.length) attachMem.set(userMsg.id, atts);
+  const payload = {
+    images: imgs.length ? imgs.map((a) => ({ dataUrl: a.dataUrl, name: a.name || 'image' })) : undefined,
+    files: files.length ? files.map((a) => ({ dataUrl: a.dataUrl, name: a.name || 'file' })) : undefined,
+  };
   const reply = {
     id: newId('a'),
     role: 'assistant',
@@ -234,10 +270,12 @@ export function sendMessage(key, agent, text, ctx = {}) {
     messages: [...c.messages, userMsg, reply],
     draft: '',
     updatedAt: Date.now(),
+    // 列表按它排「最近使用」：只有自己发话才算，收到回复、打开看不算
+    lastUsedAt: Date.now(),
   }));
   const sessionId = state.convs[key].sessionId;
-  if (agent.playground) runOwn(key, reply.id, agent, buildPrompt(history, body), sessionId);
-  else runCloud(key, reply.id, agent, ctx.loggedIn ? buildPrompt(history, body) : body);
+  if (agent.playground) runOwn(key, reply.id, agent, buildPrompt(history, body), sessionId, payload);
+  else runCloud(key, reply.id, agent, ctx.loggedIn || conv?.shareId ? buildPrompt(history, body) : body, payload, { ...ctx, turnText: body });
   return true;
 }
 
@@ -250,8 +288,9 @@ export function regenerate(key, agent, ctx = {}) {
   while (i >= 0 && msgs[i].role !== 'user') i -= 1;
   if (i < 0) return;
   const text = msgs[i].content;
+  const attachments = attachMem.get(msgs[i].id);
   setConv(key, () => ({ messages: msgs.slice(0, i) }));
-  sendMessage(key, agent, text, ctx);
+  sendMessage(key, agent, text, { ...ctx, attachments });
 }
 
 /** 删掉失败的那一轮，返回原话给页面放回输入框，方便改了再发 */
@@ -318,7 +357,7 @@ function rebuildFromSteps(steps) {
   return m;
 }
 
-function runOwn(key, msgId, agent, prompt, sessionId) {
+function runOwn(key, msgId, agent, prompt, sessionId, payload = {}) {
   const api = window.electronAPI?.agent;
   const ctl = { stopped: false, taskId: null, off: null, timer: null };
   const cleanup = () => { ctl.off?.(); clearTimeout(ctl.timer); };
@@ -350,11 +389,15 @@ function runOwn(key, msgId, agent, prompt, sessionId) {
           mcpProfile: 'development',
           workingDir: workingDir || '/workspace',
           sessionKey,
+          images: payload.images,
+          files: payload.files,
         } : {
           mode: 'direct',
           // 本机的命令行智能体要工作目录；别的设备上的用那台的默认目录
           workingDir: raw.mesh ? undefined : (workingDir || '/workspace'),
           sessionKey,
+          images: payload.images,
+          files: payload.files,
         },
       });
       if (ctl.stopped) { if (r?.taskId) api.cancel?.(r.taskId).catch(() => {}); return; }
@@ -473,6 +516,12 @@ async function readCloudStream(res, key, msgId, ctl) {
       if (ev.task_id && !ctl.taskId) {
         ctl.taskId = String(ev.task_id);
         patchMessage(key, msgId, { taskId: ctl.taskId });
+        // 分享里的这一轮：让打开链接的人也能接上正在写的回复
+        if (ctl.share) {
+          cloudJson(`/api/agent-chats/shares/${encodeURIComponent(ctl.share.id)}/turn/task`, {
+            method: 'POST', body: { token: ctl.share.token, task_id: ctl.taskId },
+          }).catch(() => {});
+        }
       }
       if (ev.event === 'progress') {
         const fromParts = textOfParts(ev.parts);
@@ -493,8 +542,8 @@ async function readCloudStream(res, key, msgId, ctl) {
   }
 }
 
-function runCloud(key, msgId, agent, prompt) {
-  const ctl = { stopped: false, taskId: null, ctrl: null, retries: 0 };
+function runCloud(key, msgId, agent, prompt, payload = {}, ctx = {}) {
+  const ctl = { stopped: false, taskId: null, ctrl: null, retries: 0, share: null };
   ctl.stop = () => {
     ctl.stopped = true;
     ctl.ctrl?.abort();
@@ -510,6 +559,22 @@ function runCloud(key, msgId, agent, prompt) {
   (async () => {
     ctl.ctrl = new AbortController();
     try {
+      // 分享出去的对话：先抢这一轮的发言权，别人正在说就等他说完（和网页同一套）
+      const shareId = state.convs[key]?.shareId;
+      if (shareId) {
+        const token = newId('t');
+        const { res: tr, data: td } = await cloudJson(`/api/agent-chats/shares/${encodeURIComponent(shareId)}/turn`, {
+          method: 'POST', body: { token, author: ctx.author || '', text: ctx.turnText || '' },
+        });
+        if (ctl.stopped) return;
+        if (tr.status === 409) {
+          const who = td?.turn?.author || td?.detail?.turn?.author || '';
+          finishMessage(key, msgId, { error: who, errorKind: 'turnBusy' });
+          return;
+        }
+        if (tr.status === 404) setConv(key, () => NO_SHARE); // 分享被删了，接着当普通对话聊
+        else if (tr.ok) ctl.share = { id: shareId, token };
+      }
       const res = await fetch(`${cloudBase()}/api/agent-tasks`, {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
@@ -519,6 +584,9 @@ function runCloud(key, msgId, agent, prompt) {
           prompt,
           worker_id: agent.worker_id || undefined,
           stream: true,
+          images: payload.images,
+          files: payload.files,
+          share_id: ctl.share?.id || undefined,
         }),
       });
       const ctype = (res.headers.get('content-type') || '').toLowerCase();
@@ -580,6 +648,147 @@ function resumeCloud(key, msgId, ctl) {
   const prevStop = ctl.stop;
   ctl.stop = () => { document.removeEventListener('visibilitychange', onVisible); clearTimeout(ctl.timer); prevStop(); };
   attempt();
+}
+
+// ── 分享和续聊：和网页 /a/{id} 同一套接口 ─────────────────────────────────────────
+// 分享后这段对话存成云端的一条记录，链接给别人，对方打开能看也能接着聊；
+// 谁要说话先抢这一轮，说完把这一问一答写回记录，下一个人再抢。
+
+async function cloudJson(path, { method = 'GET', body } = {}) {
+  const res = await fetch(`${cloudBase()}${path}`, {
+    method,
+    headers: authHeaders(body ? { 'Content-Type': 'application/json' } : {}),
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => null);
+  return { res, data };
+}
+
+/** 写进云端记录的样子（附件原件不上传，只留文件名） */
+function toShareMessages(messages) {
+  return (messages || []).filter((m) => !m.pending && !m.error && (m.content || m.files?.length)).map((m) => {
+    const o = { role: m.role, content: String(m.content || '') };
+    if (m.role === 'user') {
+      if (m.at) o.at = m.at;
+      if (m.author) o.author = m.author;
+      if (m.files?.length) o.files = m.files;
+    } else {
+      if (m.startedAt) o.startedAt = m.startedAt;
+      if (m.endedAt) {
+        o.finishedAt = m.endedAt;
+        if (m.startedAt) o.durationMs = m.endedAt - m.startedAt;
+      }
+    }
+    return o;
+  });
+}
+
+function fromShareMessages(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
+    .map((m) => ({
+      id: newId(m.role === 'user' ? 'u' : 'a'),
+      role: m.role,
+      content: String(m.content || ''),
+      ...(m.at ? { at: Number(m.at) } : {}),
+      ...(m.author ? { author: String(m.author) } : {}),
+      ...(Array.isArray(m.files) && m.files.length ? { files: m.files } : {}),
+      ...(Array.isArray(m.images) && m.images.length ? { images: m.images } : {}),
+      ...(m.startedAt ? { startedAt: Number(m.startedAt) } : {}),
+      ...(m.finishedAt ? { endedAt: Number(m.finishedAt) } : {}),
+    }));
+}
+
+/** 云端比本机多（别人接着聊过）才换成云端的，不然留着本机的（本机有缩略图） */
+function absorbShare(key, list) {
+  const remote = fromShareMessages(list);
+  const c = state.convs[key];
+  if (!c || isRunning(c)) return;
+  const local = (c.messages || []).filter((m) => !m.error);
+  if (remote.length > local.length) setConv(key, () => ({ messages: remote, updatedAt: Date.now() }));
+}
+
+function shareLink(agentId, shareId) {
+  return `${cloudBase()}/a/${encodeURIComponent(agentId)}?share=${encodeURIComponent(shareId)}`;
+}
+
+/** 分享当前对话：已经分享过就沿用同一条。返回 { url } 或 { error: 'auth' | 'fail' } */
+export async function shareConv(key, agentId, author) {
+  const c = state.convs[key];
+  if (!c?.messages?.length) return { error: 'fail' };
+  if (c.shareId) return { url: c.shareUrl || shareLink(agentId, c.shareId) };
+  // 自己说的话标上名字，别人打开链接分得清谁说的
+  if (author) {
+    setConv(key, (p) => ({ messages: p.messages.map((m) => (m.role === 'user' && !m.author ? { ...m, author } : m)) }));
+  }
+  try {
+    const { res, data } = await cloudJson('/api/agent-chats/shares', {
+      method: 'POST', body: { assistant_id: agentId, messages: toShareMessages(state.convs[key].messages) },
+    });
+    if (res.status === 401) return { error: 'auth' };
+    if (!res.ok || !data?.id) return { error: 'fail' };
+    const url = data.url || shareLink(agentId, data.id);
+    setConv(key, () => ({ shareId: data.id, shareUrl: url }));
+    return { url };
+  } catch {
+    return { error: 'fail' };
+  }
+}
+
+/** 打开对话时、看着的时候定时拉一次：别人接着说的补进来，别人正在说就标出来 */
+export async function syncShare(key) {
+  const c = state.convs[key];
+  if (!c?.shareId) return;
+  try {
+    const { res, data } = await cloudJson(`/api/agent-chats/shares/${encodeURIComponent(c.shareId)}`);
+    if (state.convs[key]?.shareId !== c.shareId) return;
+    if (res.status === 404) { setConv(key, () => NO_SHARE); return; }
+    if (!res.ok || !data) return;
+    absorbShare(key, data.messages);
+    const turn = data.turn && !data.turn.mine ? { author: data.turn.author || '', text: data.turn.text || '' } : null;
+    const prev = state.convs[key]?.foreignTurn || null;
+    if (JSON.stringify(prev) !== JSON.stringify(turn)) setConv(key, () => ({ foreignTurn: turn }));
+  } catch { /* 网络不好下次再拉 */ }
+}
+
+/** 这一轮结束：成功就把这一问一答写回记录，交出发言权 */
+async function finishTurn(key, share, commit) {
+  const tail = commit ? toShareMessages(state.convs[key]?.messages).slice(-2) : [];
+  try {
+    const { res, data } = await cloudJson(`/api/agent-chats/shares/${encodeURIComponent(share.id)}/turn/finish`, {
+      method: 'POST', body: { token: share.token, messages: tail },
+    });
+    if (res.ok && state.convs[key]?.shareId === share.id) absorbShare(key, data?.messages);
+  } catch { /* 锁过期后别人也能重新抢 */ }
+}
+
+/** 这个智能体分享过的对话（自己的；智能体是自己的就是所有人的），新的在前 */
+export async function listShares(agentId) {
+  try {
+    const { res, data } = await cloudJson(`/api/agent-chats/shares?assistant_id=${encodeURIComponent(agentId)}`);
+    if (!res.ok) return [];
+    return (data?.shares || []).filter((x) => x?.id && Array.isArray(x.messages) && x.messages.length)
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  } catch {
+    return [];
+  }
+}
+
+/** 接着聊一条分享：当前这段先存进历史 */
+export function openShare(key, agentId, share) {
+  if (runners.has(key) || !share?.id) return;
+  const cur = state.convs[key];
+  if (cur?.shareId === share.id) return;
+  archive(key);
+  setConv(key, () => ({
+    sessionId: newId('s'),
+    messages: fromShareMessages(share.messages),
+    unread: false,
+    updatedAt: Date.now(),
+    ...NO_SHARE,
+    shareId: share.id,
+    shareUrl: shareLink(agentId, share.id),
+  }));
 }
 
 // ── 重开 App：接上没跑完的 ─────────────────────────────────────────────────────

@@ -202,6 +202,7 @@ function formatLegacyPlatform(platform) {
   const p = String(platform).trim();
   if (p === 'MacIntel' || p === 'MacPPC') return 'macOS';
   if (p === 'Win32') return 'Windows';
+  if (/^darwin$/i.test(p)) return 'macOS';
   if (/^darwin\//i.test(p)) {
     return p.replace(/^darwin\//i, 'macOS ');
   }

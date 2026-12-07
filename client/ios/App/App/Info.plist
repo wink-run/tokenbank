@@ -6,6 +6,11 @@
 	<string>$(CAPACITOR_DEBUG)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Token Bank</string>
 	<key>CFBundleExecutable</key>
@@ -29,8 +34,12 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Take a photo to send to an agent as an attachment.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Pick photos to send to an agent as attachments.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Token Bank 需要访问局域网，才能连接你自己部署的 Docker 后端。</string>
+	<string>Token Bank needs local network access to reach the Docker backend you host yourself.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

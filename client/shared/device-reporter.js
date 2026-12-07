@@ -13,6 +13,7 @@ const HEARTBEAT_INTERVAL_MS = 60 * 1000; // 60s（服务端 2 分钟无心跳会
 
 // ── Module state ──────────────────────────────────────────────────────────────
 
+let _adminUrls = null; // 自建后端：返回管理口地址列表的函数
 let _config   = null;  // { type, name, platform, version, serverUrl, userJwt, device_id }
 let _timer    = null;
 let _getStats = null;  // () => { calls, errors, providers_active }  (may be async)
@@ -154,6 +155,7 @@ async function _sendHeartbeat(online = true) {
         name     : _currentName(),
         platform : _config.platform || '',
         stats    : { ...statsClean, inventory },
+        ...(_adminUrls ? { admin_urls: _safeAdminUrls() } : {}),
       },
       _config.userJwt
     );
@@ -274,4 +276,18 @@ function onContext(fn) {
   _contextListener = typeof fn === 'function' ? fn : null;
 }
 
-module.exports = { init, start, stop, setUserJwt, setInventoryExtra, onContext };
+/** 自建后端（Docker / CLI）随心跳报管理口地址，手机 App 登录后据此列出能连的设备 */
+function setAdminUrls(fn) { _adminUrls = typeof fn === 'function' ? fn : null; }
+
+function _safeAdminUrls() {
+  try { return (_adminUrls() || []).map(String).slice(0, 8); } catch (_) { return []; }
+}
+
+/** 当前云端地址、账号令牌和设备号；没登录时为 null */
+function getContext() {
+  return _config?.serverUrl && _config?.userJwt && _config?.device_id
+    ? { serverUrl: _config.serverUrl, token: _config.userJwt, deviceId: _config.device_id }
+    : null;
+}
+
+module.exports = { init, start, stop, setUserJwt, setInventoryExtra, onContext, setAdminUrls, getContext };

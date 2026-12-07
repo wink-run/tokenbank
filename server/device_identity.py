@@ -31,6 +31,20 @@ def _norm_name(name: str) -> str:
     return re.sub(r"\.local$", "", raw, flags=re.I).strip().casefold()
 
 
+def platform_family(platform: str) -> str:
+    """同一台电脑换网卡、换写法时仍算同一个系统。
+
+    桌面登记写「macOS」，设备网络常写 darwin。这不是两台机器。
+    Linux 的架构（x64 / arm64）不在这里合并，两台不同的机器要分开。
+    """
+    plat = (platform or "").strip().casefold()
+    if plat in {"darwin", "macintel", "macppc"} or plat.startswith("macos") or plat.startswith("darwin"):
+        return "macos"
+    if plat in {"win32"} or plat.startswith("windows"):
+        return "windows"
+    return ""
+
+
 def pick_existing_device_id(rows, name: str, platform: str) -> str | None:
     """这台电脑已经登记过就返回那个设备号，调用方不要再新建。
 
@@ -46,6 +60,17 @@ def pick_existing_device_id(rows, name: str, platform: str) -> str | None:
     same = [r for r in rows or [] if device_identity_key(r.get("name") or "", r.get("platform") or "") == key]
     if same:
         return same[0].get("id") or None
+    # macOS 和 darwin 是同一台换了写法，不是新设备。IP 变了也不该再开一条。
+    fam = platform_family(platform)
+    if fam:
+        named = [
+            r for r in rows or []
+            if _norm_name(r.get("name") or "") == key[0]
+            and platform_family(r.get("platform") or "") == fam
+            and not is_placeholder_device_name(r.get("name") or "")
+        ]
+        if named:
+            return named[0].get("id") or None
     if (platform or "").strip():
         return None
     named = [

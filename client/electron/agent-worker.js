@@ -1512,6 +1512,12 @@ function connect(cfg) {
 
     if (msg.type === 'pong' || msg.type === 'ping') return;
 
+    // 手机经官方中继打开这台电脑的工作台（云端已核对是本人、开了中继包月）
+    if (msg.type === 'tunnel_request' || msg.type === 'tunnel_close') {
+      require('./relay-api').onMessage(msg, send);
+      return;
+    }
+
     if (msg.type === 'offline_models') {
       applyOfflineModels(msg.models, msg.reason);
       return;

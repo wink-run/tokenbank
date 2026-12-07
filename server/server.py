@@ -36,6 +36,7 @@ from device_router import router as device_router
 from mesh_router import router as mesh_router
 from mesh_hire import router as mesh_hire_router
 from mesh_relay import router as mesh_relay_router
+import relay_tunnel
 from auth import get_current_user_id
 from api_errors import DispatchError, openai_error_response
 from dispatch import handle_chat
@@ -220,6 +221,7 @@ app.include_router(studio_admin_router, prefix="/admin")   # 社区圈 预定义
                                                     # PUT/DELETE /api/config/tools|routes (admin)
 app.include_router(tools_router, tags=["tools"])           # 工具合集站（消费端）
 app.include_router(device_router, tags=["device"])
+app.include_router(relay_tunnel.router, tags=["device"])  # 手机经官方中继连桌面版：/device/{id}/tunnel/*、/relay/pass
 app.include_router(mesh_relay_router, tags=["mesh"])    # 内置官方中继：/mesh/ws
 app.include_router(mesh_hire_router, tags=["mesh"])     # 雇佣走设备通道：签雇佣票、结算
 app.include_router(mesh_router, tags=["mesh"])            # 设备网络：证书、地址簿、吊销、中继放行
@@ -2106,6 +2108,10 @@ async def worker_ws(ws: WebSocket):
                     worker.active_requests = max(0, worker.active_requests - 1)
                 continue
 
+            # 手机经中继发来的工作台请求，桌面版的回包
+            if relay_tunnel.on_worker_message(worker, msg):
+                continue
+
             req_id = msg.get("req_id")
             if not req_id or req_id not in worker.pending:
                 continue
@@ -2173,6 +2179,7 @@ async def worker_ws(ws: WebSocket):
     finally:
         if worker:
             pool.remove(worker)
+            relay_tunnel.on_worker_closed(worker)
             for entry in worker.pending.values():
                 await entry["queue"].put(("error", "worker disconnected"))
             worker.pending.clear()

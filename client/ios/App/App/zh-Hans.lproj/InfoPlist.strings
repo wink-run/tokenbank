@@ -1,0 +1,3 @@
+NSCameraUsageDescription = "拍照后作为附件发给智能体。";
+NSPhotoLibraryUsageDescription = "从相册选图片作为附件发给智能体。";
+NSLocalNetworkUsageDescription = "Token Bank 需要访问局域网，才能连接你自己部署的 Docker 后端。";

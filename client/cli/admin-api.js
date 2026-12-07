@@ -28,6 +28,21 @@ const compressionReport = require('../electron/compression-report');
 const agentControl = require('./agent-control');
 const reporter = require('../shared/device-reporter');
 const ipcBridge = require('./ipc-bridge');
+const remoteAuth = require('./remote-auth');
+const backendUrls = require('./backend-urls');
+
+// 手机 App 用账号连接时交来的票：拿本机登录的账号令牌问云端，票是不是签给这台设备的主人
+remoteAuth.setTicketVerifier(async (ticket) => {
+  const ctx = reporter.getContext();
+  if (!ctx) return false;
+  const r = await fetch(`${ctx.serverUrl.replace(/\/+$/, '')}/device/connect-ticket/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ctx.token}` },
+    body: JSON.stringify({ ticket, device_id: ctx.deviceId }),
+    signal: AbortSignal.timeout(8000),
+  });
+  return r.ok;
+});
 
 // ── Module state ──────────────────────────────────────────────────────────────
 
@@ -58,7 +73,7 @@ function setCors(req, res) {
   if (ipcBridge.isAppOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-TokenBank-Bridge, X-TokenBank-Server');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-TokenBank-Bridge, X-TokenBank-Server, X-TokenBank-Auth');
   } else {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
@@ -785,6 +800,11 @@ async function handleRequest(req, res) {
   const url    = req.url.split('?')[0];
   const method = req.method.toUpperCase();
 
+  // 从别的机器来的 /api 请求要先登录；本机照旧（见 remote-auth.js）
+  if (await remoteAuth.guard(req, res, url, method)) return;
+  // 登录过的远程请求用的地址，报给云端（没登录的不记，免得被人塞进假地址）
+  if (url.startsWith('/api/') && !remoteAuth.isLoopback(req)) backendUrls.note(req);
+
   // ── 资产管理 / 命令行智能体（复用桌面版 IPC handler，见 ipc-bridge.js）────────
   if (url.startsWith('/api/bridge/')) {
     await ipcBridge.handle(req, res, url, method);
@@ -1413,6 +1433,9 @@ function start(port, gatewayInstance, bindHost = '127.0.0.1', opts = {}) {
   _gateway = gatewayInstance;
   _reporterGetStats = opts.reporterGetStats || null;
   applyAgentApiKey(readLocalConfig() || {});
+  // 只在对外监听时才需要远程登录：启动时就把用户名密码准备好（没设时打出生成的密码）
+  if (!['127.0.0.1', '::1', 'localhost'].includes(String(bindHost))) remoteAuth.load();
+  reporter.setAdminUrls(() => backendUrls.list({ port, bindHost }));
 
   _server = http.createServer((req, res) => {
     try { require('../electron/mesh/glue').noteReachedHost(req.headers.host); } catch { /* 设备网络还没挂上 */ }

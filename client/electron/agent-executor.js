@@ -2513,8 +2513,8 @@ class AgentExecutor extends EventEmitter {
         args.push('--add-dir', projectDir);
       }
 
-      // 出租接单：系统定义里说明自己是在给雇佣方干活，不能报本机路径
-      if (confined) {
+      // 出租接单：系统定义里说明自己是在给雇佣方干活，不能报本机路径。主人从云端调自己的不算出租
+      if (confined && options.callContext !== 'owner') {
         args = applyRentalDefinition(args);
       }
 

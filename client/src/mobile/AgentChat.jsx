@@ -7,11 +7,65 @@ import { useLang } from '../store/lang';
 import { useAuth } from '../store/index';
 import { getPublicCommunityAgent } from '../api/client';
 import { StreamMarkdownContent } from '../components/RichMediaContent';
-import { parseAgent, AgentAvatar, agentMeta } from './agentCards';
+import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
 import {
   useConv, isRunning, setOpenConv, setDraft, newChat, stopChat, useHistory, openHistory, deleteHistory,
-  sendMessage, regenerate, editFailed,
+  sendMessage, regenerate, editFailed, shareConv, syncShare, listShares, openShare,
 } from './chatStore';
+
+// 和网页同样的数量：图片 3 张，其他文件 4 个、每个 8MB。
+// 图片发出前缩到长边 2048 的 JPEG，手机原图再大也能发；服务端每张收 5.5M 字符的 data URL
+const IMAGE_MAX = 3;
+const FILE_MAX = 4;
+const IMAGE_SRC_MAX_BYTES = 40 * 1024 * 1024;
+const IMAGE_SEND_MAX_CHARS = 5_400_000;
+const FILE_MAX_BYTES = 8 * 1024 * 1024;
+
+function readDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+/** 把图缩到长边 side 以内并转成 JPEG；读不了时返回空串 */
+function scaleImage(dataUrl, side, quality) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, side / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * k));
+      c.height = Math.max(1, Math.round(img.height * k));
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      try { resolve(c.toDataURL('image/jpeg', quality)); } catch { resolve(''); }
+    };
+    img.onerror = () => resolve('');
+    img.src = dataUrl;
+  });
+}
+
+/** 对话里存的缩略图：长边 320，存在本机不占地方 */
+const makeThumb = (dataUrl) => scaleImage(dataUrl, 320, 0.7);
+
+/** 发给智能体的图：长边 2048，还嫌大就再缩一档 */
+async function shrinkForSend(dataUrl) {
+  for (const [side, q] of [[2048, 0.85], [1600, 0.8], [1200, 0.75]]) {
+    const out = await scaleImage(dataUrl, side, q);
+    if (out && out.length <= IMAGE_SEND_MAX_CHARS) return out;
+  }
+  return '';
+}
+
+/** 自己在分享里的署名：昵称，没有就用邮箱 @ 前一段（和服务端同口径） */
+function authorLabel(user) {
+  return String(user?.nickname || String(user?.email || '').split('@')[0] || '').trim();
+}
 
 function formatDuration(t, ms) {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -71,6 +125,7 @@ function ErrorBox({ m, isLast, onRetry, onEdit, onSignIn }) {
     bridge: t('mobile.detail.ownUnavailable'),
     noMain: t('mobile.detail.noMainAgent'),
     other: t('mobile.chat.err.other', { msg: m.error }),
+    turnBusy: t('mobile.chat.err.turnBusy', { who: m.error || t('mobile.chat.someone') }),
   }[kind] || t(`mobile.chat.err.${kind}`);
   return (
     <div className="mt-1.5 rounded-xl bg-red-50 dark:bg-red-500/10 px-2.5 py-2 text-[13px] text-red-700 dark:text-red-300">
@@ -91,7 +146,7 @@ function Reply({ m, isLast, running, now, onRegenerate, onEdit, onSignIn }) {
   const { t } = useLang();
   const [copied, setCopied] = useState(false);
   const elapsed = (m.endedAt || now) - (m.startedAt || now);
-  const meta = [m.device, m.startedAt ? formatDuration(t, elapsed) : ''].filter(Boolean).join(' · ');
+  const meta = [msgTime(t, m.startedAt), m.device, m.startedAt ? formatDuration(t, elapsed) : ''].filter(Boolean).join(' · ');
   const showActions = !m.pending && !!m.content;
   return (
     <div className="self-start max-w-[92%] min-w-[40%]">
@@ -140,21 +195,43 @@ function historyTitle(h) {
   return String(first?.content || h.messages[0]?.content || '').replace(/\s+/g, ' ').trim() || '…';
 }
 
-function historyTime(ts) {
-  const d = new Date(ts || 0);
+/** 今天只写时分，昨天写「昨天」，更早写月-日；不是今年的带上年 */
+function msgTime(t, ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
   const now = new Date();
-  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   if (d.toDateString() === now.toDateString()) return hm;
-  return `${d.getMonth() + 1}-${d.getDate()} ${hm}`;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return `${t('mobile.chat.yesterday')} ${hm}`;
+  const md = `${d.getMonth() + 1}-${d.getDate()}`;
+  return `${d.getFullYear() === now.getFullYear() ? md : `${d.getFullYear()}-${md}`} ${hm}`;
 }
 
 /** 右上角「历史」打开：这个智能体以前的对话，点一段接着聊 */
-function HistoryList({ chatKey, onPick }) {
+function HistoryList({ chatKey, agentId, shares, onPick }) {
   const { t } = useLang();
   const list = useHistory(chatKey);
-  if (!list.length) return null;
   return (
-    <div className="w-full pb-2">
+    <div className="w-full pb-2 flex flex-col gap-4">
+      {shares?.length > 0 && (
+        <div>
+          <div className="px-4 pb-1.5 text-[13px] text-zinc-500 dark:text-zinc-400">{t('mobile.chat.shared', { n: shares.length })}</div>
+          <div className="rounded-2xl bg-white dark:bg-zinc-900 overflow-hidden">
+            {shares.map((x, i) => (
+              <button key={x.id} type="button" onClick={() => { openShare(chatKey, agentId, x); haptic('tap'); onPick?.(); }}
+                className={`tb-press w-full text-left px-4 py-2.5 ${i ? 'border-t border-zinc-900/[0.06] dark:border-white/10' : ''}`}>
+                <div className="text-[15px] text-zinc-900 dark:text-zinc-100 truncate">{x.preview || '…'}</div>
+                <div className="text-[12px] text-zinc-400 truncate">
+                  {[x.mine ? t('mobile.chat.sharedMine') : x.author, msgTime(t, Date.parse(x.created_at || '') || 0), t('mobile.chat.historyCount', { n: x.messages.length })].filter(Boolean).join(' · ')}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {list.length > 0 && (
+    <div>
       <div className="px-4 pb-1.5 text-[13px] text-zinc-500 dark:text-zinc-400">{t('mobile.chat.history', { n: list.length })}</div>
       <div className="rounded-2xl bg-white dark:bg-zinc-900 overflow-hidden">
         {list.map((h, i) => (
@@ -162,7 +239,7 @@ function HistoryList({ chatKey, onPick }) {
             <button type="button" onClick={() => { openHistory(chatKey, h.sessionId); haptic('tap'); onPick?.(); }}
               className={`tb-press min-w-0 flex-1 text-left pl-4 py-2.5 ${i ? 'border-t border-zinc-900/[0.06] dark:border-white/10' : ''}`}>
               <div className="text-[15px] text-zinc-900 dark:text-zinc-100 truncate">{historyTitle(h)}</div>
-              <div className="text-[12px] text-zinc-400">{historyTime(h.updatedAt)} · {t('mobile.chat.historyCount', { n: h.messages.length })}</div>
+              <div className="text-[12px] text-zinc-400">{msgTime(t, h.updatedAt)} · {t('mobile.chat.historyCount', { n: h.messages.length })}</div>
             </button>
             <button type="button" aria-label={t('mobile.chat.historyDelete')}
               onClick={() => { if (window.confirm(t('mobile.chat.historyDeleteConfirm'))) deleteHistory(chatKey, h.sessionId); }}
@@ -170,6 +247,8 @@ function HistoryList({ chatKey, onPick }) {
           </div>
         ))}
       </div>
+    </div>
+      )}
     </div>
   );
 }
@@ -194,6 +273,11 @@ export default function AgentChat() {
   const pinned = useRef(true);
   const [jump, setJump] = useState(false);
   const [input, setInput] = useState(conv?.draft || '');
+  const [atts, setAtts] = useState([]); // 待发的附件 [{ id, kind, dataUrl, thumb, name }]
+  const [attErr, setAttErr] = useState('');
+  const fileRef = useRef(null);
+  const [shares, setShares] = useState([]);
+  const [shareNote, setShareNote] = useState('');
 
   useEffect(() => {
     setOpenConv(key);
@@ -262,14 +346,86 @@ export default function AgentChat() {
   // 访客只能试一轮：已经有一轮完成的回答就要求登录
   const guestUsed = !own && !user && messages.some((m) => m.role === 'assistant' && !m.pending && !m.error);
   const offline = target && target.kind !== 'route' && target.online === false;
-  const ctx = { loggedIn: !!user };
+  // 市场上的（经云端执行的）才能分享和续聊：分享记录挂在云端名片上
+  const cloud = !!agent && !own && agent.kind !== 'route';
+  const me = authorLabel(user);
+  const ctx = {
+    loggedIn: !!user,
+    author: conv?.shareId ? me : '',
+    imageOnlyText: t('mobile.chat.imageOnly'),
+    fileOnlyText: t('mobile.chat.fileOnly'),
+  };
   const signIn = () => navigate('/login', { state: { from: location.pathname } });
+  const foreign = conv?.foreignTurn || null;
+
+  // 分享出去的对话：打开时拉一次，看着的时候每 3 秒拉一次，别人接着说的能看到
+  useEffect(() => {
+    if (!conv?.shareId) return undefined;
+    syncShare(key);
+    const id2 = setInterval(() => { if (document.visibilityState === 'visible') syncShare(key); }, 3000);
+    return () => clearInterval(id2);
+  }, [key, conv?.shareId]);
+
+  // 打开历史时顺带拉一下云端分享过的对话
+  useEffect(() => {
+    if (!showHistory || !cloud || !user) return;
+    let alive = true;
+    listShares(agent.id).then((list) => { if (alive) setShares(list); });
+    return () => { alive = false; };
+  }, [showHistory, cloud, user, agent?.id]);
+
+  async function addFiles(fileList) {
+    setAttErr('');
+    const next = atts.slice();
+    for (const file of Array.from(fileList || [])) {
+      const isImage = String(file.type || '').startsWith('image/');
+      const have = next.filter((a) => (a.kind === 'image') === isImage).length;
+      if (have >= (isImage ? IMAGE_MAX : FILE_MAX)) { setAttErr(t('mobile.chat.attachLimit')); continue; }
+      if (file.size > (isImage ? IMAGE_SRC_MAX_BYTES : FILE_MAX_BYTES)) { setAttErr(t('mobile.chat.attachSize')); continue; }
+      try {
+        let dataUrl = await readDataUrl(file);
+        if (!dataUrl.startsWith('data:')) continue;
+        const kind = isImage && dataUrl.startsWith('data:image/') ? 'image' : 'file';
+        if (kind === 'image') {
+          dataUrl = await shrinkForSend(dataUrl);
+          if (!dataUrl) { setAttErr(t('mobile.chat.attachSize')); continue; }
+        }
+        next.push({
+          id: `${Date.now()}${Math.random().toString(36).slice(2, 6)}`,
+          kind,
+          dataUrl,
+          thumb: kind === 'image' ? await makeThumb(dataUrl) : '',
+          name: file.name || (kind === 'image' ? 'image' : 'file'),
+        });
+      } catch { setAttErr(t('mobile.chat.attachSize')); }
+    }
+    setAtts(next);
+  }
 
   function send() {
     const text = input.trim();
-    if (!text || running || guestUsed || !agent) return;
+    if ((!text && !atts.length) || running || guestUsed || !agent || foreign) return;
     pinned.current = true;
-    if (sendMessage(key, target, text, ctx)) { setInput(''); haptic('tap'); }
+    if (sendMessage(key, target, text, { ...ctx, attachments: atts })) {
+      setInput(''); setAtts([]); setAttErr(''); haptic('tap');
+    }
+  }
+
+  async function share() {
+    if (!user) { signIn(); return; }
+    setShareNote('');
+    const r = await shareConv(key, agent.id, me);
+    if (r.error === 'auth') { signIn(); return; }
+    if (!r.url) { setShareNote(t('mobile.chat.shareFail')); return; }
+    haptic('tap');
+    try {
+      if (navigator.share) { await navigator.share({ title: name, url: r.url }); return; }
+    } catch (e) {
+      if (e?.name === 'AbortError') return; // 用户关掉了分享面板
+    }
+    const ok = await navigator.clipboard?.writeText(r.url).then(() => true, () => false);
+    setShareNote(ok ? t('mobile.chat.shareCopied') : r.url);
+    setTimeout(() => setShareNote(''), 2500);
   }
   function stop() {
     if (window.confirm(t('mobile.chat.stopConfirm'))) stopChat(key);
@@ -307,7 +463,14 @@ export default function AgentChat() {
               </div>
             )}
           </div>
-          <button type="button" onClick={() => setShowHistory((v) => !v)} disabled={running || !history.length}
+          {cloud && (
+            <button type="button" onClick={share} disabled={running || !messages.length}
+              aria-label={t('mobile.chat.share')}
+              className={`w-9 h-9 flex items-center justify-center disabled:opacity-30 ${conv?.shareId ? 'text-green-600 dark:text-green-400' : 'text-blue-600 dark:text-blue-400'}`}>
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 15V3" /><path d="m7 8 5-5 5 5" /><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" /></svg>
+            </button>
+          )}
+          <button type="button" onClick={() => setShowHistory((v) => !v)} disabled={running || (!history.length && !(cloud && user))}
             aria-label={t('mobile.chat.historyOpen')} aria-pressed={showHistory}
             className={`w-9 h-9 flex items-center justify-center rounded-full disabled:opacity-30 ${showHistory ? 'bg-blue-600 text-white' : 'text-blue-600 dark:text-blue-400'}`}>
             <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" /></svg>
@@ -322,7 +485,7 @@ export default function AgentChat() {
           <div className="flex gap-3 px-4 pb-3">
             <AgentAvatar agent={agent} name={name} size={40} />
             <div className="min-w-0 text-[13px] text-zinc-600 dark:text-zinc-300">
-              {agent?.description && <div>{agent.description}</div>}
+              {agent?.description && <div>{agentDesc(agent, t)}</div>}
               <div className="text-[12px] text-zinc-400 mt-0.5">{agent ? agentMeta(t, agent, owner) : ''}</div>
             </div>
           </div>
@@ -330,16 +493,22 @@ export default function AgentChat() {
       </div>
 
       <div className="relative flex-1 min-h-0">
-        {showHistory && history.length > 0 && (
+        {showHistory && (
           <div className="absolute inset-0 z-20 overflow-y-auto bg-zinc-100 dark:bg-zinc-950 px-3 py-3">
-            <HistoryList chatKey={key} onPick={() => setShowHistory(false)} />
+            <HistoryList chatKey={key} agentId={agent?.id} shares={shares} onPick={() => setShowHistory(false)} />
+            {!history.length && !shares.length && (
+              <div className="pt-10 text-center text-[13px] text-zinc-500">{t('mobile.chat.historyEmpty')}</div>
+            )}
           </div>
+        )}
+        {shareNote && (
+          <div className="absolute top-2 left-1/2 -translate-x-1/2 z-30 max-w-[90%] truncate rounded-full bg-zinc-900/85 dark:bg-white/90 px-3 py-1.5 text-[13px] text-white dark:text-zinc-900 shadow-lg">{shareNote}</div>
         )}
         <div ref={listRef} onScroll={onScroll} className="h-full overflow-y-auto px-3 py-3 flex flex-col gap-3">
           {!messages.length && (
             <div className="m-auto text-center px-6 flex flex-col items-center gap-3">
               <AgentAvatar agent={agent} name={name} size={56} />
-              {agent?.description && <div className="text-[14px] text-zinc-700 dark:text-zinc-200">{agent.description}</div>}
+              {agent?.description && <div className="text-[14px] text-zinc-700 dark:text-zinc-200">{agentDesc(agent, t)}</div>}
               <div className="text-[13px] text-zinc-500 dark:text-zinc-400">
                 {agent?.kind === 'route' ? t('mobile.detail.emptyRoute') : (own && !agent.hired) || agent?.ownPublished ? t('mobile.detail.emptyOwn') : t('mobile.detail.empty')}
               </div>
@@ -347,7 +516,24 @@ export default function AgentChat() {
           )}
           {messages.map((m, i) => (
             m.role === 'user' ? (
-              <div key={m.id} className="self-end max-w-[85%] rounded-2xl bg-blue-600 px-3 py-2 text-[15px] text-white whitespace-pre-wrap break-words select-text">{m.content}</div>
+              <div key={m.id} className="self-end max-w-[85%] flex flex-col items-end gap-1">
+                {/* 分享里别人说的：标出是谁 */}
+                {m.author && m.author !== me && <div className="px-1 text-[11px] text-zinc-500">{m.author}</div>}
+                {m.images?.length > 0 && (
+                  <div className="flex flex-wrap justify-end gap-1">
+                    {m.images.map((src, j) => <img key={j} src={src} alt="" className="w-24 h-24 rounded-xl object-cover bg-zinc-200 dark:bg-zinc-800" />)}
+                  </div>
+                )}
+                {m.files?.length > 0 && (
+                  <div className="flex flex-wrap justify-end gap-1">
+                    {m.files.map((f, j) => (
+                      <span key={j} className="max-w-[200px] truncate rounded-lg bg-zinc-200 dark:bg-zinc-800 px-2 py-1 text-[12px] text-zinc-700 dark:text-zinc-200">📄 {f.name}</span>
+                    ))}
+                  </div>
+                )}
+                <div className={`rounded-2xl px-3 py-2 text-[15px] whitespace-pre-wrap break-words select-text ${m.author && m.author !== me ? 'bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100' : 'bg-blue-600 text-white'}`}>{m.content}</div>
+                {m.at ? <div className="px-1 text-[11px] text-zinc-400">{msgTime(t, m.at)}</div> : null}
+              </div>
             ) : (
               <Reply key={m.id} m={m} isLast={i === lastIdx} running={running} now={now}
                 onRegenerate={() => regenerate(key, target || conv?.agent, ctx)}
@@ -368,6 +554,26 @@ export default function AgentChat() {
         {offline && !guestUsed && (
           <div className="mb-2 text-[12px] text-amber-600">{own ? t('mobile.chat.offlineOwn') : t('mobile.detail.offline')}</div>
         )}
+        {foreign && !running && (
+          <div className="mb-2 flex items-center gap-2 text-[12px] text-blue-600 dark:text-blue-400">
+            <span className="tb-typing" aria-hidden><i /><i /><i /></span>
+            <span className="truncate">{t('mobile.chat.foreignTurn', { who: foreign.author || t('mobile.chat.someone') })}{foreign.text ? `：${foreign.text}` : ''}</span>
+          </div>
+        )}
+        {(atts.length > 0 || attErr) && (
+          <div className="mb-2 flex items-center gap-2 overflow-x-auto">
+            {atts.map((a) => (
+              <div key={a.id} className="relative shrink-0">
+                {a.kind === 'image'
+                  ? <img src={a.thumb || a.dataUrl} alt="" className="w-14 h-14 rounded-xl object-cover" />
+                  : <div className="w-28 h-14 rounded-xl bg-zinc-100 dark:bg-zinc-800 px-2 flex items-center text-[12px] text-zinc-700 dark:text-zinc-200"><span className="line-clamp-2 break-all">📄 {a.name}</span></div>}
+                <button type="button" aria-label={t('mobile.chat.attachRemove')} onClick={() => setAtts((v) => v.filter((x) => x.id !== a.id))}
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-zinc-900/80 text-white text-[12px] leading-5 text-center">×</button>
+              </div>
+            ))}
+            {attErr && <span className="shrink-0 text-[12px] text-red-500">{attErr}</span>}
+          </div>
+        )}
         {guestUsed ? (
           <div className="flex items-center gap-3 pb-2">
             <span className="flex-1 text-[13px] text-zinc-500">{t('mobile.detail.guestOnce')}</span>
@@ -378,6 +584,13 @@ export default function AgentChat() {
           </div>
         ) : (
           <div className="flex items-end gap-2 pb-2">
+            <input ref={fileRef} type="file" multiple className="hidden"
+              onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+            <button type="button" onClick={() => fileRef.current?.click()} disabled={running}
+              aria-label={t('mobile.chat.attach')}
+              className="shrink-0 w-10 h-10 rounded-full text-zinc-500 dark:text-zinc-400 flex items-center justify-center disabled:opacity-30">
+              <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M12 5v14" /><path d="M5 12h14" /></svg>
+            </button>
             <textarea
               ref={inputRef}
               rows={1}
@@ -392,7 +605,7 @@ export default function AgentChat() {
                 <span className="w-3.5 h-3.5 rounded-sm bg-white dark:bg-zinc-900" />
               </button>
             ) : (
-              <button type="button" onClick={send} disabled={!input.trim()} aria-label={t('mobile.detail.send')}
+              <button type="button" onClick={send} disabled={(!input.trim() && !atts.length) || !!foreign} aria-label={t('mobile.detail.send')}
                 className="shrink-0 w-10 h-10 rounded-full bg-blue-600 text-white flex items-center justify-center disabled:opacity-30">
                 <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
               </button>

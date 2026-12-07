@@ -36,7 +36,7 @@ function WorkGuide() {
           <div className="mt-1 text-[13px] text-zinc-500 dark:text-zinc-400">{t('mobile.work.guideDesc')}</div>
         </div>
       </div>
-      <BackendSettings embedded />
+      <BackendSettings embedded onLogin={() => window.dispatchEvent(new Event('tb:go-login'))} />
     </div>
   );
 }
@@ -69,10 +69,11 @@ function useKeyboardOpen() {
   return open;
 }
 
-/** 绑了后端却连不上：顶部一条提示，可以重试或去改地址。启动时和回到前台时各测一次 */
+/** 绑了后端却连不上或登录过期：顶部一条提示，可以重试或去改地址。启动时、回到前台时、接口报未登录时各测一次 */
 function BackendBanner({ onEdit }) {
   const { t } = useLang();
   const [down, setDown] = useState(false);
+  const [authLost, setAuthLost] = useState(false);
   const [checking, setChecking] = useState(false);
   const check = async (reloadIfBack) => {
     setChecking(true);
@@ -81,12 +82,18 @@ function BackendBanner({ onEdit }) {
     // 启动时没连上，bridge 没装好：连上了就整页重载，把资产和智能体接口接回来
     if (r.ok && reloadIfBack) { reloadApp(); return; }
     setDown(!r.ok);
+    setAuthLost(!r.ok && r.error === 'auth');
   };
   useEffect(() => {
     check(false);
     const onVis = () => { if (document.visibilityState === 'visible') check(false); };
+    const onAuth = () => check(false);
     document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
+    window.addEventListener('tb:backend-auth', onAuth);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('tb:backend-auth', onAuth);
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (!down) return null;
   let host = getBackendUrl();
@@ -94,7 +101,7 @@ function BackendBanner({ onEdit }) {
   return (
     <div className="fixed left-3 right-3 z-50 top-[calc(env(safe-area-inset-top)+6px)] rounded-2xl bg-amber-50/95 dark:bg-amber-950/90 backdrop-blur border border-amber-200 dark:border-amber-800 shadow-lg px-3 py-2 flex items-center gap-2">
       <div className="flex-1 min-w-0 text-[13px] text-amber-900 dark:text-amber-100">
-        <div className="font-medium">{t('mobile.backend.down')}</div>
+        <div className="font-medium">{t(authLost ? 'mobile.backend.authExpired' : 'mobile.backend.down')}</div>
         <div className="text-[12px] opacity-75 truncate">{host}</div>
       </div>
       <button type="button" disabled={checking} onClick={() => check(true)} className="px-2.5 py-1 rounded-full text-[13px] font-medium text-amber-900 dark:text-amber-100 bg-amber-200/70 dark:bg-amber-800/70 disabled:opacity-50">
@@ -115,8 +122,14 @@ export default function NativeShell({ App = null }) {
   // 工作台里点了「试一下」：切到智能体栏，由那边打开对话
   useEffect(() => {
     const go = () => setTab('agents');
+    // 工作台引导页点了「登录」：切到「我的」再打开登录页
+    const login = () => { setTab('me'); window.dispatchEvent(new Event('tb:open-login')); };
     window.addEventListener('tb:open-agent', go);
-    return () => window.removeEventListener('tb:open-agent', go);
+    window.addEventListener('tb:go-login', login);
+    return () => {
+      window.removeEventListener('tb:open-agent', go);
+      window.removeEventListener('tb:go-login', login);
+    };
   }, []);
   const hide = (on) => (on ? undefined : { display: 'none' });
   const hideBar = keyboard || (tab !== 'work' && pushed);

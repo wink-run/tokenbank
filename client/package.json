@@ -14,7 +14,8 @@
     "test:cli-runtime": "ELECTRON_RUN_AS_NODE=1 electron --test electron/__tests__/cli-runtime-deps.test.js",
     "postinstall": "electron-rebuild -f -w better-sqlite3",
     "rebuild": "electron-rebuild -f -w better-sqlite3",
-    "ios:sync": "vite build && cap sync ios",
+    "ios:version": "node scripts/ios-version.js",
+    "ios:sync": "node scripts/ios-version.js && vite build && cap sync ios",
     "ios:open": "cap open ios"
   },
   "dependencies": {
@@ -69,7 +70,8 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "shared/**/*"
+      "shared/**/*",
+      "cli/ipc-bridge.js"
     ],
     "asarUnpack": [
       "node_modules/better-sqlite3/**/*"

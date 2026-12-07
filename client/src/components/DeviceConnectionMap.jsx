@@ -8,6 +8,7 @@
 import React, { useState } from 'react';
 import { useLang } from '../store/lang';
 import { useMeshDevices } from '../api/meshDevices';
+import { deviceIdentityKey } from '../lib/device-display';
 
 const ROW = 112;         // 每台设备一行的高度（卡片要放下名字、地址、系统、设备号，线才对得上）
 const LINK_W = 72;       // 这台电脑到标签之间画曲线的宽度
@@ -78,23 +79,50 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
   // 同一台电脑换过设备号时，mesh 里还会留着另一个号。那不是旁边的另一台。
   const selfIds = new Set((selfAcc ? (selfAcc.device_ids?.length ? selfAcc.device_ids : [selfAcc.device_id]) : []).filter(Boolean).map(String));
 
-  // 账号设备对上设备网络里的那台：按设备号，对不上再按名字
-  const meshOf = (d) => {
+  // 同一台电脑：设备号对上，或名字和系统是同一台。darwin / macOS、换了 IP 都不算另一台。
+  const machineKey = (name, platform, deviceId) => deviceIdentityKey({ name, platform, device_id: deviceId });
+  const sameMachine = (d, m) => {
     const ids = new Set((d.device_ids?.length ? d.device_ids : [d.device_id]).filter(Boolean).map(String));
-    const names = new Set([titleOf(d), d.name, d.hostname].filter(Boolean).map(norm));
-    return meshOthers.find((m) => ids.has(String(m.device_id)))
-      || meshOthers.find((m) => names.has(norm(m.label)) || names.has(norm(m.name)) || (m.aliases || []).some((a) => names.has(norm(a))));
+    if (ids.has(String(m.device_id))) return true;
+    const a = machineKey(titleOf(d) || d.name, d.platform, d.device_id);
+    const b = machineKey(m.label || m.name, m.platform, m.device_id);
+    if (a && b && !a.startsWith('id:') && a === b) return true;
+    // 一边还没报系统：同名且不是占位名，仍是这一台换了地址
+    const aName = norm(titleOf(d) || d.name);
+    const bName = norm(m.label || m.name);
+    if (!aName || aName !== bName || a.startsWith('id:')) return false;
+    return !norm(d.platform) || !norm(m.platform);
+  };
+  // 已经连上的优先；都没连上时用最近出现的，这样新 IP 盖过旧地址
+  const betterMesh = (a, b) => {
+    if (!b) return a;
+    const rank = (m) => (m?.online && (m.connection === 'direct' || m.connection === 'relay') ? 2 : m?.online ? 1 : 0);
+    const diff = rank(a) - rank(b);
+    if (diff) return diff > 0 ? a : b;
+    return (a.last_seen_sec_ago ?? 1e12) <= (b.last_seen_sec_ago ?? 1e12) ? a : b;
   };
   const used = new Set();
   const rows = devices.filter((d) => !isMe(d)).map((d) => {
-    const m = meshOf(d);
-    if (m) used.add(m.device_id);
+    let m = null;
+    for (const peer of meshOthers) {
+      if (!sameMachine(d, peer)) continue;
+      used.add(peer.device_id);
+      m = betterMesh(peer, m);
+    }
     return { key: d.device_id, device: d, title: titleOf(d), online: !!d.online || !!m?.online, m };
   });
-  // 设备网络里有、账号列表里还没有的（还没同步上来）也画上
+  // 设备网络里有、账号列表里还没有的（还没同步上来）也画上。已经认成同一台的并进去，不另画一行。
   for (const m of meshOthers) {
     if (used.has(m.device_id) || selfIds.has(String(m.device_id))) continue;
-    rows.push({ key: `mesh-${m.device_id}`, device: null, title: m.label || m.name || m.device_id, online: !!m.online, m });
+    const title = m.label || m.name || m.device_id;
+    const key = machineKey(title, m.platform, m.device_id);
+    const prev = key ? rows.find((r) => machineKey(r.title, r.device?.platform || r.m?.platform, r.device?.device_id) === key) : null;
+    if (prev) {
+      prev.m = betterMesh(m, prev.m);
+      prev.online = !!prev.online || !!m.online;
+      continue;
+    }
+    rows.push({ key: `mesh-${m.device_id}`, device: null, title, online: !!m.online, m });
   }
   rows.sort((a, b) => (b.online - a.online) || a.title.localeCompare(b.title));
   // 很久没出现的收起来：离线、最后一次在线超过 STALE_DAYS 天
