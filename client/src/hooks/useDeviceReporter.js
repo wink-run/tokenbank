@@ -8,7 +8,6 @@ import { buildAccountsSummary } from '../lib/accountsSummary';
 import { buildAccountsConfig } from '../lib/account-config-sync';
 import { alignSyncAccountSecretsFromCloud } from '../lib/sync-account-secrets';
 import { getSyncServerBase } from '../config';
-import { isDesktopBackend } from '../platform/native';
 
 /** 设备网络（桌面版）：注册完把云端地址、登录令牌、设备号交给主进程，它去领证书、拉地址簿；退出登录传 null */
 async function _shareMeshCloud(deviceId) {
@@ -104,7 +103,6 @@ function _resolveAppVersion(identityVersion) {
 async function _collectDeviceMeta(port) {
   const type = isElectron() ? 'desktop' : 'cli';
   let identity = null;
-  let reached = isElectron();
 
   if (isElectron() && typeof window.electronAPI?.app?.getDeviceIdentity === 'function') {
     try { identity = window.electronAPI.app.getDeviceIdentity({}) || null; } catch { identity = null; }
@@ -113,15 +111,11 @@ async function _collectDeviceMeta(port) {
     try {
       const r = await fetch('/api/device-identity');
       if (r.ok) {
-        reached = true;
         const j = await r.json();
         if (_usableDeviceName(j?.name)) identity = j;
       }
-    } catch { /* 连不上后端：下面不登记 */ }
+    } catch { /* 开发态 Vite 没有这条接口时走下面的兜底 */ }
   }
-
-  // 网页版读不到后端的设备信息（没登录、连不上）：不拿浏览器猜的名字和版本去覆盖后端自己报的
-  if (!reached) return null;
 
   // 设了「设备名称」（交易页 / 盘点里改的）就用它；否则用电脑名
   let custom = '';
@@ -144,9 +138,7 @@ async function _doRegister() {
     const cfg = await getConfig().read().catch(() => ({}));
     const storedId = await _resolveDeviceId(cfg);
 
-    const meta = await _collectDeviceMeta(port);
-    if (!meta) return;
-    const { type, name, platform, version } = meta;
+    const { type, name, platform, version } = await _collectDeviceMeta(port);
     _deviceMeta = { name, platform, version, type };
 
     const res   = await registerDevice({ device_id: storedId, type, name, platform, version, gateway_port: port });
@@ -272,9 +264,6 @@ async function _sendHeartbeat() {
       errors           : 0,  // not tracked in local stats
       providers_active : (d1?.providers || []).length,
       inventory        : inv,
-      // 桌面版：手机同一网络时直连这些地址，不绕官方中继
-      ...(typeof window.electronAPI?.app?.getAdminUrls === 'function'
-        ? { admin_urls: window.electronAPI.app.getAdminUrls() || [] } : {}),
     });
     // Successful heartbeat — reset failure counter
     _consecutiveFailures = 0;
@@ -302,8 +291,6 @@ export function useDeviceReporter(user) {
   const timerRef = useRef(null);
 
   useEffect(() => {
-    // 手机打开的是桌面版（经中继或同一网络直连）：桌面版自己在报，手机这边不能拿它的配置再登记一遍
-    if (isDesktopBackend()) return undefined;
     if (!user) {
       // 退出登录：证书来自云端的设备网络一起停
       _shareMeshCloud(null);

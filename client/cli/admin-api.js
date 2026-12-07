@@ -32,31 +32,16 @@ const remoteAuth = require('./remote-auth');
 const backendUrls = require('./backend-urls');
 
 // 手机 App 用账号连接时交来的票：拿本机登录的账号令牌问云端，票是不是签给这台设备的主人
-remoteAuth.setTicketVerifier(remoteAuth.cloudTicketVerifier(() => reporter.getContext()));
-
-/** JWT 里的账号（不验签：只用来比对是不是同一个账号，真假由云端判） */
-function jwtSub(token) {
-  try { return String(JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url').toString()).sub || ''); } catch { return ''; }
-}
-
-// 网页版、手机带来的 Token Bank 账号令牌：和本机登录的是同一个账号、云端认这个令牌，才放行。
-// 本机还没登录账号时，第一个用账号登录的人就是主人
-remoteAuth.setAccountVerifier(async (token) => {
-  const sub = jwtSub(token);
-  const owner = jwtSub(readLocalConfig()?.user_session?.jwt || '');
-  if (!sub) return false;
-  if (owner && owner !== sub) { console.warn(`[remote-auth] 拒绝：账号 ${sub} 不是这台后端登录的账号 ${owner}`); return false; }
-  const cfg = readLocalConfig() || {};
-  const base = cloudBilling.normalizeBase(cfg.cloud_config?.url) || defaultServerUrlFromEnv() || '';
-  if (!base) return false;
-  try {
-    const r = await fetch(`${base}/user/profile`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
-    if (!r.ok) console.warn(`[remote-auth] 拒绝：${base} 不认账号 ${sub} 的令牌（HTTP ${r.status}）`);
-    return r.ok;
-  } catch (e) {
-    console.warn(`[remote-auth] 拒绝：问 ${base} 失败（${e.message}）`);
-    return false;
-  }
+remoteAuth.setTicketVerifier(async (ticket) => {
+  const ctx = reporter.getContext();
+  if (!ctx) return false;
+  const r = await fetch(`${ctx.serverUrl.replace(/\/+$/, '')}/device/connect-ticket/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ctx.token}` },
+    body: JSON.stringify({ ticket, device_id: ctx.deviceId }),
+    signal: AbortSignal.timeout(8000),
+  });
+  return r.ok;
 });
 
 // ── Module state ──────────────────────────────────────────────────────────────
@@ -83,7 +68,17 @@ function json(res, status, body) {
 }
 
 function setCors(req, res) {
-  ipcBridge.setCors(req, res);
+  const origin = req.headers.origin;
+  // iOS App：回显来源，并放行 bridge 与云端地址头（普通网页仍是 *，拿不到这两个头）
+  if (ipcBridge.isAppOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-TokenBank-Bridge, X-TokenBank-Server, X-TokenBank-Auth');
+  } else {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
 }
 
 function readBody(req) {
@@ -1044,7 +1039,6 @@ async function handleRequest(req, res) {
     const lc = readLocalConfig() || { scene_routes: [], local_keys: [] };
     lc.user_session = { jwt };
     writeLocalConfig(lc);
-    remoteAuth.forgetAccounts();
     if (_gateway?.setUserAuth) _gateway.setUserAuth(jwt);
     reporter.setUserJwt(jwt);
     if (_reporterGetStats) reporter.start(_reporterGetStats);
@@ -1056,7 +1050,6 @@ async function handleRequest(req, res) {
     const lc = readLocalConfig() || { scene_routes: [], local_keys: [] };
     delete lc.user_session;
     writeLocalConfig(lc);
-    remoteAuth.forgetAccounts();
     if (_gateway?.setUserAuth) _gateway.setUserAuth(null);
     reporter.setUserJwt(null);
     reporter.stop();
@@ -1440,6 +1433,8 @@ function start(port, gatewayInstance, bindHost = '127.0.0.1', opts = {}) {
   _gateway = gatewayInstance;
   _reporterGetStats = opts.reporterGetStats || null;
   applyAgentApiKey(readLocalConfig() || {});
+  // 只在对外监听时才需要远程登录：启动时就把用户名密码准备好（没设时打出生成的密码）
+  if (!['127.0.0.1', '::1', 'localhost'].includes(String(bindHost))) remoteAuth.load();
   reporter.setAdminUrls(() => backendUrls.list({ port, bindHost }));
 
   _server = http.createServer((req, res) => {

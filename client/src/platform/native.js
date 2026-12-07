@@ -10,8 +10,6 @@ const BACKEND_KEY = 'tokenbank.backendUrl';
 const ONBOARDED_KEY = 'tokenbank.iosOnboarded';
 // 后端登录后发的会话令牌（后端要求从别的设备连接时先输用户名密码）
 const BACKEND_AUTH_KEY = 'tokenbank.backendAuth';
-// 连的是桌面版（同一网络直连时地址看不出来）：桌面版自己在报设备，手机不替它登记
-const BACKEND_DESKTOP_KEY = 'tokenbank.backendDesktop';
 
 /** 是否运行在 iOS App（Capacitor 原生壳）里 */
 export function isNativeApp() {
@@ -37,36 +35,18 @@ export function getBackendUrl() {
   try { return normalizeBackendUrl(localStorage.getItem(BACKEND_KEY) || ''); } catch { return ''; }
 }
 
-/** token 不传或为空时清掉登录；换地址或断开都要清。desktop：连的是桌面版 */
-export function setBackendUrl(url, token = '', { desktop = false } = {}) {
+/** token 不传或为空时清掉登录；换地址或断开都要清 */
+export function setBackendUrl(url, token = '') {
   const v = normalizeBackendUrl(url);
   if (v) localStorage.setItem(BACKEND_KEY, v);
   else localStorage.removeItem(BACKEND_KEY);
   if (v && token) localStorage.setItem(BACKEND_AUTH_KEY, token);
   else localStorage.removeItem(BACKEND_AUTH_KEY);
-  if (v && desktop) localStorage.setItem(BACKEND_DESKTOP_KEY, '1');
-  else localStorage.removeItem(BACKEND_DESKTOP_KEY);
   return v;
 }
 
-/** 经官方中继连桌面版时的后端地址：云端的 /device/{设备}/tunnel */
-export function isRelayBackend(url = getBackendUrl()) {
-  return /\/device\/[^/]+\/tunnel$/.test(String(url || ''));
-}
-
-/** 连的是桌面版（经中继或同一网络直连） */
-export function isDesktopBackend() {
-  if (isRelayBackend()) return true;
-  try { return !!getBackendUrl() && localStorage.getItem(BACKEND_DESKTOP_KEY) === '1'; } catch { return false; }
-}
-
-/** 发给后端的令牌。经中继时就是当前登录的账号令牌（会刷新，不存死） */
 export function getBackendAuth() {
-  try {
-    if (isRelayBackend()) return localStorage.getItem('token') || '';
-    // 连接票换来的会话令牌；没有时用账号令牌，后端认主人的账号
-    return localStorage.getItem(BACKEND_AUTH_KEY) || localStorage.getItem('token') || '';
-  } catch { return ''; }
+  try { return localStorage.getItem(BACKEND_AUTH_KEY) || ''; } catch { return ''; }
 }
 
 /** 有没有可用的管理后端：网页版同源即有；App 里要用户配置过 */
@@ -100,7 +80,7 @@ export function markOnboarded() {
 
 // 后端地址、登录和引导状态另存一份到原生存储（UserDefaults）：
 // WebView 的 localStorage 可能被系统清掉，清了就从原生存储找回，不用重新绑定后端、重新登录。
-const DURABLE_KEYS = [BACKEND_KEY, BACKEND_AUTH_KEY, BACKEND_DESKTOP_KEY, ONBOARDED_KEY, 'token', 'serverUrl'];
+const DURABLE_KEYS = [BACKEND_KEY, BACKEND_AUTH_KEY, ONBOARDED_KEY, 'token', 'serverUrl'];
 
 /** 启动时、渲染前调用：补回丢失的键，之后对这些键的写入同步到原生存储 */
 export async function restoreDurableStorage() {
@@ -186,10 +166,10 @@ export function installNativeRequestRouting() {
 
 /**
  * 测一个后端地址能不能用：先登录（后端要求时），再看网关状态 + 资产/智能体 bridge。
- * 给了 ticket（云端发的连接票）就用它登录；没给就用已存的令牌（token 参数、本机保存的，或账号令牌）。
+ * 给了 ticket（云端发的连接票）或 username/password 就用它们登录；都没给就用已存的令牌（token 参数或本机保存的）。
  * @returns {Promise<{ ok: boolean, url: string, token?: string, noAuth?: boolean, gateway?: object, bridge?: boolean, error?: string }>}
  */
-export async function probeBackend(raw, { timeoutMs = 6000, token, ticket } = {}) {
+export async function probeBackend(raw, { timeoutMs = 6000, username, password, token, ticket } = {}) {
   const url = normalizeBackendUrl(raw);
   if (!url) return { ok: false, url, error: 'invalid_url' };
   let auth = token ?? (url === getBackendUrl() ? getBackendAuth() : '');
@@ -209,23 +189,19 @@ export async function probeBackend(raw, { timeoutMs = 6000, token, ticket } = {}
   try {
     const r = await withTimeout('/api/auth/status');
     if (r.status === 404) noAuth = true;
-    else if (!r.ok) {
-      // 经中继时云端会说明原因：没开包月、电脑不在线等
-      const b = await r.json().catch(() => null);
-      if (b?.error) return { ok: false, url, error: b.error };
-    } else if (r.ok) {
+    else if (r.ok) {
       const st = await r.json().catch(() => null);
       if (st?.product !== 'tokenbank') return { ok: false, url, error: 'not_tokenbank' };
-      if (ticket) {
+      if (ticket || username || password) {
         const lr = await withTimeout('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ticket }),
+          body: JSON.stringify(ticket ? { ticket } : { username: String(username || '').trim(), password: String(password || '') }),
         });
         const lb = await lr.json().catch(() => null);
         if (lr.status === 429) return { ok: false, url, error: 'too_many_attempts' };
         if (!lr.ok || !lb?.token) {
-          const e = lb?.error === 'no_account' ? 'no_account' : 'bad_ticket';
+          const e = ticket ? (lb?.error === 'no_account' ? 'no_account' : 'bad_ticket') : 'bad_credentials';
           return { ok: false, url, error: e };
         }
         auth = lb.token;

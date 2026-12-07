@@ -1,6 +1,4 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, shell, clipboard, dialog, nativeTheme } = require('electron');
-// 手机经官方中继连这台电脑时要调用同一批 IPC handler：在任何 handler 注册之前装上记录
-require('./relay-api').capture(ipcMain, app);
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -2902,8 +2900,6 @@ function registerIPC() {
     });
   });
   // 只读 ~/.tokenbank/device-id。文件不在就新建，不从 config.json 恢复
-  // 局域网直连地址：随心跳报给云端，手机同一网络时先试
-  ipcMain.on('app:getAdminUrls', (e) => { e.returnValue = require('./relay-api').adminUrls(); });
   ipcMain.on('app:getDeviceId', (e) => {
     try { e.returnValue = ensureDeviceId('desktop'); }
     catch { e.returnValue = ''; }
@@ -6047,16 +6043,6 @@ app.whenReady().then(() => {
   localStats.init(STATS_DIR);
   try { require('./route-policy-runtime').init(STATS_DIR); } catch (e) { console.error('[route-policy] init failed:', e.message); }
   createWindow();
-  // 手机和这台电脑在同一网络时直连工作台，不绕官方中继（登录用云端签的连接票）
-  require('./relay-api').listenLan({
-    cloudContext: () => {
-      const cfg = readLocalConfig() || {};
-      let deviceId = '';
-      try { deviceId = ensureDeviceId('desktop'); } catch { deviceId = ''; }
-      const serverUrl = String(cfg.cloud_config?.url || defaultServerUrlFromEnv() || '');
-      return { serverUrl, token: cfg.user_session?.jwt || '', deviceId };
-    },
-  });
   repairClaude3pMetaIfNeeded();
   // Claude Desktop ↔ 3p 会话同步：启动一次 + 每 30s 一次（覆盖运行期间新建的会话，修复"新会话纳管后不同步"）
   console.log('[3p-sync] ==== BOOT v2 (reconcile + 双向 watch) 已加载，开始同步 ====');

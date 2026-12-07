@@ -29,20 +29,6 @@ function isAppOrigin(origin) {
   return APP_ORIGINS.has(String(origin || ''));
 }
 
-/** 跨域头：iOS App 回显来源，并放行 bridge、云端地址和登录头；普通网页是 *，拿不到这几个头 */
-function setCors(req, res) {
-  const origin = req.headers.origin;
-  if (isAppOrigin(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-TokenBank-Bridge, X-TokenBank-Server, X-TokenBank-Auth');
-  } else {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-  }
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-}
-
 /** 只有 App 来源保留 admin-api 设好的跨域头，其余一律去掉 */
 function dropCorsUnlessApp(res) {
   if (!isAppOrigin(res.getHeader('Access-Control-Allow-Origin'))) res.removeHeader('Access-Control-Allow-Origin');
@@ -53,14 +39,6 @@ let _ready = false;
 let _initError = null;
 let stub = null;
 let _appsGetter = null;
-// handler 与事件的来源：Docker / CLI 用替身；桌面版经官方中继时传进真的 ipcMain handler（见 electron/relay-api.js）
-let host = null;
-
-/** 桌面版用：直接用已注册的 handler，不装替身 */
-function useHost(h) {
-  host = h;
-  _ready = true;
-}
 
 /** admin-api 注入网关页同口径的应用列表（已保存 + 检测到的命令行智能体） */
 function setAppsGetter(fn) { _appsGetter = typeof fn === 'function' ? fn : null; }
@@ -110,21 +88,6 @@ function llmFetch(_event, { url, method = 'GET', headers = {}, body, timeoutMs }
     req.end();
   });
 }
-
-// 没有系统文件对话框：选工作目录 = 校验网页填写的路径。默认 /workspace（Docker 挂载的项目目录），桌面版是家目录
-async function pickWorkingDir(_event, opts = {}) {
-  const fs = require('fs');
-  const fallback = process.env.TOKENBANK_WORKDIR || (process.cwd() === '/' ? require('os').homedir() : process.cwd());
-  const wanted = String((opts && opts.defaultPath) || '').trim() || fallback;
-  const abs = path.resolve(fallback, wanted);
-  try {
-    if (fs.statSync(abs).isDirectory()) return { success: true, path: abs };
-  } catch { /* 不存在 */ }
-  return { success: false, error: `目录不存在：${abs}` };
-}
-
-// 从网页 / 手机调用时换掉的 handler：网页那头弹不了本机的系统对话框，取网页只能到本机网关
-const OVERRIDES = { 'llm:fetch': llmFetch, 'agent:pickWorkingDir': pickWorkingDir };
 
 /** 会话管理。扫盘失败时返回空列表，不拖垮整座 bridge。 */
 function registerSessionHandlers(target) {
@@ -223,6 +186,18 @@ function init() {
     require('../electron/ipc-handlers-mcp').registerMcpHandlers();
     // 会话管理：列表、收藏、导出、交接。容器里没有系统保存框，AGENTS.md 直接写到给定路径。
     registerSessionHandlers(stub);
+    stub.__handlers.set('llm:fetch', llmFetch);
+    // 没有系统文件对话框：选工作目录 = 校验 Web 界面填写的路径，默认 /workspace（挂载的项目目录）
+    stub.__handlers.set('agent:pickWorkingDir', async (_event, opts = {}) => {
+      const fs = require('fs');
+      const fallback = process.env.TOKENBANK_WORKDIR || process.cwd();
+      const wanted = String((opts && opts.defaultPath) || '').trim() || fallback;
+      const abs = path.resolve(fallback, wanted);
+      try {
+        if (fs.statSync(abs).isDirectory()) return { success: true, path: abs };
+      } catch { /* 不存在 */ }
+      return { success: false, error: `目录不存在：${abs}` };
+    });
     // 已纳管应用与 Web 界面「网关」页同源：admin-api 注入（含检测到的命令行智能体），否则读 local-config
     try {
       const { readLocalConfig } = require('../shared/config-loader');
@@ -231,11 +206,6 @@ function init() {
       });
     } catch { /* 回退到默认路径读取 */ }
     try { require('../electron/resource-manager').ensureBuiltinAssistants(); } catch { /* 无可投射目标时只纳管 */ }
-    host = {
-      handlers: stub.__handlers,
-      events: stub.__events,
-      sender: () => stub.BrowserWindow.getAllWindows()[0].webContents,
-    };
     _ready = true;
   } catch (e) {
     _initError = e;
@@ -287,7 +257,7 @@ async function handle(req, res, url, method) {
     send(res, 200, {
       ok,
       error: ok ? undefined : (_initError && _initError.message),
-      channels: ok ? [...new Set([...host.handlers.keys(), ...Object.keys(OVERRIDES)])].filter(channelAllowed) : [],
+      channels: ok ? [...stub.__handlers.keys()].filter(channelAllowed) : [],
     });
     return true;
   }
@@ -298,11 +268,11 @@ async function handle(req, res, url, method) {
     let body;
     try { body = await readJson(req); } catch (e) { send(res, 400, { ok: false, error: e.message }); return true; }
     const channel = String(body.channel || '');
-    const fn = channelAllowed(channel) ? (OVERRIDES[channel] || host.handlers.get(channel)) : null;
+    const fn = channelAllowed(channel) ? stub.__handlers.get(channel) : null;
     if (!fn) { send(res, 404, { ok: false, error: `unknown channel: ${channel}` }); return true; }
     const args = Array.isArray(body.args) ? body.args : [];
     try {
-      const result = await fn({ sender: host.sender() }, ...args);
+      const result = await fn({ sender: stub.BrowserWindow.getAllWindows()[0].webContents }, ...args);
       send(res, 200, { ok: true, result: result === undefined ? null : result });
     } catch (e) {
       send(res, 200, { ok: false, error: e.message || String(e) });
@@ -324,9 +294,9 @@ async function handle(req, res, url, method) {
     const onEvent = (channel, data) => {
       try { res.write(`data: ${JSON.stringify({ channel, data })}\n\n`); } catch { /* 连接已断 */ }
     };
-    host.events.on('event', onEvent);
+    stub.__events.on('event', onEvent);
     const beat = setInterval(() => { try { res.write(': ping\n\n'); } catch { /* ignore */ } }, 25000);
-    req.on('close', () => { clearInterval(beat); host.events.off('event', onEvent); });
+    req.on('close', () => { clearInterval(beat); stub.__events.off('event', onEvent); });
     return true;
   }
 
@@ -334,4 +304,4 @@ async function handle(req, res, url, method) {
   return true;
 }
 
-module.exports = { handle, init, useHost, installElectronStub, setAppsGetter, isAppOrigin, setCors, _internal: { channelAllowed, sameOrigin } };
+module.exports = { handle, init, installElectronStub, setAppsGetter, isAppOrigin, _internal: { channelAllowed, sameOrigin } };

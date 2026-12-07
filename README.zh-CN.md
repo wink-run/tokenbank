@@ -489,7 +489,7 @@ docker compose up -d gateway
 | `11430` | 模型请求入口（`OPENAI_BASE_URL=http://host:11430/v1`）；智能体接口 `http://host:11430/v1/agent` |
 | `11431` | Web 管理界面 |
 
-**登录：** 从别的设备（手机 App、其他电脑的浏览器，包括宿主机经端口映射打开）访问 `:11431` 用 Token Bank 账号登录，和这个后端登录的是同一个账号才放行，别的账号进不来。后端还没登录账号时，第一个经它登录的账号就是主人。
+**登录：** 从别的设备（手机 App、其他电脑的浏览器，包括宿主机经端口映射打开）访问 `:11431` 要先输用户名密码。用环境变量 `TOKENBANK_USERNAME` / `TOKENBANK_PASSWORD` 设定；没设时首次启动会生成一个随机密码打在容器日志里（`docker logs <容器名> | grep remote-auth`），之后保存在 `/data/.llm-agent/remote-auth.json`。改了环境变量重启后，旧的登录全部失效。
 
 **独立部署：** 支持分别部署和更新服务端/Gateway，详见 [DEPLOY.md](./DEPLOY.md)。
 

@@ -70,8 +70,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "shared/**/*",
-      "cli/ipc-bridge.js"
+      "shared/**/*"
     ],
     "asarUnpack": [
       "node_modules/better-sqlite3/**/*"

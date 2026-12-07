@@ -138,8 +138,6 @@ class WorkerConnection:
     pending: dict = field(default_factory=dict)
     # task_id -> {queue, assistant_id, dispatch_time, consumer_user_id}
     pending_agents: dict = field(default_factory=dict)
-    # 手机经中继发来的工作台请求：tid -> 回包队列（relay_tunnel.py）
-    tunnels: dict = field(default_factory=dict)
     _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # 5 分钟周期统计
     period_start: float = field(default_factory=time.time)

@@ -61,7 +61,9 @@ EXPOSE 11430 11431
 ENV HOME=/data
 # Override the default ~/.llm-agent path used by config-loader.js
 ENV LLM_AGENT_CONFIG_DIR=/data/.llm-agent
-# 从别的设备访问 :11431 要用 Token Bank 账号登录，和这个后端登录的是同一个账号才放行
+# 从别的设备访问 :11431 要登录。不设时首次启动生成随机密码打在日志里
+# ENV TOKENBANK_USERNAME=admin
+# ENV TOKENBANK_PASSWORD=change-me
 # 默认 Token Bank 服务地址（未在 local-config.json 配置 cloud_config.url 时使用）
 # ENV TOKEN_SERVER_URL=https://your-token-server.example.com
 
