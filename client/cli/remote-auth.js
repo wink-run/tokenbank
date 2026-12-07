@@ -14,6 +14,9 @@ const crypto = require('crypto');
 const AUTH_PATH = process.env.TOKENBANK_AUTH_FILE
   || path.join(process.env.LLM_AGENT_CONFIG_DIR || path.join(os.homedir(), '.llm-agent'), 'remote-auth.json');
 const COOKIE = 'tb_auth';
+// 网页版放账号令牌的 Cookie（src/lib/web-auth-cookie.js）。和 tb_auth 分开：
+// 以前密码登录留下的 tb_auth 是 HttpOnly，网页脚本改不了，同名会一直带着失效的旧会话
+const ACCOUNT_COOKIE = 'tb_account';
 const HEADER = 'x-tokenbank-auth';
 const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
 const MAX_SESSIONS = 50;
@@ -90,17 +93,22 @@ function readCookie(req, name) {
   return '';
 }
 
-function tokenFrom(req) {
-  const h = String(req.headers[HEADER] || '').trim();
-  if (h) return h;
+/** 请求里带的所有令牌：头、Bearer、参数、Cookie。有一个有效就算登录了 */
+function tokensFrom(req) {
+  const out = [];
+  const add = (v) => { const t = String(v || '').trim(); if (t && !out.includes(t)) out.push(t); };
+  add(req.headers[HEADER]);
   const bearer = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
-  if (bearer) return bearer[1].trim();
+  if (bearer) add(bearer[1]);
   const q = String(req.url || '').split('?')[1];
-  if (q) {
-    const v = new URLSearchParams(q).get('tb_auth');
-    if (v) return v;
-  }
-  return readCookie(req, COOKIE);
+  if (q) add(new URLSearchParams(q).get('tb_auth'));
+  add(readCookie(req, ACCOUNT_COOKIE));
+  add(readCookie(req, COOKIE));
+  return out;
+}
+
+function tokenFrom(req) {
+  return tokensFrom(req)[0] || '';
 }
 
 function validToken(token) {
@@ -129,8 +137,10 @@ async function accountOk(token) {
 /** 这个请求能不能用 /api：本机直接放行，别的要带会话令牌或主人的账号令牌 */
 async function isAllowed(req) {
   if (isLoopback(req)) return true;
-  const token = tokenFrom(req);
-  return validToken(token) || accountOk(token);
+  const tokens = tokensFrom(req);
+  if (tokens.some(validToken)) return true;
+  for (const t of tokens) if (await accountOk(t)) return true;
+  return false;
 }
 
 function clientKey(req) {
@@ -173,10 +183,10 @@ function issueSession() {
 }
 
 function logout(req) {
-  const token = tokenFrom(req);
-  if (!token) return;
   const s = load();
-  if (s.sessions[sha256(token)]) { delete s.sessions[sha256(token)]; save(); }
+  let changed = false;
+  for (const t of tokensFrom(req)) if (s.sessions[sha256(t)]) { delete s.sessions[sha256(t)]; changed = true; }
+  if (changed) save();
 }
 
 function sessionCookie(token) {
@@ -221,7 +231,9 @@ async function guard(req, res, url, method) {
     return true;
   }
   if (url.startsWith('/api/') && !(await isAllowed(req))) {
-    send(res, 401, { error: 'auth_required' });
+    // 带着失效的旧会话 Cookie 来的：顺手清掉
+    const stale = readCookie(req, COOKIE) && !validToken(readCookie(req, COOKIE));
+    send(res, 401, { error: 'auth_required' }, stale ? { 'Set-Cookie': sessionCookie('') } : {});
     return true;
   }
   return false;

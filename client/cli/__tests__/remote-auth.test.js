@@ -111,3 +111,17 @@ test('一分钟内错 5 次后，票对了也先拒绝', async () => {
     assert.equal((await login('good')).status, 429);
   } finally { srv.close(); auth.setTicketVerifier(null); }
 });
+
+test('以前密码登录留下的失效 tb_auth 不挡账号 Cookie；没登录时顺手清掉它', async () => {
+  auth._internal.reset();
+  auth.setAccountVerifier(async (t) => t === jwt('7'));
+  const srv = await serve();
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const both = { ...REMOTE, cookie: `tb_auth=stale-session; tb_account=${encodeURIComponent(jwt('7'))}` };
+    assert.equal((await fetch(`${base}/api/x`, { headers: both })).status, 200);
+    const r = await fetch(`${base}/api/x`, { headers: { ...REMOTE, cookie: 'tb_auth=stale-session' } });
+    assert.equal(r.status, 401);
+    assert.match(r.headers.get('set-cookie'), /tb_auth=; .*Max-Age=0/);
+  } finally { srv.close(); auth.setAccountVerifier(null); }
+});

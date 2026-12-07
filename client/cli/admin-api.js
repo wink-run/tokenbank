@@ -44,12 +44,19 @@ function jwtSub(token) {
 remoteAuth.setAccountVerifier(async (token) => {
   const sub = jwtSub(token);
   const owner = jwtSub(readLocalConfig()?.user_session?.jwt || '');
-  if (!sub || (owner && owner !== sub)) return false;
+  if (!sub) return false;
+  if (owner && owner !== sub) { console.warn(`[remote-auth] 拒绝：账号 ${sub} 不是这台后端登录的账号 ${owner}`); return false; }
   const cfg = readLocalConfig() || {};
   const base = cloudBilling.normalizeBase(cfg.cloud_config?.url) || defaultServerUrlFromEnv() || '';
   if (!base) return false;
-  const r = await fetch(`${base}/user/profile`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
-  return r.ok;
+  try {
+    const r = await fetch(`${base}/user/profile`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) console.warn(`[remote-auth] 拒绝：${base} 不认账号 ${sub} 的令牌（HTTP ${r.status}）`);
+    return r.ok;
+  } catch (e) {
+    console.warn(`[remote-auth] 拒绝：问 ${base} 失败（${e.message}）`);
+    return false;
+  }
 });
 
 // ── Module state ──────────────────────────────────────────────────────────────
