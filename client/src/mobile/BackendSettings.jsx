@@ -157,12 +157,10 @@ function MyDevices({ embedded, current, onLogin }) {
   );
 }
 
-/** 备用：手填地址，后端要求时再填它的用户名密码 */
+/** 备用：手填地址。后端认这台手机登录的 Token Bank 账号，不另外登录 */
 function ManualForm({ embedded, current }) {
   const { t } = useLang();
   const [url, setUrl] = useState(current);
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState(null);
 
@@ -174,8 +172,7 @@ function ManualForm({ embedded, current }) {
     setTesting(true);
     setResult(null);
     try {
-      // 填了用户名或密码就重新登录；都没填时用已存的令牌（改同一个后端时不用再输）
-      setResult(await probeBackend(url, username.trim() || password ? { username, password } : {}));
+      setResult(await probeBackend(url));
     } finally {
       setTesting(false);
     }
@@ -197,28 +194,6 @@ function ManualForm({ embedded, current }) {
         onKeyDown={(e) => { if (e.key === 'Enter') test(); }}
         className={FIELD}
       />
-      <input
-        type="text"
-        autoComplete="username"
-        autoCapitalize="off"
-        autoCorrect="off"
-        spellCheck={false}
-        aria-label={t('mobile.backend.username')}
-        placeholder={t('mobile.backend.username')}
-        value={username}
-        onChange={(e) => { setUsername(e.target.value); setResult(null); }}
-        className={FIELD}
-      />
-      <input
-        type="password"
-        autoComplete="current-password"
-        aria-label={t('mobile.backend.password')}
-        placeholder={t('mobile.backend.password')}
-        value={password}
-        onChange={(e) => { setPassword(e.target.value); setResult(null); }}
-        onKeyDown={(e) => { if (e.key === 'Enter') test(); }}
-        className={FIELD}
-      />
       <button
         type="button"
         onClick={testedOk ? () => switchTo(normalized, result.token, embedded) : test}
@@ -232,7 +207,7 @@ function ManualForm({ embedded, current }) {
           <div className="flex items-center justify-between">
             <span className="font-semibold text-zinc-900 dark:text-zinc-100 break-all">{result.url || url}</span>
             <span className={`shrink-0 ml-2 rounded-full px-2 py-0.5 text-[11px] ${result.ok ? 'bg-green-100 text-green-700 dark:bg-green-500/15 dark:text-green-400' : 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-400'}`}>
-              {result.ok ? t('mobile.backend.ok') : t(['auth', 'bad_credentials', 'too_many_attempts'].includes(result.error) ? 'mobile.backend.needLogin' : 'mobile.backend.fail')}
+              {result.ok ? t('mobile.backend.ok') : t(['auth', 'too_many_attempts'].includes(result.error) ? 'mobile.backend.needLogin' : 'mobile.backend.fail')}
             </span>
           </div>
           {result.ok ? (

@@ -4,6 +4,8 @@ import { loadUserAccounts, saveUserAccounts, syncProviderCatalog } from '../api/
 import { getLocalConfig, getConfig, isElectron } from '../api/adapter';
 import { getServerUrl, normalizeServerBase, getSyncServerBase, syncCloudConfigUrl, bootstrapServerUrl } from '../config';
 import { stopAgent } from '../api/agentControl';
+import { isNativeApp } from '../platform/native';
+import { syncWebAuthCookie } from '../lib/web-auth-cookie';
 import { classifyProfileFailure } from '../../shared/contribute-autostart.mjs';
 
 const AuthContext = createContext(null);
@@ -38,7 +40,8 @@ async function syncUserSession(jwt) {
     if (jwt) syncProviderCatalog().catch(() => {});
     return;
   }
-  // CLI / 浏览器：同源 admin-api
+  // CLI / 浏览器：同源 admin-api。账号令牌放进 Cookie，从别的机器打开时后端凭它认主人
+  if (!isNativeApp()) syncWebAuthCookie(jwt || '');
   try {
     if (jwt) {
       const serverUrl = normalizeServerBase(getServerUrl() || '');

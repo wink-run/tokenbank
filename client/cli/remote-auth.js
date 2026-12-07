@@ -1,8 +1,8 @@
 // client/cli/remote-auth.js
-// 后端的远程登录：本机（回环地址）照旧直接用；从别的机器来的 /api 请求要先用用户名密码登录。
-//  - 用户名密码取环境变量 TOKENBANK_USERNAME / TOKENBANK_PASSWORD；
-//    没设时第一次启动生成一个随机密码，写进配置目录的 remote-auth.json 并打在日志里
-//  - 登录后发一个会话令牌：网页放在 HttpOnly Cookie 里，App 放在 X-TokenBank-Auth 头里（SSE 用 tb_auth 参数）
+// 后端的远程登录：本机（回环地址）照旧直接用；从别的机器来的 /api 请求要证明是这台后端的主人：
+//  - 网页版：用 Token Bank 账号登录（原来的登录），带账号令牌来；后端拿它问云端，和本机登录的是同一个账号才放行。
+//    后端还没登录账号时，第一个用账号登录的人就是主人
+//  - 手机 App：账号令牌，或云端签的连接票换来的会话令牌（X-TokenBank-Auth 头，SSE 用 tb_auth 参数）
 //  - 经反向代理转来的请求（带 X-Forwarded-For / Forwarded）不算本机
 'use strict';
 
@@ -14,6 +14,9 @@ const crypto = require('crypto');
 const AUTH_PATH = process.env.TOKENBANK_AUTH_FILE
   || path.join(process.env.LLM_AGENT_CONFIG_DIR || path.join(os.homedir(), '.llm-agent'), 'remote-auth.json');
 const COOKIE = 'tb_auth';
+// 网页版放账号令牌的 Cookie（src/lib/web-auth-cookie.js）。和 tb_auth 分开：
+// 以前密码登录留下的 tb_auth 是 HttpOnly，网页脚本改不了，同名会一直带着失效的旧会话
+const ACCOUNT_COOKIE = 'tb_account';
 const HEADER = 'x-tokenbank-auth';
 const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
 const MAX_SESSIONS = 50;
@@ -25,11 +28,32 @@ let state = null;
 const fails = new Map();
 // 手机 App 用账号登录时交来的连接票由它验（admin-api 注入：拿本机账号令牌问云端）
 let ticketVerifier = null;
+// 网页版、手机带来的 Token Bank 账号令牌由它验（admin-api 注入：问云端，并核对是不是本机登录的账号）
+let accountVerifier = null;
+const accountCache = new Map();
+const ACCOUNT_OK_MS = 5 * 60 * 1000;
+const ACCOUNT_BAD_MS = 30 * 1000;
+
+function setAccountVerifier(fn) { accountVerifier = typeof fn === 'function' ? fn : null; accountCache.clear(); }
 
 function setTicketVerifier(fn) { ticketVerifier = typeof fn === 'function' ? fn : null; }
 
-function hashPassword(password, salt) {
-  return crypto.scryptSync(String(password), salt, 32).toString('hex');
+/**
+ * 拿本机登录的账号令牌问云端：这张票是不是签给这台设备的主人。Docker 和桌面版共用。
+ * getCtx() → { serverUrl, token, deviceId }，没登录时返回空。
+ */
+function cloudTicketVerifier(getCtx) {
+  return async (ticket) => {
+    const ctx = getCtx();
+    if (!ctx?.serverUrl || !ctx.token || !ctx.deviceId) return false;
+    const r = await fetch(`${String(ctx.serverUrl).replace(/\/+$/, '')}/device/connect-ticket/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ctx.token}` },
+      body: JSON.stringify({ ticket, device_id: ctx.deviceId }),
+      signal: AbortSignal.timeout(8000),
+    });
+    return r.ok;
+  };
 }
 
 function sha256(s) {
@@ -47,36 +71,8 @@ function save() {
 
 function load() {
   if (state) return state;
-  let saved = null;
-  try { saved = JSON.parse(fs.readFileSync(AUTH_PATH, 'utf8')); } catch { /* 第一次启动 */ }
-  const envUser = String(process.env.TOKENBANK_USERNAME || '').trim();
-  const envPass = String(process.env.TOKENBANK_PASSWORD || '');
-  if (envPass) {
-    const username = envUser || 'admin';
-    const same = saved && saved.username === username && saved.hash === hashPassword(envPass, saved.salt);
-    if (same) state = saved;
-    else {
-      // 换了用户名或密码：旧会话全部作废
-      const salt = crypto.randomBytes(16).toString('hex');
-      state = { username, salt, hash: hashPassword(envPass, salt), sessions: {} };
-      save();
-    }
-  } else if (saved?.hash && saved?.salt) {
-    state = saved;
-  } else {
-    const password = crypto.randomBytes(12).toString('base64url');
-    const salt = crypto.randomBytes(16).toString('hex');
-    state = { username: envUser || 'admin', salt, hash: hashPassword(password, salt), sessions: {} };
-    save();
-    console.log('');
-    console.log('[remote-auth] ================================================================');
-    console.log('[remote-auth] 从别的设备（手机 App、其他电脑的浏览器）连接这个后端需要登录：');
-    console.log(`[remote-auth]   用户名: ${state.username}`);
-    console.log(`[remote-auth]   密码:   ${password}`);
-    console.log('[remote-auth] 想自己定：设环境变量 TOKENBANK_USERNAME / TOKENBANK_PASSWORD 后重启。');
-    console.log('[remote-auth] ================================================================');
-    console.log('');
-  }
+  try { state = JSON.parse(fs.readFileSync(AUTH_PATH, 'utf8')); } catch { state = null; }
+  if (!state || typeof state !== 'object') state = {};
   if (!state.sessions || typeof state.sessions !== 'object') state.sessions = {};
   return state;
 }
@@ -97,15 +93,22 @@ function readCookie(req, name) {
   return '';
 }
 
-function tokenFrom(req) {
-  const h = String(req.headers[HEADER] || '').trim();
-  if (h) return h;
+/** 请求里带的所有令牌：头、Bearer、参数、Cookie。有一个有效就算登录了 */
+function tokensFrom(req) {
+  const out = [];
+  const add = (v) => { const t = String(v || '').trim(); if (t && !out.includes(t)) out.push(t); };
+  add(req.headers[HEADER]);
+  const bearer = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
+  if (bearer) add(bearer[1]);
   const q = String(req.url || '').split('?')[1];
-  if (q) {
-    const v = new URLSearchParams(q).get('tb_auth');
-    if (v) return v;
-  }
-  return readCookie(req, COOKIE);
+  if (q) add(new URLSearchParams(q).get('tb_auth'));
+  add(readCookie(req, ACCOUNT_COOKIE));
+  add(readCookie(req, COOKIE));
+  return out;
+}
+
+function tokenFrom(req) {
+  return tokensFrom(req)[0] || '';
 }
 
 function validToken(token) {
@@ -118,9 +121,26 @@ function validToken(token) {
   return true;
 }
 
-/** 这个请求能不能用 /api：本机直接放行，别的要带有效令牌 */
-function isAllowed(req) {
-  return isLoopback(req) || validToken(tokenFrom(req));
+/** 是不是这台后端主人的 Token Bank 账号令牌（结果缓存几分钟，不用每个请求都问云端） */
+async function accountOk(token) {
+  if (!accountVerifier || !token || token.split('.').length !== 3) return false;
+  const key = sha256(token);
+  const hit = accountCache.get(key);
+  if (hit && hit.until > Date.now()) return hit.ok;
+  let ok = false;
+  try { ok = !!(await accountVerifier(token)); } catch { ok = false; }
+  if (accountCache.size > 200) accountCache.clear();
+  accountCache.set(key, { ok, until: Date.now() + (ok ? ACCOUNT_OK_MS : ACCOUNT_BAD_MS) });
+  return ok;
+}
+
+/** 这个请求能不能用 /api：本机直接放行，别的要带会话令牌或主人的账号令牌 */
+async function isAllowed(req) {
+  if (isLoopback(req)) return true;
+  const tokens = tokensFrom(req);
+  if (tokens.some(validToken)) return true;
+  for (const t of tokens) if (await accountOk(t)) return true;
+  return false;
 }
 
 function clientKey(req) {
@@ -132,24 +152,6 @@ function tooManyFails(key) {
   const list = (fails.get(key) || []).filter((t) => now - t < FAIL_WINDOW_MS);
   fails.set(key, list);
   return list.length >= FAIL_LIMIT;
-}
-
-/**
- * 校验用户名密码，对了就发新令牌。
- * @returns {{ ok: true, token: string } | { ok: false, status: number, error: string }}
- */
-function login(req, username, password) {
-  const key = clientKey(req);
-  if (tooManyFails(key)) return { ok: false, status: 429, error: 'too_many_attempts' };
-  const s = load();
-  const userOk = crypto.timingSafeEqual(Buffer.from(sha256(username)), Buffer.from(sha256(s.username)));
-  const passOk = crypto.timingSafeEqual(Buffer.from(hashPassword(password, s.salt)), Buffer.from(s.hash));
-  if (!userOk || !passOk) {
-    fails.get(key).push(Date.now());
-    return { ok: false, status: 401, error: 'bad_credentials' };
-  }
-  fails.delete(key);
-  return { ok: true, token: issueSession() };
 }
 
 /** 用连接票登录：票由云端签发给这台设备的主人，云端验过才发会话 */
@@ -181,10 +183,10 @@ function issueSession() {
 }
 
 function logout(req) {
-  const token = tokenFrom(req);
-  if (!token) return;
   const s = load();
-  if (s.sessions[sha256(token)]) { delete s.sessions[sha256(token)]; save(); }
+  let changed = false;
+  for (const t of tokensFrom(req)) if (s.sessions[sha256(t)]) { delete s.sessions[sha256(t)]; changed = true; }
+  if (changed) save();
 }
 
 function sessionCookie(token) {
@@ -213,14 +215,12 @@ function send(res, status, body, headers = {}) {
 async function guard(req, res, url, method) {
   if (url === '/api/auth/status' && method === 'GET') {
     const local = isLoopback(req);
-    send(res, 200, { product: 'tokenbank', required: !local, authed: local || validToken(tokenFrom(req)) });
+    send(res, 200, { product: 'tokenbank', required: !local, authed: await isAllowed(req) });
     return true;
   }
   if (url === '/api/auth/login' && method === 'POST') {
     const body = await readJson(req);
-    const r = body.ticket
-      ? await loginWithTicket(req, String(body.ticket))
-      : login(req, String(body.username || ''), String(body.password || ''));
+    const r = body.ticket ? await loginWithTicket(req, String(body.ticket)) : { ok: false, status: 400, error: 'ticket_required' };
     if (!r.ok) { send(res, r.status, { ok: false, error: r.error }); return true; }
     send(res, 200, { ok: true, token: r.token }, { 'Set-Cookie': sessionCookie(r.token) });
     return true;
@@ -230,11 +230,13 @@ async function guard(req, res, url, method) {
     send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('') });
     return true;
   }
-  if (url.startsWith('/api/') && !isAllowed(req)) {
-    send(res, 401, { error: 'auth_required' });
+  if (url.startsWith('/api/') && !(await isAllowed(req))) {
+    // 带着失效的旧会话 Cookie 来的：顺手清掉
+    const stale = readCookie(req, COOKIE) && !validToken(readCookie(req, COOKIE));
+    send(res, 401, { error: 'auth_required' }, stale ? { 'Set-Cookie': sessionCookie('') } : {});
     return true;
   }
   return false;
 }
 
-module.exports = { guard, isAllowed, isLoopback, load, setTicketVerifier, HEADER, _internal: { login, tokenFrom, validToken, reset: () => { state = null; fails.clear(); }, AUTH_PATH } };
+module.exports = { guard, isAllowed, isLoopback, load, setTicketVerifier, cloudTicketVerifier, setAccountVerifier, forgetAccounts: () => accountCache.clear(), HEADER, _internal: { tokenFrom, validToken, reset: () => { state = null; fails.clear(); accountCache.clear(); }, AUTH_PATH } };

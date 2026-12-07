@@ -103,6 +103,7 @@ function _resolveAppVersion(identityVersion) {
 async function _collectDeviceMeta(port) {
   const type = isElectron() ? 'desktop' : 'cli';
   let identity = null;
+  let reached = isElectron();
 
   if (isElectron() && typeof window.electronAPI?.app?.getDeviceIdentity === 'function') {
     try { identity = window.electronAPI.app.getDeviceIdentity({}) || null; } catch { identity = null; }
@@ -111,11 +112,15 @@ async function _collectDeviceMeta(port) {
     try {
       const r = await fetch('/api/device-identity');
       if (r.ok) {
+        reached = true;
         const j = await r.json();
         if (_usableDeviceName(j?.name)) identity = j;
       }
-    } catch { /* 开发态 Vite 没有这条接口时走下面的兜底 */ }
+    } catch { /* 连不上后端：下面不登记 */ }
   }
+
+  // 网页版读不到后端的设备信息（没登录、连不上）：不拿浏览器猜的名字和版本去覆盖后端自己报的
+  if (!reached) return null;
 
   // 设了「设备名称」（交易页 / 盘点里改的）就用它；否则用电脑名
   let custom = '';
@@ -138,7 +143,9 @@ async function _doRegister() {
     const cfg = await getConfig().read().catch(() => ({}));
     const storedId = await _resolveDeviceId(cfg);
 
-    const { type, name, platform, version } = await _collectDeviceMeta(port);
+    const meta = await _collectDeviceMeta(port);
+    if (!meta) return;
+    const { type, name, platform, version } = meta;
     _deviceMeta = { name, platform, version, type };
 
     const res   = await registerDevice({ device_id: storedId, type, name, platform, version, gateway_port: port });
