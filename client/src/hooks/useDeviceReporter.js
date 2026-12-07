@@ -8,7 +8,7 @@ import { buildAccountsSummary } from '../lib/accountsSummary';
 import { buildAccountsConfig } from '../lib/account-config-sync';
 import { alignSyncAccountSecretsFromCloud } from '../lib/sync-account-secrets';
 import { getSyncServerBase } from '../config';
-import { isRelayBackend } from '../platform/native';
+import { isDesktopBackend } from '../platform/native';
 
 /** 设备网络（桌面版）：注册完把云端地址、登录令牌、设备号交给主进程，它去领证书、拉地址簿；退出登录传 null */
 async function _shareMeshCloud(deviceId) {
@@ -265,6 +265,9 @@ async function _sendHeartbeat() {
       errors           : 0,  // not tracked in local stats
       providers_active : (d1?.providers || []).length,
       inventory        : inv,
+      // 桌面版：手机同一网络时直连这些地址，不绕官方中继
+      ...(typeof window.electronAPI?.app?.getAdminUrls === 'function'
+        ? { admin_urls: window.electronAPI.app.getAdminUrls() || [] } : {}),
     });
     // Successful heartbeat — reset failure counter
     _consecutiveFailures = 0;
@@ -292,8 +295,8 @@ export function useDeviceReporter(user) {
   const timerRef = useRef(null);
 
   useEffect(() => {
-    // 手机经中继打开的是别的电脑（桌面版自己在报），手机这边不能拿它的配置再登记一遍
-    if (isRelayBackend()) return undefined;
+    // 手机打开的是桌面版（经中继或同一网络直连）：桌面版自己在报，手机这边不能拿它的配置再登记一遍
+    if (isDesktopBackend()) return undefined;
     if (!user) {
       // 退出登录：证书来自云端的设备网络一起停
       _shareMeshCloud(null);

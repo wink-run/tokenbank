@@ -188,6 +188,7 @@ export default {
   'mobile.backend.passBuy': 'Use {credits} credits and connect',
   'mobile.backend.err.device_offline': 'This computer isn’t connected to the cloud. Open Token Bank on it and stay signed in',
   'mobile.backend.err.device_timeout': 'This computer didn’t respond in time. Try again later',
+  'mobile.backend.err.relay_failed': "The official relay can't reach this computer right now. Try again later",
   'mobile.backend.err.relay_pass_required': 'The official relay needs a monthly pass first',
   'mobile.backend.err.insufficient_credits': 'Not enough credits. Top up first',
   'mobile.backend.err.pass_failed': 'Couldn’t get the pass. Try again later',

@@ -188,6 +188,7 @@ export default {
   'mobile.backend.passBuy': '用 {credits} 积分开通并连接',
   'mobile.backend.err.device_offline': '这台电脑没连上云端。请在电脑上打开 Token Bank 并保持登录',
   'mobile.backend.err.device_timeout': '这台电脑没有及时响应，稍后再试',
+  'mobile.backend.err.relay_failed': '官方中继暂时连不上这台电脑，请稍后再试',
   'mobile.backend.err.relay_pass_required': '官方中继需要先开通包月',
   'mobile.backend.err.insufficient_credits': '积分不够，先去充值',
   'mobile.backend.err.pass_failed': '没开通成功，稍后再试',

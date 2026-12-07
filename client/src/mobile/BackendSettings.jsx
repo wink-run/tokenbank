@@ -25,8 +25,8 @@ async function cloud(path, method = 'GET') {
 }
 
 /** 连上后保存并整页重载；从工作台连的，重载后停在工作台 */
-function switchTo(url, token, embedded) {
-  setBackendUrl(url, token || '');
+function switchTo(url, token, embedded, desktop = false) {
+  setBackendUrl(url, token || '', { desktop });
   markOnboarded();
   if (embedded) {
     try { sessionStorage.setItem('tb.startTab', 'work'); } catch { /* 停在默认栏 */ }
@@ -62,9 +62,9 @@ function relayUrl(d) {
 
 /** 怎么连这台：direct（报过管理口地址）、relay（在线的桌面版）、空 = 连不上 */
 function wayOf(d) {
-  if (d.admin_urls.length) return 'direct';
-  if (d.type === 'desktop' && d.online) return 'relay';
-  return '';
+  // 桌面版经官方中继（同一网络时先直连，见 connect）；Docker / 命令行版按上报的地址直连
+  if (d.type === 'desktop') return d.online ? 'relay' : '';
+  return d.admin_urls.length ? 'direct' : '';
 }
 
 /** 账号下的后端：能连的、在线的排前面，点一行就连 */
@@ -96,13 +96,13 @@ function MyDevices({ embedded, current, onLogin }) {
     return () => { alive = false; };
   }, [signedIn, round]);
 
-  async function connectDirect(d) {
+  async function connectDirect(d, timeoutMs = 5000) {
     const tk = await cloud(`/device/${encodeURIComponent(d.id)}/connect-ticket`, 'POST');
     if (!tk.ok || !tk.data?.ticket) return 'bad_ticket';
     // 每个地址同时试，按报上来的顺序取第一个连得上的
-    const results = await Promise.all(d.admin_urls.map((u) => probeBackend(u, { ticket: tk.data.ticket, timeoutMs: 5000 })));
+    const results = await Promise.all(d.admin_urls.map((u) => probeBackend(u, { ticket: tk.data.ticket, timeoutMs })));
     const hit = results.find((r) => r.ok);
-    if (hit) { switchTo(hit.url, hit.token, embedded); return ''; }
+    if (hit) { switchTo(hit.url, hit.token, embedded, d.type === 'desktop'); return ''; }
     const why = results.find((r) => ['no_account', 'bad_ticket', 'too_many_attempts'].includes(r.error));
     return why?.error || 'unreachable_all';
   }
@@ -111,22 +111,25 @@ function MyDevices({ embedded, current, onLogin }) {
     const url = relayUrl(d);
     const r = await probeBackend(url, { token: accountToken(), timeoutMs: 10000 });
     // 经中继时令牌就是账号令牌，不另存
-    if (r.ok) { switchTo(url, '', embedded); return ''; }
+    if (r.ok) { switchTo(url, '', embedded, true); return ''; }
     if (r.error === 'relay_pass_required') { setAskPass(d.id); return ''; }
-    return ['device_offline', 'device_timeout'].includes(r.error) ? r.error : 'unreachable_all';
+    // 走的是云端中转，和手机在哪个网络无关：连不上就说中继这边的原因
+    return ['device_offline', 'device_timeout'].includes(r.error) ? r.error : 'relay_failed';
   }
 
   async function connect(d) {
     if (busy) return;
     const way = wayOf(d);
-    if (way === 'relay' && pass && !pass.active) { setAskPass(askPass === d.id ? '' : d.id); return; }
     setBusy(d.id);
     setErr({ id: '', code: '' });
     try {
+      // 和这台电脑在同一网络：直连，不绕中继、不要包月
+      if (way === 'relay' && d.admin_urls.length && !(await connectDirect(d, 3000).catch(() => 'unreachable_all'))) return;
+      if (way === 'relay' && pass && !pass.active) { setAskPass(askPass === d.id ? '' : d.id); return; }
       const code = way === 'relay' ? await connectRelay(d) : await connectDirect(d);
       if (code) setErr({ id: d.id, code });
     } catch {
-      setErr({ id: d.id, code: 'unreachable_all' });
+      setErr({ id: d.id, code: way === 'relay' ? 'relay_failed' : 'unreachable_all' });
     } finally {
       setBusy('');
     }
@@ -175,9 +178,9 @@ function MyDevices({ embedded, current, onLogin }) {
       <div className={`${CARD} overflow-hidden divide-y divide-black/5 dark:divide-white/10`}>
         {devices.map((d) => {
           const way = wayOf(d);
-          const inUse = !!current && (way === 'relay'
-            ? normalizeBackendUrl(relayUrl(d)) === current
-            : d.admin_urls.some((u) => normalizeBackendUrl(u) === current));
+          // 桌面版可能是同一网络直连，也可能经中继
+          const inUse = !!current && ((way === 'relay' && normalizeBackendUrl(relayUrl(d)) === current)
+            || d.admin_urls.some((u) => normalizeBackendUrl(u) === current));
           const status = d.online ? t('mobile.backend.online') : t('mobile.backend.offline');
           let detail = way === 'direct' ? hostOf(d.admin_urls[0]) : t('mobile.backend.needUpdate');
           if (way === 'relay') {

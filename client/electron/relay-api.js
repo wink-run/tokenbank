@@ -4,6 +4,7 @@
 //  - /api/bridge/*：直接交给 Docker 版同一份 cli/ipc-bridge.js，handler 换成本进程真的 ipcMain handler
 //  - 其余 /api/*：按 Docker 版 admin-api 的路由，调用桌面版同名 handler（下面的 ROUTES）
 // 只有本人账号能经云端走到这里（云端核对账号、设备归属和中继包月）。
+// 手机和电脑在同一网络时不绕中继：listenLan 在局域网开同样的 /api/*，登录用 Docker 版那套连接票（cli/remote-auth.js）。
 'use strict';
 
 const http = require('http');
@@ -217,4 +218,69 @@ function onMessage(msg, send) {
   handleRest(method, rawPath, msg.body).then(({ status, body }) => reply(status, JSON.stringify(body)));
 }
 
-module.exports = { capture, onMessage, _internal: { handlers, events, handleRest, matchRoute } };
+// ── 同一网络里直连 ─────────────────────────────────────────────────────────────
+
+const LAN_PORT = Number(process.env.TOKENBANK_DESKTOP_API_PORT) || 11431;
+const LAN_MAX_BODY = 20 * 1024 * 1024;
+let lanUrls = () => [];
+
+function readText(req) {
+  return new Promise((resolve, reject) => {
+    let buf = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => { buf += c; if (buf.length > LAN_MAX_BODY) { req.destroy(); reject(new Error('body_too_large')); } });
+    req.on('end', () => resolve(buf));
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+async function serveLan(req, res) {
+  const remoteAuth = require('../cli/remote-auth');
+  const ipcBridge = bridge();
+  ipcBridge.setCors(req, res);
+  const method = String(req.method || 'GET').toUpperCase();
+  if (method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+  const url = String(req.url || '/').split('?')[0];
+  if (!url.startsWith('/api/')) { sendJson(res, 404, { ok: false, error: 'not_found' }); return; }
+  // 本机的界面走 IPC，这个口只给别的设备用：本机网页、本机进程一律不放行
+  if (remoteAuth.isLoopback(req)) { sendJson(res, 403, { ok: false, error: 'remote_only' }); return; }
+  if (await remoteAuth.guard(req, res, url, method)) return;
+  require('../cli/backend-urls').note(req);
+  if (url.startsWith('/api/bridge/')) { await ipcBridge.handle(req, res, url, method); return; }
+  let text = '';
+  try { text = method === 'GET' || method === 'DELETE' ? '' : await readText(req); }
+  catch (e) { sendJson(res, 413, { ok: false, error: e.message }); return; }
+  const out = await handleRest(method, req.url, text);
+  sendJson(res, out.status, out.body);
+}
+
+/**
+ * 在局域网开工作台接口。cloudContext() → { serverUrl, token, deviceId }：手机交来的连接票拿它问云端。
+ * 端口被占就不开，手机照旧经官方中继连。
+ */
+function listenLan({ cloudContext, port = LAN_PORT, host = '0.0.0.0', log = console.log } = {}) {
+  const remoteAuth = require('../cli/remote-auth');
+  remoteAuth.setTicketVerifier(remoteAuth.cloudTicketVerifier(cloudContext));
+  const server = http.createServer((req, res) => {
+    serveLan(req, res).catch((e) => { try { sendJson(res, 500, { ok: false, error: e.message }); } catch { /* 已经回过 */ } });
+  });
+  server.on('error', (e) => { lanUrls = () => []; log(`[relay-api] 局域网入口没开（${e.code || e.message}），手机经官方中继连`); });
+  server.listen(port, host, () => {
+    const backendUrls = require('../cli/backend-urls');
+    lanUrls = () => backendUrls.list({ port, bindHost: host });
+    log(`[relay-api] 局域网入口 ${host}:${port}`);
+  });
+  return server;
+}
+
+/** 报给云端的直连地址（随心跳），手机同一网络时先试这些 */
+function adminUrls() {
+  try { return lanUrls(); } catch { return []; }
+}
+
+module.exports = { capture, onMessage, listenLan, adminUrls, _internal: { handlers, events, handleRest, matchRoute, serveLan } };

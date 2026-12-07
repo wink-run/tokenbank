@@ -28,6 +28,24 @@ let ticketVerifier = null;
 
 function setTicketVerifier(fn) { ticketVerifier = typeof fn === 'function' ? fn : null; }
 
+/**
+ * 拿本机登录的账号令牌问云端：这张票是不是签给这台设备的主人。Docker 和桌面版共用。
+ * getCtx() → { serverUrl, token, deviceId }，没登录时返回空。
+ */
+function cloudTicketVerifier(getCtx) {
+  return async (ticket) => {
+    const ctx = getCtx();
+    if (!ctx?.serverUrl || !ctx.token || !ctx.deviceId) return false;
+    const r = await fetch(`${String(ctx.serverUrl).replace(/\/+$/, '')}/device/connect-ticket/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ctx.token}` },
+      body: JSON.stringify({ ticket, device_id: ctx.deviceId }),
+      signal: AbortSignal.timeout(8000),
+    });
+    return r.ok;
+  };
+}
+
 function hashPassword(password, salt) {
   return crypto.scryptSync(String(password), salt, 32).toString('hex');
 }
@@ -237,4 +255,4 @@ async function guard(req, res, url, method) {
   return false;
 }
 
-module.exports = { guard, isAllowed, isLoopback, load, setTicketVerifier, HEADER, _internal: { login, tokenFrom, validToken, reset: () => { state = null; fails.clear(); }, AUTH_PATH } };
+module.exports = { guard, isAllowed, isLoopback, load, setTicketVerifier, cloudTicketVerifier, HEADER, _internal: { login, tokenFrom, validToken, reset: () => { state = null; fails.clear(); }, AUTH_PATH } };

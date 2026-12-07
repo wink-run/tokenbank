@@ -3,6 +3,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('events');
+const { Readable } = require('stream');
+const os = require('os');
+const path = require('path');
+const fs = require('fs');
+
+// 局域网直连的登录状态写到临时目录
+process.env.TOKENBANK_AUTH_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-lan-')), 'remote-auth.json');
+process.env.LLM_AGENT_CONFIG_DIR = path.dirname(process.env.TOKENBANK_AUTH_FILE);
 
 const relay = require('../relay-api');
 
@@ -73,4 +81,47 @@ test('事件流：窗口发的事件推给手机，手机断开后停', async ()
   assert.ok(chunks.every((c) => c.type === 'tunnel_event' && c.tid === 's1'));
   assert.match(text, /"n":1/);
   assert.doesNotMatch(text, /"n":2/);
+});
+
+// ── 同一网络里直连 ──
+function lanReq(method, url, { ip = '192.168.1.9', headers = {}, body = '' } = {}) {
+  const req = Readable.from(body ? [body] : []);
+  Object.assign(req, { method, url, headers: { host: '192.168.1.20:11431', ...headers }, socket: { remoteAddress: ip } });
+  return req;
+}
+function lanRes() {
+  return new Promise((resolve) => {
+    const res = {
+      headers: {}, status: 0, buf: '',
+      setHeader(k, v) { this.headers[k.toLowerCase()] = v; },
+      getHeader(k) { return this.headers[k.toLowerCase()]; },
+      removeHeader(k) { delete this.headers[k.toLowerCase()]; },
+      writeHead(st, h = {}) { this.status = st; Object.entries(h).forEach(([k, v]) => this.setHeader(k, v)); return this; },
+      write(c) { this.buf += c; return true; },
+      end(c) { if (c) this.buf += c; resolve({ status: this.status, body: this.buf ? JSON.parse(this.buf) : null }); },
+      on() {},
+    };
+    res.promise = null;
+    lanRes.last = res;
+  });
+}
+async function lan(method, url, opts) {
+  const done = lanRes();
+  await relay._internal.serveLan(lanReq(method, url, opts), lanRes.last);
+  return done;
+}
+
+test('同一网络直连：凭云端验过的连接票登录，之后和中继一样调桌面版的 handler', async () => {
+  const remoteAuth = require('../../cli/remote-auth');
+  remoteAuth.setTicketVerifier(async (t) => t === 'good');
+  assert.equal((await lan('GET', '/api/gateway/log', { ip: '127.0.0.1' })).status, 403);
+  assert.equal((await lan('GET', '/api/gateway/log')).status, 401);
+  assert.equal((await lan('POST', '/api/auth/login', { body: JSON.stringify({ ticket: 'bad' }) })).status, 401);
+  const login = await lan('POST', '/api/auth/login', { body: JSON.stringify({ ticket: 'good' }) });
+  assert.equal(login.status, 200);
+  const authed = { headers: { 'x-tokenbank-auth': login.body.token } };
+  assert.deepEqual((await lan('GET', '/api/gateway/log', authed)).body, { log: ['a', 'b'] });
+  assert.equal((await lan('GET', '/api/auth/status', authed)).body.authed, true);
+  await lan('POST', '/api/config', { ...authed, body: JSON.stringify({ providers: ['lan'] }) });
+  assert.deepEqual(written, { keep: 1, providers: ['lan'] });
 });

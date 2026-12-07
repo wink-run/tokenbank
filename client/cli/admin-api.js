@@ -32,17 +32,7 @@ const remoteAuth = require('./remote-auth');
 const backendUrls = require('./backend-urls');
 
 // 手机 App 用账号连接时交来的票：拿本机登录的账号令牌问云端，票是不是签给这台设备的主人
-remoteAuth.setTicketVerifier(async (ticket) => {
-  const ctx = reporter.getContext();
-  if (!ctx) return false;
-  const r = await fetch(`${ctx.serverUrl.replace(/\/+$/, '')}/device/connect-ticket/verify`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ctx.token}` },
-    body: JSON.stringify({ ticket, device_id: ctx.deviceId }),
-    signal: AbortSignal.timeout(8000),
-  });
-  return r.ok;
-});
+remoteAuth.setTicketVerifier(remoteAuth.cloudTicketVerifier(() => reporter.getContext()));
 
 // ── Module state ──────────────────────────────────────────────────────────────
 
@@ -68,17 +58,7 @@ function json(res, status, body) {
 }
 
 function setCors(req, res) {
-  const origin = req.headers.origin;
-  // iOS App：回显来源，并放行 bridge 与云端地址头（普通网页仍是 *，拿不到这两个头）
-  if (ipcBridge.isAppOrigin(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-TokenBank-Bridge, X-TokenBank-Server, X-TokenBank-Auth');
-  } else {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-  }
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+  ipcBridge.setCors(req, res);
 }
 
 function readBody(req) {

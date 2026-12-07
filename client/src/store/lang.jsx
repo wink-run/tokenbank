@@ -19,7 +19,15 @@ export function LangProvider({ children }) {
     localStorage.setItem('lang', l);
     setLangState(l);
     window.electronAPI?.tray?.setLang?.(l);
+    // 同一页面里可能挂着好几个 LangProvider（iOS 外壳的底栏、工作台、智能体页各一个），一起切
+    window.dispatchEvent(new CustomEvent('tb:lang', { detail: l }));
   }
+
+  useEffect(() => {
+    const sync = (e) => setLangState(e.detail);
+    window.addEventListener('tb:lang', sync);
+    return () => window.removeEventListener('tb:lang', sync);
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';

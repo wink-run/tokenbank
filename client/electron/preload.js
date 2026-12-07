@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // 稳定设备 id（~/.tokenbank/device-id）。渲染进程用来认出「本机」，避免每次换一个 id。
     getDeviceId: () => ipcRenderer.sendSync('app:getDeviceId'),
     setDeviceId: (id) => ipcRenderer.sendSync('app:setDeviceId', id),
+    // 手机同一网络时直连的地址（见 relay-api.js 的 listenLan）
+    getAdminUrls: () => ipcRenderer.sendSync('app:getAdminUrls'),
     setHideDockIcon: (hide) => ipcRenderer.invoke('app:setHideDockIcon', hide),
     // light/dark/system → 同步 Windows 原生标题栏
     setThemeSource: (source) => ipcRenderer.invoke('app:setThemeSource', source),

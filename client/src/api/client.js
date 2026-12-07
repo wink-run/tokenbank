@@ -330,7 +330,7 @@ export function registerDevice(info) {
 }
 
 export function heartbeatDevice(deviceId, payload = {}) {
-  const { version, name, platform, type, ...stats } = payload;
+  const { version, name, platform, type, admin_urls, ...stats } = payload;
   const token = localStorage.getItem('token');
   return authRequest('POST', '/device/heartbeat', {
     token,
@@ -342,6 +342,7 @@ export function heartbeatDevice(deviceId, payload = {}) {
       platform: platform || '',
       type: type || '',
       stats,
+      ...(Array.isArray(admin_urls) ? { admin_urls } : {}),
     },
   });
 }

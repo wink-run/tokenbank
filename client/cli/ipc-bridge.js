@@ -29,6 +29,20 @@ function isAppOrigin(origin) {
   return APP_ORIGINS.has(String(origin || ''));
 }
 
+/** 跨域头：iOS App 回显来源，并放行 bridge、云端地址和登录头；普通网页是 *，拿不到这几个头 */
+function setCors(req, res) {
+  const origin = req.headers.origin;
+  if (isAppOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-TokenBank-Bridge, X-TokenBank-Server, X-TokenBank-Auth');
+  } else {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+}
+
 /** 只有 App 来源保留 admin-api 设好的跨域头，其余一律去掉 */
 function dropCorsUnlessApp(res) {
   if (!isAppOrigin(res.getHeader('Access-Control-Allow-Origin'))) res.removeHeader('Access-Control-Allow-Origin');
@@ -320,4 +334,4 @@ async function handle(req, res, url, method) {
   return true;
 }
 
-module.exports = { handle, init, useHost, installElectronStub, setAppsGetter, isAppOrigin, _internal: { channelAllowed, sameOrigin } };
+module.exports = { handle, init, useHost, installElectronStub, setAppsGetter, isAppOrigin, setCors, _internal: { channelAllowed, sameOrigin } };

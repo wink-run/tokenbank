@@ -10,6 +10,8 @@ const BACKEND_KEY = 'tokenbank.backendUrl';
 const ONBOARDED_KEY = 'tokenbank.iosOnboarded';
 // 后端登录后发的会话令牌（后端要求从别的设备连接时先输用户名密码）
 const BACKEND_AUTH_KEY = 'tokenbank.backendAuth';
+// 连的是桌面版（同一网络直连时地址看不出来）：桌面版自己在报设备，手机不替它登记
+const BACKEND_DESKTOP_KEY = 'tokenbank.backendDesktop';
 
 /** 是否运行在 iOS App（Capacitor 原生壳）里 */
 export function isNativeApp() {
@@ -35,19 +37,27 @@ export function getBackendUrl() {
   try { return normalizeBackendUrl(localStorage.getItem(BACKEND_KEY) || ''); } catch { return ''; }
 }
 
-/** token 不传或为空时清掉登录；换地址或断开都要清 */
-export function setBackendUrl(url, token = '') {
+/** token 不传或为空时清掉登录；换地址或断开都要清。desktop：连的是桌面版 */
+export function setBackendUrl(url, token = '', { desktop = false } = {}) {
   const v = normalizeBackendUrl(url);
   if (v) localStorage.setItem(BACKEND_KEY, v);
   else localStorage.removeItem(BACKEND_KEY);
   if (v && token) localStorage.setItem(BACKEND_AUTH_KEY, token);
   else localStorage.removeItem(BACKEND_AUTH_KEY);
+  if (v && desktop) localStorage.setItem(BACKEND_DESKTOP_KEY, '1');
+  else localStorage.removeItem(BACKEND_DESKTOP_KEY);
   return v;
 }
 
 /** 经官方中继连桌面版时的后端地址：云端的 /device/{设备}/tunnel */
 export function isRelayBackend(url = getBackendUrl()) {
   return /\/device\/[^/]+\/tunnel$/.test(String(url || ''));
+}
+
+/** 连的是桌面版（经中继或同一网络直连） */
+export function isDesktopBackend() {
+  if (isRelayBackend()) return true;
+  try { return !!getBackendUrl() && localStorage.getItem(BACKEND_DESKTOP_KEY) === '1'; } catch { return false; }
 }
 
 /** 发给后端的令牌。经中继时就是当前登录的账号令牌（会刷新，不存死） */
@@ -89,7 +99,7 @@ export function markOnboarded() {
 
 // 后端地址、登录和引导状态另存一份到原生存储（UserDefaults）：
 // WebView 的 localStorage 可能被系统清掉，清了就从原生存储找回，不用重新绑定后端、重新登录。
-const DURABLE_KEYS = [BACKEND_KEY, BACKEND_AUTH_KEY, ONBOARDED_KEY, 'token', 'serverUrl'];
+const DURABLE_KEYS = [BACKEND_KEY, BACKEND_AUTH_KEY, BACKEND_DESKTOP_KEY, ONBOARDED_KEY, 'token', 'serverUrl'];
 
 /** 启动时、渲染前调用：补回丢失的键，之后对这些键的写入同步到原生存储 */
 export async function restoreDurableStorage() {
