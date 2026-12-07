@@ -64,7 +64,8 @@ export function isDesktopBackend() {
 export function getBackendAuth() {
   try {
     if (isRelayBackend()) return localStorage.getItem('token') || '';
-    return localStorage.getItem(BACKEND_AUTH_KEY) || '';
+    // 连接票换来的会话令牌；没有时用账号令牌，后端认主人的账号
+    return localStorage.getItem(BACKEND_AUTH_KEY) || localStorage.getItem('token') || '';
   } catch { return ''; }
 }
 
@@ -185,10 +186,10 @@ export function installNativeRequestRouting() {
 
 /**
  * 测一个后端地址能不能用：先登录（后端要求时），再看网关状态 + 资产/智能体 bridge。
- * 给了 ticket（云端发的连接票）或 username/password 就用它们登录；都没给就用已存的令牌（token 参数或本机保存的）。
+ * 给了 ticket（云端发的连接票）就用它登录；没给就用已存的令牌（token 参数、本机保存的，或账号令牌）。
  * @returns {Promise<{ ok: boolean, url: string, token?: string, noAuth?: boolean, gateway?: object, bridge?: boolean, error?: string }>}
  */
-export async function probeBackend(raw, { timeoutMs = 6000, username, password, token, ticket } = {}) {
+export async function probeBackend(raw, { timeoutMs = 6000, token, ticket } = {}) {
   const url = normalizeBackendUrl(raw);
   if (!url) return { ok: false, url, error: 'invalid_url' };
   let auth = token ?? (url === getBackendUrl() ? getBackendAuth() : '');
@@ -215,16 +216,16 @@ export async function probeBackend(raw, { timeoutMs = 6000, username, password, 
     } else if (r.ok) {
       const st = await r.json().catch(() => null);
       if (st?.product !== 'tokenbank') return { ok: false, url, error: 'not_tokenbank' };
-      if (ticket || username || password) {
+      if (ticket) {
         const lr = await withTimeout('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(ticket ? { ticket } : { username: String(username || '').trim(), password: String(password || '') }),
+          body: JSON.stringify({ ticket }),
         });
         const lb = await lr.json().catch(() => null);
         if (lr.status === 429) return { ok: false, url, error: 'too_many_attempts' };
         if (!lr.ok || !lb?.token) {
-          const e = ticket ? (lb?.error === 'no_account' ? 'no_account' : 'bad_ticket') : 'bad_credentials';
+          const e = lb?.error === 'no_account' ? 'no_account' : 'bad_ticket';
           return { ok: false, url, error: e };
         }
         auth = lb.token;
