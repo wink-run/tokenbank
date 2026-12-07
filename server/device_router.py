@@ -1,15 +1,12 @@
 """设备注册、心跳、列表、删除"""
 
 import secrets
-import time
-
-import jwt
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 import database as db
-from auth import ALGORITHM, SECRET_KEY, get_current_user_id
+from auth import get_current_user_id
 from device_assets import devices_with_assets
 
 router = APIRouter()
@@ -33,8 +30,6 @@ class HeartbeatRequest(BaseModel):
     name: str = ""
     platform: str = ""
     type: str = ""
-    # 自建后端的管理口地址；旧客户端不带时不改库里的
-    admin_urls: list[str] | None = None
 
 
 @router.post("/device/register")
@@ -109,7 +104,6 @@ async def device_heartbeat(req: HeartbeatRequest, uid: int = Depends(get_current
         name=req.name.strip(),
         platform=req.platform.strip(),
         type_=req.type.strip(),
-        admin_urls=req.admin_urls,
     )
     return {"ok": True}
 
@@ -137,39 +131,4 @@ async def remove_device(device_id: str, uid: int = Depends(get_current_user_id))
         import logging
         logging.getLogger(__name__).warning("mesh revoke on delete failed: %s", e)
     await db.delete_device(device_id, uid)
-    return {"ok": True}
-
-
-# ── 手机 App 连自建后端：云端发一张只对这台设备有效、两分钟过期的连接票 ──────────────
-# App 不把账号令牌交给后端（地址可能是伪造的），只交这张票；后端拿自己的账号令牌找云端验票。
-# 票不带 sub，当不了登录令牌；用单独的密钥派生，和登录令牌互不通用。
-_TICKET_KEY = SECRET_KEY + ":device-connect"
-_TICKET_TTL = 120
-
-
-class TicketVerifyRequest(BaseModel):
-    ticket: str
-    device_id: str
-
-
-@router.post("/device/{device_id}/connect-ticket")
-async def connect_ticket(device_id: str, uid: int = Depends(get_current_user_id)):
-    if await db.get_device_owner(device_id) != uid:
-        raise HTTPException(404, "Device not found")
-    exp = int(time.time()) + _TICKET_TTL
-    ticket = jwt.encode({"uid": uid, "dev": device_id, "typ": "device-connect", "exp": exp}, _TICKET_KEY, algorithm=ALGORITHM)
-    return {"ticket": ticket, "expires_at": exp}
-
-
-@router.post("/device/connect-ticket/verify")
-async def verify_connect_ticket(req: TicketVerifyRequest, uid: int = Depends(get_current_user_id)):
-    """后端验票：票是这台设备的、签发给同一账号、没过期"""
-    try:
-        claims = jwt.decode(req.ticket, _TICKET_KEY, algorithms=[ALGORITHM])
-    except Exception:
-        raise HTTPException(401, "invalid ticket")
-    if claims.get("typ") != "device-connect" or claims.get("dev") != req.device_id.strip() or int(claims.get("uid", -1)) != uid:
-        raise HTTPException(401, "invalid ticket")
-    if await db.get_device_owner(req.device_id.strip()) != uid:
-        raise HTTPException(401, "invalid ticket")
     return {"ok": True}

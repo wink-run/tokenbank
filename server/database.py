@@ -2929,11 +2929,6 @@ async def _migrate_device_inventory() -> None:
             await db.execute(
                 "ALTER TABLE devices ADD COLUMN inventory_json TEXT NOT NULL DEFAULT '{}'"
             )
-        # 自建后端（Docker / CLI）报的管理口地址，手机 App 登录后据此列出能连的设备
-        if "admin_urls" not in cols:
-            await db.execute(
-                "ALTER TABLE devices ADD COLUMN admin_urls TEXT NOT NULL DEFAULT '[]'"
-            )
         await db.commit()
 
 
@@ -3237,14 +3232,10 @@ async def record_device_heartbeat(device_id: str, user_id: int, online: bool,
                                    calls: int, errors: int, providers: int,
                                    inventory: dict | None = None,
                                    version: str = "", name: str = "",
-                                   platform: str = "", type_: str = "",
-                                   admin_urls: list[str] | None = None) -> None:
+                                   platform: str = "", type_: str = "") -> None:
     async with connect() as db:
         updates = ["online=?", "last_seen=datetime('now')"]
         params: list = [1 if online else 0]
-        if admin_urls is not None:
-            updates.append("admin_urls=?")
-            params.append(json.dumps(clean_admin_urls(admin_urls)))
         if version:
             updates.append("version=?")
             params.append(version)
@@ -3280,7 +3271,7 @@ async def get_user_devices(user_id: int) -> list[dict]:
     async with connect() as db:
         async with db.execute(
             """SELECT d.id, d.user_id, d.type, d.name, d.platform, d.version,
-                      d.gateway_port, d.online, d.last_seen, d.created_at, d.admin_urls,
+                      d.gateway_port, d.online, d.last_seen, d.created_at,
                       s.calls AS today_calls, s.errors AS today_errors,
                       s.providers AS today_providers
                FROM devices d
@@ -3300,25 +3291,7 @@ async def get_user_devices(user_id: int) -> list[dict]:
         for key in ("today_calls", "today_errors", "today_providers"):
             if dev.get(key) is None:
                 dev[key] = 0
-        try:
-            dev["admin_urls"] = clean_admin_urls(json.loads(dev.get("admin_urls") or "[]"))
-        except (TypeError, ValueError):
-            dev["admin_urls"] = []
     return devices
-
-
-def clean_admin_urls(urls) -> list[str]:
-    """只留 http(s) 地址，去重，最多 8 个，每个不超过 200 字"""
-    out: list[str] = []
-    for u in urls if isinstance(urls, list) else []:
-        s = str(u or "").strip().rstrip("/")
-        if not s or len(s) > 200 or not (s.startswith("http://") or s.startswith("https://")):
-            continue
-        if s not in out:
-            out.append(s)
-        if len(out) >= 8:
-            break
-    return out
 
 
 async def get_user_devices_inventory(user_id: int) -> list[dict]:

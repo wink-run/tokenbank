@@ -540,10 +540,7 @@ function BackendRoute() {
   const from = location.state?.from || '/me';
   return (
     <div className="h-full overflow-y-auto">
-      <BackendSettings
-        onBack={() => navigate(from, { replace: true })}
-        onLogin={() => navigate('/login', { state: { from: '/backend' } })}
-      />
+      <BackendSettings onBack={() => navigate(from, { replace: true })} />
     </div>
   );
 }
@@ -575,14 +572,8 @@ function Shell({ onPushed }) {
   useEffect(() => {
     // 等外层切到「我的」、FollowOuterTab 先跳到 /me 之后再进下一级
     const open = () => setTimeout(() => navigate('/backend', { state: { from: '/me' } }), 120);
-    // 工作台引导页点了「登录」：登录完回到后端设置，直接列出账号下的后端
-    const login = () => setTimeout(() => navigate('/login', { state: { from: '/backend' } }), 120);
     window.addEventListener('tb:open-backend', open);
-    window.addEventListener('tb:open-login', login);
-    return () => {
-      window.removeEventListener('tb:open-backend', open);
-      window.removeEventListener('tb:open-login', login);
-    };
+    return () => window.removeEventListener('tb:open-backend', open);
   }, [navigate]);
   // 工作台「试一下」：打开这个智能体的对话（合并过的按设备找到那一行，并默认选中那台设备）
   useEffect(() => {

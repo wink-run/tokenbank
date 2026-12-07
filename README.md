@@ -511,8 +511,6 @@ The `gateway-data/` volume is mounted automatically; **`local-config.json` is cr
 | `11430` | Model requests (`OPENAI_BASE_URL=http://host:11430/v1`); agent API at `http://host:11430/v1/agent` |
 | `11431` | Web management UI |
 
-**Sign-in:** opening `:11431` from another device (the iOS app, a browser on another computer, or the Docker host through the port mapping) uses your Token Bank account. Sign in with the same account the backend is signed in to; other accounts are refused. A backend that isn't signed in yet belongs to the first account that signs in through it.
-
 **Separate deployment:** the server and the gateway can be deployed and updated independently; see [DEPLOY.md](./DEPLOY.md).
 
 ```bash

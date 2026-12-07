@@ -4,7 +4,6 @@ import './index.css';
 import { isElectron } from './api/adapter';
 import { installWebBridge } from './api/webBridge';
 import { isNativeApp, hasBackend, installNativeRequestRouting, restoreDurableStorage } from './platform/native';
-import { syncWebAuthCookie } from './lib/web-auth-cookie';
 
 const native = isNativeApp();
 if (native) {
@@ -24,10 +23,8 @@ if (isElectron()) {
 }
 
 const root = createRoot(document.getElementById('root'));
-// Docker / CLI 网页版：已登录的账号令牌带给后端（从别的机器打开时后端凭它认主人）
-if (!native && !isElectron()) syncWebAuthCookie(localStorage.getItem('token'));
 // App 里先从原生存储补回后端地址和登录，再决定走哪套页面
-Promise.resolve(native ? restoreDurableStorage() : null).then(() => {
+(native ? restoreDurableStorage() : Promise.resolve()).then(() => {
   if (native && !hasBackend()) {
     // iOS App 没配后端：智能体只有官方市场上的，工作台一栏引导绑定后端。不加载完整版的页面
     import('./mobile/NativeShell').then(({ default: NativeShell }) => root.render(<NativeShell />));
