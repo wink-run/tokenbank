@@ -290,7 +290,8 @@ async function handle(req, res, url, method) {
     if (!fn) { send(res, 404, { ok: false, error: `unknown channel: ${channel}` }); return true; }
     const args = Array.isArray(body.args) ? body.args : [];
     try {
-      const result = await fn({ sender: stub.BrowserWindow.getAllWindows()[0].webContents }, ...args);
+      // 经 HTTP 调进来的都是浏览器或 App，不在这台机器的窗口里：交付成品时按远程处理
+      const result = await fn({ sender: stub.BrowserWindow.getAllWindows()[0].webContents, remote: true }, ...args);
       send(res, 200, { ok: true, result: result === undefined ? null : result });
     } catch (e) {
       send(res, 200, { ok: false, error: e.message || String(e) });

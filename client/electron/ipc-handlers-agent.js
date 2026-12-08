@@ -78,7 +78,9 @@ function registerAgentHandlers() {
   /**
    * 执行 Agent 任务
    */
-  ipcMain.handle('agent:execute', async (event, { agentId, prompt, options = {} }) => {
+  ipcMain.handle('agent:execute', async (event, { agentId, prompt, options: rawOptions = {} }) => {
+    // 手机、网页版经管理口调进来：成品要交到它能打开的地方（见 task-outputs.js）
+    const options = event?.remote ? { ...rawOptions, delivery: 'backend' } : rawOptions;
     try {
       // 游乐场「聚合入口」带着智能体路由来：和智能体接口用同一个解析（谁来派、编排模式、按路由的规则和名单）
       if (options.agentRouteId) {

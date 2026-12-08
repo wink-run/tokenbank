@@ -1879,7 +1879,7 @@ class AgentExecutor extends EventEmitter {
         onProgress: (ev) => this._noteCommunityProgress(parentTaskId || taskId, ev, progress),
       });
       const ok = !!result?.ok;
-      const artifacts = normalizeCommunityArtifacts(result?.artifacts);
+      const artifacts = require('./task-outputs').persistRelayedArtifacts(taskId, result?.artifacts, normalizeCommunityArtifacts);
       const status = {
         status: ok ? 'completed' : (result?.status || 'failed'),
         agent_id: canonicalId,
@@ -2104,7 +2104,7 @@ class AgentExecutor extends EventEmitter {
       // 超时也留下已生成正文，桌面端才能自动续跑
       const errText = String(result?.error || result?.status || 'community task failed');
       const output = String(result?.output || progress.text || '');
-      const artifacts = normalizeCommunityArtifacts(result?.artifacts);
+      const artifacts = require('./task-outputs').persistRelayedArtifacts(taskId, result?.artifacts, normalizeCommunityArtifacts);
       const payload = {
         success: false,
         summary: output,
@@ -2138,7 +2138,7 @@ class AgentExecutor extends EventEmitter {
       return;
     }
 
-    const artifacts = normalizeCommunityArtifacts(result.artifacts);
+    const artifacts = require('./task-outputs').persistRelayedArtifacts(taskId, result.artifacts, normalizeCommunityArtifacts);
     const payload = {
       success: true,
       summary: result.output || '',
@@ -2425,12 +2425,16 @@ class AgentExecutor extends EventEmitter {
       if (imgInfo.suffix && !claudeMultimodal) userPrompt = `${userPrompt}${imgInfo.suffix}`;
       if (fileInfo.suffix) userPrompt = `${userPrompt}${fileInfo.suffix}`;
 
-      // 成品交付：给这一轮一个输出目录，结束时统一收取（见 task-outputs.js）。
-      // 出租接单在沙箱里跑、由 agent-worker 按工作目录收，这里不插手。
+      // 成品交付（见 task-outputs.js）：调用方不在这台电脑前才处理，本机窗口里的调用照旧。
+      //   backend 手机、网页版经管理口：结果里带本机路径，它们走 /api/fs 取
+      //   mesh    别的设备派来的：执行完登记进 mesh_files，派活方经设备通道拉
+      //   relay   别的机器调接口：再换成云端下载地址
+      //   worker  出租接单：输出目录放在沙箱工作目录里，由 agent-worker 收取、经云端交付
       const taskOutputs = require('./task-outputs');
-      const outputDir = confined ? '' : taskOutputs.prepareOutputDir(taskId);
+      const delivery = confined ? 'worker' : String(options.delivery || '');
+      const outputDir = delivery ? taskOutputs.prepareOutputDir(taskId, confined ? { under: runDir } : {}) : '';
       const outputsStartedAt = Date.now();
-      if (outputDir) userPrompt = `${userPrompt}\n\n${taskOutputs.deliveryHint(outputDir)}`;
+      if (outputDir) userPrompt = `${userPrompt}\n\n${taskOutputs.deliveryHint(outputDir, { confined })}`;
 
       if (assistant && mode === 'orchestrator') {
         throw new Error('自定义 Assistant 请在其标签页直调使用，聚合入口请选 CLI Agent');
@@ -2553,7 +2557,7 @@ class AgentExecutor extends EventEmitter {
         args.push('--add-dir', projectDir);
       }
       // 输出目录不在工作目录里，Claude 要放行才能写
-      if (claudeLike && outputDir && !args.includes(outputDir)) {
+      if (claudeLike && outputDir && !confined && !args.includes(outputDir)) {
         args.push('--add-dir', outputDir);
       }
 
@@ -2594,7 +2598,7 @@ class AgentExecutor extends EventEmitter {
       const doneStatus = 'completed';
 
       // 收取成品：调用方可能在手机或别的电脑上，正文里的本机临时路径换成管理口读得到的位置
-      if (outputDir) {
+      if (outputDir && !confined) {
         try {
           const harvested = taskOutputs.harvestTaskOutputs({
             outputDir,
@@ -2605,6 +2609,13 @@ class AgentExecutor extends EventEmitter {
           if (harvested.artifacts.length) {
             result.summary = harvested.text;
             result.artifacts = harvested.artifacts;
+            if (delivery === 'relay') {
+              const linked = await taskOutputs.publishForRelay(result.artifacts, result.summary, {
+                log: (line) => console.warn('[AgentExecutor]', line),
+              });
+              result.summary = linked.text;
+              result.artifacts = linked.artifacts;
+            }
           }
           taskOutputs.cleanupOutputs();
         } catch (e) {

@@ -208,7 +208,44 @@ async function uploadArtifacts(items, { log } = {}) {
   return { artifacts: out, failed };
 }
 
+/** 没配 COS 时直接带内容换地址，单个上限（与服务端 /media/agent 一致） */
+const LINK_INLINE_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * 本机成品换成公网下载地址：给不在这台电脑上的接口调用方。
+ * 先传 COS 再换预签名地址；没配 COS 时 32MB 以内直接带内容，落到云端 /media/agent。
+ * 没登录、超上限返回 null；传失败抛错。
+ * @param {{ name: string, mime?: string, path: string }} f
+ * @returns {Promise<{ url: string, name: string, mime: string, size?: number } | null>}
+ */
+async function linkFile(f, auth = authOf()) {
+  const { base, token } = auth || {};
+  if (!base || !token) return null;
+  const ref = await upload({ name: f.name, mime: f.mime, file: f.path }, auth);
+  let ask;
+  if (ref) {
+    ask = { cos_key: ref.cos_key, name: ref.name, mime: ref.mime, sha256: ref.sha256 };
+  } else {
+    const size = fs.statSync(f.path).size;
+    if (size > LINK_INLINE_MAX_BYTES) return null;
+    const mime = f.mime || 'application/octet-stream';
+    ask = { name: f.name, mime, data_url: `data:${mime};base64,${fs.readFileSync(f.path).toString('base64')}` };
+  }
+  const body = JSON.stringify(ask);
+  const res = await request('POST', `${base}/api/agent-files/link`, {
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+    body,
+    timeoutMs: 5 * 60_000,
+  });
+  const text = await readBody(res);
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* 下面报错 */ }
+  if (res.statusCode === 404) return null; // 服务端还是旧版本
+  if (res.statusCode >= 400 || !data?.url) throw new Error(`「${f.name}」换下载地址失败：HTTP ${res.statusCode} ${text.slice(0, 120)}`);
+  return { url: String(data.url), name: String(data.name || f.name), mime: String(data.mime || f.mime || ''), ...(data.size ? { size: data.size } : {}) };
+}
+
 module.exports = {
-  upload, uploadInputs, fetchInputs, uploadArtifacts, MAX_BYTES,
+  upload, uploadInputs, fetchInputs, uploadArtifacts, linkFile, MAX_BYTES,
   _reset: () => { noCosUntil = 0; },
 };

@@ -70,7 +70,8 @@ const remoteSender = {
 async function call(channel, args = []) {
   const fn = channelAllowed(channel) ? handlers.get(channel) : null;
   if (!fn) { const e = new Error(`unknown channel: ${channel}`); e.status = 404; throw e; }
-  return fn({ sender: remoteSender }, ...args);
+  // remote：调用方不在这台电脑前（手机、网页），交付成品时要换成它取得到的地址
+  return fn({ sender: remoteSender, remote: true }, ...args);
 }
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────

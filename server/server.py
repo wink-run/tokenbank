@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -1262,6 +1263,41 @@ async def agent_file_upload(body: AgentFileUploadBody, uid: int = Depends(auth_a
         raise HTTPException(413 if "too large" in str(e) else 400, str(e)) from e
     except CosUnavailable:
         raise HTTPException(503, detail={"error": "cos_unavailable"}) from None
+
+
+class AgentFileLinkBody(BaseModel):
+    # 已经传到 COS 的文件（/api/agent-files/upload 发的 key）
+    cos_key: Optional[str] = None
+    # 没配 COS 时直接带内容（单个 32MB 以内），落到本服务 /media/agent
+    data_url: Optional[str] = None
+    name: Optional[str] = None
+    mime: Optional[str] = None
+    sha256: Optional[str] = None
+
+
+@app.post("/api/agent-files/link")
+async def agent_file_link(body: AgentFileLinkBody, uid: int = Depends(auth_api_key_or_jwt)):
+    """本机智能体的成品换成公网下载地址：给不在那台电脑上的接口调用方。
+
+    有 cos_key 时核对对象在不在，回预签名地址（和保留期一样长）；否则收 data_url 落到本服务，回 /media/agent 地址。
+    """
+    from agent_artifacts import publish_agent_artifacts
+    from hire_files import resolve_ref
+
+    if body.cos_key:
+        try:
+            got = resolve_ref({"cos_key": body.cos_key, "name": body.name, "mime": body.mime, "sha256": body.sha256})
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"name": got["name"], "mime": got["mime"], "size": got["size"], "url": got["url"]}
+    if not body.data_url:
+        raise HTTPException(400, "cos_key or data_url required")
+    task = f"out-{int(uid)}-{secrets.token_urlsafe(9)}"
+    stored = publish_agent_artifacts(task, [{"name": body.name or "file", "mime": body.mime, "dataUrl": body.data_url}])
+    if not stored:
+        raise HTTPException(400, "invalid or too large data_url")
+    art = stored[0]
+    return {"name": art["name"], "mime": art["mime"], "url": art["url"]}
 
 
 @app.post("/api/agent-tasks")

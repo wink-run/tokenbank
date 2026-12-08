@@ -180,6 +180,12 @@ function collectMeshOutputs(executor, taskId, workingDir, before) {
   t.unref?.();
 }
 
+/** 请求是不是这台机器自己发的 */
+function isLoopbackRequest(req) {
+  const addr = String(req?.socket?.remoteAddress || '');
+  return addr === '::1' || addr === '127.0.0.1' || addr.startsWith('::ffff:127.') || addr.startsWith('127.');
+}
+
 function taskToResponse(task) {
   const statusMap = {
     pending: 'in_progress',
@@ -202,11 +208,11 @@ function taskToResponse(task) {
   if (device) metadata.mesh_device = device;
   // 产出文件清单：派活方按需经设备通道拉
   if (Array.isArray(task?.result?.mesh_files) && task.result.mesh_files.length) metadata.mesh_files = task.result.mesh_files;
-  // 成品清单：path 是执行这台机器上的位置，管理口 /api/fs 可读
+  // 成品清单：url 是云端下载地址（不在这台机器上的调用方用）；没有地址时给 path（执行这台机器上的位置，管理口 /api/fs 可读）
   if (Array.isArray(task?.result?.artifacts) && task.result.artifacts.length) {
     metadata.artifacts = task.result.artifacts
-      .filter((a) => a && a.path)
-      .map((a) => ({ name: a.name, mime: a.mime, kind: a.kind, size: a.size, path: a.path }));
+      .filter((a) => a && (a.url || a.path))
+      .map((a) => ({ name: a.name, mime: a.mime, kind: a.kind, size: a.size, ...(a.url ? { url: a.url } : { path: a.path }) }));
   }
   const finishing = meshOutputsPending.has(task?.id) && ['completed', 'failed', 'cancelled'].includes(task?.status);
   const response = {
@@ -785,6 +791,8 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
       workingDir,
       // 别的设备派来的：临时文件写进这一单自己的目录，做完才能随结果交回去
       isolateTemp: fromMesh,
+      // 成品交付：别的设备派来的经设备通道拉；别的机器调接口的给云端下载地址；本机调用不处理
+      delivery: fromMesh ? 'mesh' : (isLoopbackRequest(req) ? undefined : 'relay'),
       // 只有请求显式打开 stream 才边收边推。background 马上返回，不占着连接。
       stream: !!body.stream && !body.background,
       callContext: callContext || undefined,

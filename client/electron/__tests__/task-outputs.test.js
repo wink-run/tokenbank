@@ -143,3 +143,58 @@ test('cleanupOutputs removes expired task dirs only', () => {
   assert.ok(fs.existsSync(keep));
   assert.ok(!fs.existsSync(drop));
 });
+
+test('rental output dir sits inside the sandboxed working dir and the hint asks for file names', () => {
+  const work = path.join(HOME, 'rent-ws');
+  fs.mkdirSync(work, { recursive: true });
+  const dir = outputs.prepareOutputDir('rent-1', { under: work });
+  assert.equal(dir, path.join(work, 'outputs'));
+  const hint = outputs.deliveryHint(dir, { confined: true });
+  assert.match(hint, /用文件名指代成品/);
+  assert.doesNotMatch(hint, /完整路径/);
+});
+
+test('relayed data URL artifacts are written to disk; url-only items go through the remote check', () => {
+  const png = `data:image/png;base64,${Buffer.from('png-bytes').toString('base64')}`;
+  const seen = [];
+  const list = outputs.persistRelayedArtifacts('hire-1', [
+    { name: '../../evil/封面.png', dataUrl: png, path: '/etc/passwd' },
+    { name: 'clip.mp4', url: '/media/agent/at-1/clip.mp4' },
+  ], (rest) => { seen.push(...rest); return rest.map((r) => ({ name: r.name, url: r.url, kind: 'file', mime: 'video/mp4' })); });
+  assert.equal(list.length, 2);
+  const img = list[0];
+  assert.equal(img.name, '封面.png');
+  assert.equal(img.kind, 'image');
+  assert.equal(path.dirname(img.path), path.join(HOME, '.tokenbank', 'outputs', 'hire-1'));
+  assert.equal(fs.readFileSync(img.path, 'utf8'), 'png-bytes');
+  assert.ok(!('dataUrl' in img));
+  assert.deepEqual(seen.map((s) => s.name), ['clip.mp4']);
+  assert.equal(list[1].url, '/media/agent/at-1/clip.mp4');
+});
+
+test('relay delivery swaps local paths for download links and keeps going when a link fails', async () => {
+  const dir = outputs.prepareOutputDir('relay-1');
+  const a = path.join(dir, 'a.png');
+  const b = path.join(dir, 'b.pdf');
+  fs.writeFileSync(a, 'a');
+  fs.writeFileSync(b, 'b');
+  const arts = [
+    { name: 'a.png', mime: 'image/png', kind: 'image', size: 1, path: a },
+    { name: 'b.pdf', mime: 'application/pdf', kind: 'file', size: 1, path: b },
+  ];
+  const lines = [];
+  const { artifacts, text } = await outputs.publishForRelay(arts, `图 ${a}\n文档 ${b}`, {
+    link: async (f) => {
+      if (f.name === 'b.pdf') throw new Error('boom');
+      return { url: `https://cdn.example/${f.name}` };
+    },
+    log: (l) => lines.push(l),
+  });
+  assert.equal(artifacts[0].url, 'https://cdn.example/a.png');
+  assert.equal(artifacts[1].url, undefined);
+  assert.equal(artifacts[1].path, b);
+  assert.ok(text.includes('https://cdn.example/a.png'));
+  assert.ok(!text.includes(a));
+  assert.ok(text.includes(b));
+  assert.equal(lines.length, 1);
+});

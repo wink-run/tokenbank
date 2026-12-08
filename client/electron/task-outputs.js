@@ -52,8 +52,9 @@ function safeTaskSegment(taskId) {
 }
 
 /** 任务的输出目录。建不了返回空串，任务照常跑，只是少了这条约定。 */
-function prepareOutputDir(taskId) {
-  const dir = path.join(outputsRoot(), safeTaskSegment(taskId));
+function prepareOutputDir(taskId, { under = '' } = {}) {
+  // 出租接单在沙箱里跑，只能写自己的工作目录：输出目录放在工作目录里，由 agent-worker 照常收取
+  const dir = under ? path.join(under, 'outputs') : path.join(outputsRoot(), safeTaskSegment(taskId));
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     return dir;
@@ -63,14 +64,18 @@ function prepareOutputDir(taskId) {
 }
 
 /** 给智能体的一段话。只说有文件成品时怎么做，普通问答不受影响。 */
-function deliveryHint(outputDir) {
+function deliveryHint(outputDir, { confined = false } = {}) {
   if (!outputDir) return '';
   return [
     '【Token Bank 成品交付】',
-    `用户可能不在这台电脑前（手机或其它设备），本机路径他打不开。只有当这轮要交给用户图片、视频、音频、PDF、文档、表格等文件成品时：`,
-    `- 把成品写进输出目录 ${outputDir}（环境变量 TB_OUTPUT_DIR），平台会自动交给用户；`,
-    '- 用户指定了保存位置就按用户说的放，平台同样会收取；',
-    '- 回复里写出成品的完整路径，不要只写文件夹。',
+    '这次的调用方不在这台电脑前（手机、网页或其它设备），本机路径他打不开。只有当这轮要交给他图片、视频、音频、PDF、文档、表格等文件成品时：',
+    `- 把成品写进输出目录 ${outputDir}（环境变量 TB_OUTPUT_DIR），平台会自动交过去；`,
+    ...(confined
+      ? ['- 回复里用文件名指代成品，例如 cover.png，不要写本机路径。']
+      : [
+        '- 用户指定了保存位置就按用户说的放，平台同样会收取；',
+        '- 回复里用文件名指代输出目录里的成品；放在别处的写出完整路径，不要只写文件夹。',
+      ]),
     '普通问答、改项目代码不需要写文件。',
   ].join('\n');
 }
@@ -295,8 +300,76 @@ function cleanupOutputs({ now = Date.now(), ttlMs = TTL_MS } = {}) {
   return removed;
 }
 
+/**
+ * 远端（雇佣的、社区的）带回来的成品：内容在 data URL 里的落成本机文件，清单里只留路径。
+ * 只有中转地址的照旧用地址。对方给的 path 一律不认：那是对方机器上的路径。
+ * @param {string} taskId
+ * @param {object[]} raw 对方交回的成品
+ * @param {(list: object[]) => object[]} normalizeRemote 校验只有地址的项（agent-executor 的 normalizeCommunityArtifacts）
+ */
+function persistRelayedArtifacts(taskId, raw, normalizeRemote) {
+  if (!Array.isArray(raw) || !raw.length) return [];
+  const out = [];
+  const rest = [];
+  let dir = '';
+  for (const item of raw) {
+    if (out.length >= MAX_FILES) break;
+    if (!item || typeof item !== 'object') continue;
+    const m = /^data:([^;,]*)?(?:;[^,]*)?;base64,(.*)$/s.exec(String(item.dataUrl || ''));
+    if (!m) {
+      rest.push(item);
+      continue;
+    }
+    let buf;
+    try { buf = Buffer.from(m[2], 'base64'); } catch { continue; }
+    if (!buf.length || buf.length > MAX_BYTES) continue;
+    if (!dir) dir = prepareOutputDir(taskId);
+    if (!dir) { rest.push(item); continue; }
+    const name = String(item.name || 'file').replace(/\\/g, '/').split('/').pop().replace(/^\.+/, '').slice(0, 120) || 'file';
+    try {
+      const dest = freeName(dir, name);
+      fs.writeFileSync(dest, buf, { mode: 0o600 });
+      const mime = String(m[1] || item.mime || '').split(';')[0].trim() || mimeOf(name);
+      const url = String(item.url || '');
+      out.push({ name: path.basename(dest), mime, kind: kindOf(mime), size: buf.length, path: dest, ...(url ? { url } : {}) });
+    } catch {
+      rest.push(item);
+    }
+  }
+  const remote = typeof normalizeRemote === 'function' ? normalizeRemote(rest) : [];
+  return [...out, ...remote].slice(0, MAX_FILES);
+}
+
+/**
+ * 给不在这台电脑上的接口调用方：成品换成公网下载地址，正文里的本机路径换成地址。
+ * 没登录或换不了的项只留 path（本机仍能用），不阻断结果。
+ * @returns {Promise<{ artifacts: object[], text: string }>}
+ */
+async function publishForRelay(artifacts, text, { link, log } = {}) {
+  const linkFile = link || ((f) => require('./cloud-files').linkFile(f));
+  const out = [];
+  const pairs = [];
+  for (const a of artifacts || []) {
+    if (!a?.path || a.url) { out.push(a); continue; }
+    try {
+      const got = await linkFile({ name: a.name, mime: a.mime, path: a.path });
+      if (got?.url) {
+        out.push({ ...a, url: got.url });
+        for (const alias of pathAliases(a.path)) pairs.push([alias, got.url]);
+        continue;
+      }
+    } catch (e) {
+      log?.(`[outputs] ${a.name} 换下载地址失败：${e.message}`);
+    }
+    out.push(a);
+  }
+  return { artifacts: out, text: replacePaths(String(text || ''), pairs) };
+}
+
 module.exports = {
   prepareOutputDir,
+  persistRelayedArtifacts,
+  publishForRelay,
   deliveryHint,
   harvestTaskOutputs,
   mentionedCandidates,
