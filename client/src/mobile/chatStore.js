@@ -391,6 +391,7 @@ function runOwn(key, msgId, agent, prompt, sessionId, payload = {}) {
     if (ctl.taskId) api?.cancel?.(ctl.taskId).catch(() => {});
     cleanup();
     finishMessage(key, msgId, { stopped: true });
+    pickUpAfterStop(key, msgId, ctl.taskId);
   };
   runners.set(key, ctl);
 
@@ -436,6 +437,36 @@ function runOwn(key, msgId, agent, prompt, sessionId, payload = {}) {
       finishMessage(key, msgId, { error: e?.message || 'failed', errorKind: e?.kind || classifyError(e?.message) });
     }
   })();
+}
+
+/**
+ * 用户点了停止：消息马上结束，但执行那边停下后还会把已经做出来的文件收上来。
+ * 后台再查一会儿任务，等收取完（result.deliveryDone）把成品补进这条消息。
+ */
+const LATE_PICKUP_MS = 30000;
+function pickUpAfterStop(key, msgId, taskId) {
+  const api = window.electronAPI?.agent;
+  if (!taskId || !api?.getTaskStatus) return;
+  const deadline = Date.now() + LATE_PICKUP_MS;
+  const tick = async () => {
+    const st = await api.getTaskStatus(taskId).catch(() => null);
+    const task = st?.success ? st.status : null;
+    const ended = task && ['completed', 'failed', 'cancelled'].includes(task.status);
+    if (ended && (task.result?.deliveryDone || task.result?.artifacts)) {
+      const artifacts = keepArtifacts(task.result?.artifacts);
+      const out = String(task.result?.summary || '').trim();
+      if (artifacts.length) {
+        patchMessage(key, msgId, (m) => ({
+          artifacts,
+          // 正文里的本机临时路径已换成收取后的位置；比现在显示的更完整才替换
+          ...(out && out.length >= String(m.content || '').trim().length * 0.5 ? { content: out } : {}),
+        }));
+      }
+      return;
+    }
+    if (Date.now() < deadline) setTimeout(tick, POLL_MS);
+  };
+  setTimeout(tick, POLL_MS);
 }
 
 /** 跟一个已经发出去的任务：事件流逐字更新，定时查状态拿结果（也负责事件流断了的情况） */
@@ -844,6 +875,7 @@ export function resumePending() {
         api?.cancel?.(ctl.taskId).catch(() => {});
         ctl.off?.(); clearTimeout(ctl.timer);
         finishMessage(key, m.id, { stopped: true });
+        pickUpAfterStop(key, m.id, ctl.taskId);
       };
       runners.set(key, ctl);
       followOwn(key, m.id, ctl);
