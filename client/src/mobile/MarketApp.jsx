@@ -444,6 +444,41 @@ function useAppVersion() {
   return v;
 }
 
+/** 多久以前：秒数 → 「5 分钟」「3 小时」「2 天」 */
+function agoText(t, sec) {
+  const n = Math.max(0, Number(sec) || 0);
+  if (n < 3600) return t('mobile.me.dev.min', { n: Math.round(n / 60) });
+  if (n < 86400) return t('mobile.me.dev.hour', { n: Math.round(n / 3600) });
+  return t('mobile.me.dev.day', { n: Math.round(n / 86400) });
+}
+
+/** 「我的设备」展开后的一台：在线状态、怎么连上的、延迟、系统和版本、IP */
+function DeviceInfo({ d }) {
+  const { t } = useLang();
+  const live = d.self || d.online;
+  let conn;
+  if (d.self) conn = t('mobile.me.dev.thisOne');
+  else if (!d.online) conn = d.last_seen_sec_ago >= 60 ? t('mobile.me.dev.lastSeen', { ago: agoText(t, d.last_seen_sec_ago) }) : t('mobile.me.dev.offline');
+  else if (d.connection === 'direct') conn = d.addr_kind ? t(`mesh.direct.${d.addr_kind}`) : t('mobile.me.dev.direct');
+  else if (d.connection === 'relay') conn = d.via?.kind === 'official' ? t('mesh.viaOfficial') : t('mesh.viaDevice', { name: d.via?.label || '' });
+  else conn = t('mobile.me.dev.online');
+  const rtt = !d.self && d.online && d.rtt_ms != null ? `${Math.round(d.rtt_ms)} ms` : '';
+  const sys = [d.platform, d.version ? `v${d.version}` : '', d.ip].filter(Boolean).join(' · ');
+  return (
+    <div className="rounded-xl bg-zinc-100/80 dark:bg-white/5 px-3 py-2">
+      <div className="flex items-center gap-2 min-w-0">
+        <span className={`w-2 h-2 rounded-full shrink-0 ${live ? 'bg-green-500' : 'bg-zinc-300 dark:bg-zinc-600'}`} aria-hidden />
+        <span className="text-[14px] font-medium text-zinc-900 dark:text-zinc-100 truncate">{deviceLabel(d)}</span>
+        {d.self && <span className="shrink-0 text-[10px] px-1.5 rounded-full bg-zinc-900/[0.06] dark:bg-white/10 text-zinc-500 dark:text-zinc-300">{t('mesh.self')}</span>}
+      </div>
+      <div className={`mt-0.5 pl-4 text-[12px] ${live ? 'text-zinc-600 dark:text-zinc-300' : 'text-zinc-400'}`}>
+        {conn}{rtt ? ` · ${rtt}` : ''}
+      </div>
+      {sys && <div className="pl-4 text-[11px] text-zinc-400 truncate">{sys}</div>}
+    </div>
+  );
+}
+
 function Me() {
   const { t, lang, setLang } = useLang();
   const { theme, setTheme } = useTheme();
@@ -451,6 +486,7 @@ function Me() {
   const navigate = useNavigate();
   const backend = getBackendUrl();
   const mesh = useMeshDevices({ intervalMs: 30000 });
+  const [devicesOpen, setDevicesOpen] = useState(false);
   const version = useAppVersion();
   const server = getServerUrl() || DEFAULT_TOKEN_SERVER_URL;
   const card = 'rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 px-3 divide-y divide-zinc-900/5 dark:divide-white/10';
@@ -489,9 +525,21 @@ function Me() {
             <span className={value}>{backend.replace(/^https?:\/\//, '') || t('mobile.me.backendNone')} ›</span>
           </button>
           {backend && mesh.enabled && mesh.devices.length > 0 && (
-            <div className={row}>
-              <span>{t('mobile.me.devices')}</span>
-              <span className={value}>{t('mobile.me.devicesOnline', { n: online, total: mesh.devices.length })}</span>
+            <div>
+              <button type="button" onClick={() => setDevicesOpen((v) => !v)} aria-expanded={devicesOpen} className={`${row} w-full`}>
+                <span>{t('mobile.me.devices')}</span>
+                <span className={value}>
+                  {t('mobile.me.devicesOnline', { n: online, total: mesh.devices.length })}
+                  <span className={`inline-block ml-1 transition-transform ${devicesOpen ? 'rotate-90' : ''}`} aria-hidden>›</span>
+                </span>
+              </button>
+              {devicesOpen && (
+                <div className="pb-2 flex flex-col gap-2">
+                  {[...mesh.devices].sort((a, b) => (b.self - a.self) || ((b.online ? 1 : 0) - (a.online ? 1 : 0))).map((d) => (
+                    <DeviceInfo key={d.device_id} d={d} />
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

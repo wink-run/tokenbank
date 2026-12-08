@@ -30,6 +30,8 @@ class HeartbeatRequest(BaseModel):
     name: str = ""
     platform: str = ""
     type: str = ""
+    # 自建后端的管理口地址；旧客户端不带时不改库里的
+    admin_urls: list[str] | None = None
 
 
 @router.post("/device/register")
@@ -99,6 +101,7 @@ async def device_heartbeat(req: HeartbeatRequest, uid: int = Depends(get_current
         name=req.name.strip(),
         platform=req.platform.strip(),
         type_=req.type.strip(),
+        admin_urls=req.admin_urls,
     )
     return {"ok": True}
 

@@ -1,9 +1,105 @@
-// iOS App：配置自己的 Docker 后端。一个输入框 + 测试 + 保存；测试通过才能保存，保存或断开后整页重载。
-import React, { useState } from 'react';
+// iOS App：配置自己的 Docker 后端。登录了账号就先列出账号下报过地址的后端，点一下即连；
+// 下面仍可手填地址：测试通过才能保存，保存或断开后整页重载。
+import React, { useEffect, useState } from 'react';
 import { useLang } from '../store/lang';
+import { getServerUrl, DEFAULT_TOKEN_SERVER_URL } from '../config';
 import {
   getBackendUrl, setBackendUrl, probeBackend, reloadApp, markOnboarded, normalizeBackendUrl,
 } from '../platform/native';
+
+function accountToken() {
+  try { return localStorage.getItem('token') || ''; } catch { return ''; }
+}
+
+function hostOf(u) {
+  try { return new URL(u).host; } catch { return u; }
+}
+
+/** 连上后保存并整页重载；从工作台连的，重载后停在工作台 */
+function switchTo(url, embedded) {
+  setBackendUrl(url);
+  markOnboarded();
+  if (embedded) {
+    try { sessionStorage.setItem('tb.startTab', 'work'); } catch { /* 停在默认栏 */ }
+  }
+  reloadApp();
+}
+
+/** 账号下的设备：报过管理口地址的能点一下直接连，其余标出为什么连不了 */
+function MyDevices({ embedded, current }) {
+  const { t } = useLang();
+  const token = accountToken();
+  const [devices, setDevices] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [errId, setErrId] = useState('');
+
+  useEffect(() => {
+    if (!token) return undefined;
+    let alive = true;
+    fetch(`${getServerUrl() || DEFAULT_TOKEN_SERVER_URL}/user/devices`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!alive) return;
+        // 能连的排前面，其次在线的；离线又没有地址的（旧记录）不列
+        const list = (data?.devices || []).map((d) => ({ ...d, admin_urls: d.admin_urls || [] }))
+          .filter((d) => d.online || d.admin_urls.length);
+        const rank = (d) => (d.admin_urls.length ? 2 : 0) + (d.online ? 1 : 0);
+        list.sort((a, b) => rank(b) - rank(a) || String(a.name).localeCompare(String(b.name)));
+        setDevices(list);
+      })
+      .catch(() => { if (alive) setDevices([]); });
+    return () => { alive = false; };
+  }, [token]);
+
+  async function connect(d) {
+    if (busy) return;
+    setBusy(d.id);
+    setErrId('');
+    try {
+      // 每个地址同时试，按报上来的顺序取第一个连得上的
+      const results = await Promise.all(d.admin_urls.map((u) => probeBackend(u, { timeoutMs: 5000 })));
+      const hit = results.find((r) => r.ok);
+      if (hit) { switchTo(hit.url, embedded); return; }
+      setErrId(d.id);
+    } catch {
+      setErrId(d.id);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  if (!token || !devices?.length) return null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="text-[12px] text-zinc-500 dark:text-zinc-400">{t('mobile.backend.myDevices')}</div>
+      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 overflow-hidden divide-y divide-black/5 dark:divide-white/10">
+        {devices.map((d) => {
+          const canConnect = d.admin_urls.length > 0;
+          const inUse = !!current && d.admin_urls.some((u) => normalizeBackendUrl(u) === current);
+          const detail = canConnect ? hostOf(d.admin_urls[0])
+            : d.type === 'desktop' ? t('mobile.backend.desktopOnly') : t('mobile.backend.needUpdate');
+          return (
+            <button key={d.id} type="button" disabled={!!busy || !canConnect} onClick={() => connect(d)}
+              className="tb-press w-full text-left px-3 py-3 flex items-center gap-3 disabled:opacity-60">
+              <span className={`shrink-0 w-2 h-2 rounded-full ${d.online ? 'bg-green-500' : 'bg-zinc-300 dark:bg-zinc-600'}`} aria-hidden />
+              <div className="flex-1 min-w-0">
+                <div className="text-[15px] font-medium text-zinc-900 dark:text-zinc-100 truncate">{d.name || d.id}</div>
+                <div className="text-[12px] text-zinc-500 dark:text-zinc-400 truncate">
+                  {d.online ? t('mobile.backend.online') : t('mobile.backend.offline')} · {detail}
+                </div>
+                {errId === d.id && <div className="mt-0.5 text-[12px] text-red-600">{t('mobile.backend.err.unreachable_all')}</div>}
+              </div>
+              <span className="shrink-0 text-[13px] text-zinc-400">
+                {busy === d.id ? t('mobile.backend.connecting') : inUse ? t('mobile.backend.inUse') : canConnect ? t('mobile.backend.connect') : ''}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="mt-2 text-[12px] text-zinc-500 dark:text-zinc-400">{t('mobile.backend.orManual')}</div>
+    </div>
+  );
+}
 
 /** embedded：放在工作台引导页里，不画返回和大标题。underBar：上面已有工作台返回栏，只省掉自己的返回和大标题 */
 export default function BackendSettings({ onBack, embedded = false, underBar = false }) {
@@ -59,6 +155,7 @@ export default function BackendSettings({ onBack, embedded = false, underBar = f
         {current && (
           <div className="text-[12px] text-zinc-500 dark:text-zinc-400 break-all">{t('mobile.backend.current', { url: current })}</div>
         )}
+        <MyDevices embedded={embedded} current={current} />
         <label className="text-[12px] text-zinc-500 dark:text-zinc-400" htmlFor="tb-backend-url">{t('mobile.backend.label')}</label>
         <input
           id="tb-backend-url"

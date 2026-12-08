@@ -27,6 +27,7 @@ const appsUsage = require('../shared/apps-usage-handlers');
 const compressionReport = require('../electron/compression-report');
 const agentControl = require('./agent-control');
 const reporter = require('../shared/device-reporter');
+const backendUrls = require('./backend-urls');
 const ipcBridge = require('./ipc-bridge');
 
 // ── Module state ──────────────────────────────────────────────────────────────
@@ -769,11 +770,19 @@ function checkAuth(_req, _res) {
 
 // ── Request router ────────────────────────────────────────────────────────────
 
+function isLoopbackReq(req) {
+  const a = String(req.socket?.remoteAddress || '');
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+}
+
 async function handleRequest(req, res) {
   setCors(req, res);
 
   // Auth check (runs for all methods including OPTIONS)
   if (!checkAuth(req, res)) return;
+
+  // 别的设备通过验证后用来打开这里的地址，随心跳报给云端，手机 App 据此列出能直接连的设备
+  if (req.url.startsWith('/api/') && !isLoopbackReq(req)) backendUrls.note(req);
 
   // OPTIONS preflight — after auth so unauthenticated clients don't probe the API
   if (req.method === 'OPTIONS') {
@@ -1413,6 +1422,7 @@ function start(port, gatewayInstance, bindHost = '127.0.0.1', opts = {}) {
   _gateway = gatewayInstance;
   _reporterGetStats = opts.reporterGetStats || null;
   applyAgentApiKey(readLocalConfig() || {});
+  reporter.setAdminUrls(() => backendUrls.list({ port, bindHost }));
 
   _server = http.createServer((req, res) => {
     try { require('../electron/mesh/glue').noteReachedHost(req.headers.host); } catch { /* 设备网络还没挂上 */ }
