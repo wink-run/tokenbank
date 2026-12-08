@@ -184,6 +184,9 @@ export default {
   'mobile.backend.err.timeout': '连接超时，确认手机和后端在同一网络，或地址可从外网访问',
   'mobile.backend.err.unreachable': '连不上这个地址，确认后端已启动、端口已开放',
   'mobile.backend.err.not_tokenbank': '这个地址不是 Token Bank 后端',
+  'mobile.backend.err.backend_not_signed_in': '后端还没登录账号：先在电脑浏览器里打开后端并登录，再从手机连接',
+  'mobile.backend.err.wrong_account': '这台后端登录的是别的账号',
+  'mobile.backend.err.auth_required': '后端要求登录：先在「我的」里登录账号',
   'mobile.backend.current': '当前：{url}',
   'mobile.backend.note': '地址只保存在这台手机上。后端请放在 HTTPS 和访问控制之后，不要把管理口直接暴露到公网。',
 };

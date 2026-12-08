@@ -38,6 +38,30 @@ async function adminFetch(path, options = {}) {
   return res.json();
 }
 
+// 统一入口：POST /api/rpc { channel, args }，与桌面版 IPC 同名（见 docs/backend-interface.md）。
+// 还没升级的后端没有 /api/rpc 或没有这个 channel：记下来，之后直接走旧的 REST 路径。
+const _noRpc = new Set();
+async function rpc(channel, args, legacy) {
+  if (!_noRpc.has(channel) && !_noRpc.has('*')) {
+    let res = null;
+    try {
+      res = await fetch(ADMIN_BASE + '/api/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-TokenBank-Bridge': '1' },
+        body: JSON.stringify({ channel, args }),
+      });
+    } catch (err) {
+      throw new Error(`Admin API ${channel}: network error — ${err.message}`);
+    }
+    const body = await res.json().catch(() => null);
+    if (res.ok && body?.ok) return body.result;
+    if (res.ok && body && body.ok === false) throw new Error(body.error || `${channel} failed`);
+    if (res.status === 404) _noRpc.add(/unknown channel/.test(body?.error || '') ? channel : '*');
+    else throw new Error(`Admin API ${channel} → ${res.status}${body?.error ? `: ${body.error}` : ''}`);
+  }
+  return legacy();
+}
+
 // ── Electron adapter ──────────────────────────────────────────────────────────
 
 const electronAdapter = {
@@ -85,27 +109,34 @@ const electronAdapter = {
 
 const httpAdapter = {
   gateway: {
-    status:        ()  => adminFetch('/api/gateway/status'),
-    getDailyStats: (days) => adminFetch('/api/local-stats?days=' + (days || 1)),
-    getModelProviderLatency: (days) => adminFetch('/api/model-provider-latency?days=' + (days || 7)),
-    // admin-api returns { log: [...] }, but callers expect the array directly
-    getLog:        ()  => adminFetch('/api/gateway/log').then(r => r.log || []),
-    restart:       ()  => adminFetch('/api/gateway/restart', { method: 'POST' }),
+    status:        ()  => rpc('gateway:status', [], () => adminFetch('/api/gateway/status')),
+    getDailyStats: (days) => rpc('localStats:query', [days || 1], () => adminFetch('/api/local-stats?days=' + (days || 1))),
+    getModelProviderLatency: (days) => rpc('localStats:modelLatency', [days || 7], () => adminFetch('/api/model-provider-latency?days=' + (days || 7))),
+    getLog:        ()  => rpc('gateway:getLog', [], () => adminFetch('/api/gateway/log').then(r => r.log || [])),
+    restart:       ()  => rpc('gateway:restart', [], () => adminFetch('/api/gateway/restart', { method: 'POST' })),
+    // 返回形状和桌面版不同（{ ok, peerModels }），调用方依赖它，仍走 REST
     refreshPeerModels: () => adminFetch('/api/gateway/refresh-peer-models', { method: 'POST' }),
-    testProvider:  (p) => adminFetch('/api/gateway/test-provider', { method: 'POST', body: JSON.stringify(p) }),
+    testProvider:  (p) => rpc('gateway:testProvider', [p], () => adminFetch('/api/gateway/test-provider', { method: 'POST', body: JSON.stringify(p) })),
   },
   localConfig: {
-    get:               ()        => adminFetch('/api/local-config'),
-    createSceneRoute:  (d)       => adminFetch('/api/local-config/routes', { method: 'POST', body: JSON.stringify(d) }),
-    updateSceneRoute:  ({ id, ...d }) => adminFetch(`/api/local-config/routes/${id}`, { method: 'PUT', body: JSON.stringify(d) }),
-    deleteSceneRoute:  (id)      => adminFetch(`/api/local-config/routes/${id}`, { method: 'DELETE' }),
-    createKey:         (d)       => adminFetch('/api/local-config/keys', { method: 'POST', body: JSON.stringify(d) }),
-    deleteKey:         (id)      => adminFetch(`/api/local-config/keys/${id}`, { method: 'DELETE' }),
-    bindKey:           ({ id, ...d }) => adminFetch(`/api/local-config/keys/${id}/bind`, { method: 'POST', body: JSON.stringify(d) }),
-    setCloudConfig:    (d)       => adminFetch('/api/local-config/cloud-config', { method: 'POST', body: JSON.stringify(d) }),
+    get:               ()        => rpc('localConfig:get', [], () => adminFetch('/api/local-config')),
+    createSceneRoute:  (d)       => rpc('localConfig:createSceneRoute', [d], () => adminFetch('/api/local-config/routes', { method: 'POST', body: JSON.stringify(d) })),
+    updateSceneRoute:  (d)       => rpc('localConfig:updateSceneRoute', [d], () => {
+      const { id, ...rest } = d || {};
+      return adminFetch(`/api/local-config/routes/${id}`, { method: 'PUT', body: JSON.stringify(rest) });
+    }),
+    deleteSceneRoute:  (id)      => rpc('localConfig:deleteSceneRoute', [id], () => adminFetch(`/api/local-config/routes/${id}`, { method: 'DELETE' })),
+    createKey:         (d)       => rpc('localConfig:createKey', [d || {}], () => adminFetch('/api/local-config/keys', { method: 'POST', body: JSON.stringify(d) })),
+    deleteKey:         (id)      => rpc('localConfig:deleteKey', [id], () => adminFetch(`/api/local-config/keys/${id}`, { method: 'DELETE' })),
+    bindKey:           (d)       => rpc('localConfig:bindKey', [d], () => {
+      const { id, ...rest } = d || {};
+      return adminFetch(`/api/local-config/keys/${id}/bind`, { method: 'POST', body: JSON.stringify(rest) });
+    }),
+    setCloudConfig:    (d)       => rpc('localConfig:setCloudConfig', [d || {}], () => adminFetch('/api/local-config/cloud-config', { method: 'POST', body: JSON.stringify(d) })),
   },
   config: {
-    read:  ()    => adminFetch('/api/config'),
+    read:  ()    => rpc('config:read', [], () => adminFetch('/api/config')),
+    // 网页版调用方会只传要改的字段，旧接口是合并写，保留
     write: (cfg) => adminFetch('/api/config', { method: 'POST', body: JSON.stringify(cfg) }),
     scan:  ()    => Promise.resolve([]), // no HTTP equivalent — server-side scan not available remotely
     importKeys: () => Promise.resolve([]), // 本机扫描仅桌面端，HTTP 模式无等价

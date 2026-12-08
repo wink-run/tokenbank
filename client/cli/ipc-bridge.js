@@ -19,7 +19,8 @@ const https = require('https');
 const path = require('path');
 
 const STUB_PATH = path.join(__dirname, 'electron-stub.js');
-const ALLOWED_PREFIXES = ['resource:', 'agent:', 'community:', 'guardian:', 'mcp:', 'sessions:'];
+const ALLOWED_PREFIXES = ['resource:', 'agent:', 'community:', 'guardian:', 'mcp:', 'sessions:',
+  'gateway:', 'localStats:', 'localConfig:', 'policies:', 'config:'];
 const LOCAL_ONLY_CHANNELS = new Set(['llm:fetch']);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const APP_ORIGINS = new Set(['capacitor://localhost']);
@@ -40,8 +41,13 @@ let _initError = null;
 let stub = null;
 let _appsGetter = null;
 
+let _coreCtx = null;
+
 /** admin-api 注入网关页同口径的应用列表（已保存 + 检测到的命令行智能体） */
 function setAppsGetter(fn) { _appsGetter = typeof fn === 'function' ? fn : null; }
+
+/** admin-api 注入网关、配置读写等（见 electron/ipc-handlers-core.js 的 ctx） */
+function setCoreContext(ctx) { _coreCtx = ctx && typeof ctx === 'object' ? ctx : null; }
 
 /** 让共用模块里的 require('electron') 拿到替身（只装一次，须在加载 handler 之前） */
 function installElectronStub() {
@@ -186,6 +192,13 @@ function init() {
     require('../electron/ipc-handlers-mcp').registerMcpHandlers();
     // 会话管理：列表、收藏、导出、交接。容器里没有系统保存框，AGENTS.md 直接写到给定路径。
     registerSessionHandlers(stub);
+    // 网关、统计、本机配置、策略组、模型配置：与桌面版同一套 handler
+    if (_coreCtx) {
+      require('../electron/ipc-handlers-core').registerCoreHandlers({
+        ..._coreCtx,
+        notify: (channel, data) => stub.BrowserWindow.getAllWindows()[0].webContents.send(channel, data),
+      });
+    }
     stub.__handlers.set('llm:fetch', llmFetch);
     // 没有系统文件对话框：选工作目录 = 校验 Web 界面填写的路径，默认 /workspace（挂载的项目目录）
     stub.__handlers.set('agent:pickWorkingDir', async (_event, opts = {}) => {
@@ -304,4 +317,12 @@ async function handle(req, res, url, method) {
   return true;
 }
 
-module.exports = { handle, init, installElectronStub, setAppsGetter, isAppOrigin, _internal: { channelAllowed, sameOrigin } };
+/** 进程内直接调一个 channel（旧的 REST 路径转到同一个 handler） */
+async function call(channel, ...args) {
+  if (!init()) throw new Error((_initError && _initError.message) || 'bridge unavailable');
+  const fn = stub.__handlers.get(channel);
+  if (!fn) throw new Error(`unknown channel: ${channel}`);
+  return fn({ sender: stub.BrowserWindow.getAllWindows()[0].webContents }, ...args);
+}
+
+module.exports = { handle, init, call, installElectronStub, setAppsGetter, setCoreContext, isAppOrigin, _internal: { channelAllowed, sameOrigin } };

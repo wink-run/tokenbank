@@ -3,12 +3,12 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import { isElectron } from './api/adapter';
 import { installWebBridge } from './api/webBridge';
-import { isNativeApp, hasBackend, installNativeRequestRouting, restoreDurableStorage } from './platform/native';
+import { isNativeApp, hasBackend, installApiRouting, restoreDurableStorage } from './platform/native';
 
 const native = isNativeApp();
+// 相对的 /api/… 请求带上登录令牌；App 里还要改到用户配置的后端
+installApiRouting();
 if (native) {
-  // iOS App：相对的 /api/… 请求改到用户配置的 Docker 后端
-  installNativeRequestRouting();
   document.documentElement.classList.add('tb-ios');
   // 铺满到刘海下（安全区由 index.css 的 tb-ios 规则让出），输入框聚焦时不自动放大；网页版不改 viewport
   document.querySelector('meta[name="viewport"]')

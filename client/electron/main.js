@@ -22,6 +22,8 @@ try { app.commandLine.appendSwitch('disable-quic'); } catch { /* ignore */ }
 const agent = require('./agent-worker');
 const gateway = require('./local-gateway');
 const localStats = require('./local-stats');
+// 主进程发 HTTP 请求：与 Docker 版共用
+const { nodeRequest } = require('../shared/node-request');
 const sessionImport = require('./session-import');
 const sessionBrowser = require('./session-browser');
 const { STATS_DIR, computeImportSkip } = require('../shared/telemetry');
@@ -2721,39 +2723,6 @@ function scanLLMConfigs() {
 
 // ── Node-side HTTP proxy (avoids CORS in renderer) ───────────────────────────
 
-function nodeRequest(url, method, headers, body, agentOrOpts) {
-  let agent = null;
-  let timeoutMs = 120_000;
-  if (agentOrOpts != null) {
-    if (typeof agentOrOpts === 'object' && (agentOrOpts.timeoutMs != null || agentOrOpts.agent != null)) {
-      agent = agentOrOpts.agent || null;
-      if (agentOrOpts.timeoutMs != null) timeoutMs = agentOrOpts.timeoutMs;
-    } else if (agentOrOpts instanceof http.Agent || agentOrOpts instanceof https.Agent) {
-      agent = agentOrOpts;
-    }
-  }
-  return new Promise((resolve) => {
-    const u = new URL(url);
-    const mod = u.protocol === 'https:' ? https : http;
-    const opts = {
-      hostname: u.hostname,
-      port: u.port || (u.protocol === 'https:' ? 443 : 80),
-      path: u.pathname + (u.search || ''),
-      method, headers, timeout: timeoutMs,
-      ...(agent ? { agent } : {}),
-    };
-    const req = mod.request(opts, (res) => {
-      const chunks = [];
-      res.on('data', (d) => chunks.push(d));
-      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString() }));
-      res.on('error', (e) => resolve({ status: 0, body: e.message }));
-    });
-    req.on('error', (e) => resolve({ status: 0, body: e.message }));
-    req.on('timeout', () => { req.destroy(); resolve({ status: 0, body: 'Request timeout' }); });
-    if (body) req.write(body);
-    req.end();
-  });
-}
 
 // ── 技能自动补齐：启用的技能出现在所有支持技能的已装应用里 ──────────────────────
 let skillReconcileTimer = null;
@@ -2932,8 +2901,6 @@ function registerIPC() {
     catch (e) { return { error: e.message || 'trace_failed' }; }
   });
   ipcMain.handle('agent:getLogs', () => [..._agentLogBuf]);
-  ipcMain.handle('config:read',  () => readAgentConfig());
-  ipcMain.handle('config:write', (_e, cfg) => { writeAgentConfig(cfg); return { ok: true }; });
   // 单独切换 Dock 可见性（设置页即时生效，无需等整页保存）
   ipcMain.handle('app:setHideDockIcon', (_e, hide) => {
     const cfg = readAgentConfig() || {};
@@ -3202,7 +3169,6 @@ function registerIPC() {
     return checkForUpdatesAndWait();
   });
 
-  ipcMain.handle('gateway:status',        () => gateway.getStatus());
   ipcMain.handle('mesh:set-cloud', async (_e, ctx) => {
     try {
       const c = ctx && typeof ctx === 'object'
@@ -3214,27 +3180,8 @@ function registerIPC() {
       return { success: false, error: e.message };
     }
   });
-  ipcMain.handle('gateway:getLog',        () => gateway.getLog());
   // 失败候选冷却表（供供给源页展示「冷却中」）。key 拆成 provider_id::model::sharer；
   // 个人直连源冷却键就是 provider_id（整源），故 model/sharer 为空。
-  ipcMain.handle('gateway:cooldowns',     () => {
-    try {
-      const byId = {};
-      try { for (const p of (readLocalConfig().providers || [])) byId[p.id] = p; } catch {}
-      const parts = (k) => String(k || '').split('::');
-      return require('./gateway-cooldown').list().map(e => {
-        const [provider_id, model = null, sharer = null] = parts(e.key);
-        const p = byId[provider_id] || {};
-        // 联 provider 补展示/匹配字段：个人直连源按 agent_id/source_id 归卡，其余按 provider_id
-        return { ...e, provider_id, model, sharer,
-                 label: p.label || p.name || provider_id, agent_id: p.agent_id || null, source_id: p.source_id || null };
-      });
-    } catch { return []; }
-  });
-  ipcMain.handle('gateway:clearCooldown', (_e, key) => {
-    try { require('./gateway-cooldown').clear(key); return { ok: true }; }
-    catch (e) { return { ok: false, error: e && e.message }; }
-  });
   // OpenRouter 模型目录：手动刷新 / 查状态（供给源页 openrouter 卡：启用时拉一次、把模型写进配置状态）
   ipcMain.handle('openrouter:refreshModels', async () => {
     try {
@@ -3246,14 +3193,6 @@ function registerIPC() {
   ipcMain.handle('openrouter:modelsStatus', () => {
     try { const oc = require('./openrouter-catalog'); return { count: oc.getModels().length, fetched_at: oc.getFetchedAt(), models: oc.getModels().map(m => m.name) }; }
     catch { return { count: 0, fetched_at: 0, models: [] }; }
-  });
-  ipcMain.handle('gateway:speedMap',      () => {
-    try {
-      const ps = require('./provider-speed');
-      let latency = {};
-      try { latency = localStats.queryModelProviderLatency(localStats.sinceTsForDays(7)); } catch {}
-      return ps.getSpeedMapWithLatency(latency);   // 被动/探针测速 + 历史请求延迟兜底
-    } catch { return {}; }
   });
 
   // 导出诊断日志：聚合版本/网关状态/路由日志/冷却/测速/场景路由/配置(脱敏)/同步日志，
@@ -3343,116 +3282,8 @@ function registerIPC() {
   // 主动测速探针：发个极小请求走本地网关（按真实模型名路由，非 claude 名不会被 keyScene 改写），
   // 请求跑完网关内部自动 record 记速。返回 {ok,status,latencyMs}。会消耗一次真实调用（P2P 扣积分）。
   ipcMain.handle('gateway:probeModel', (_e, model) => probeModelViaGateway(model));
-  ipcMain.handle('gateway:restart',       () => gateway.restart());
 
   // 已移除「全局路由策略」——无全局默认概念：路由由 app 绑定生效，未绑请求走直连。
-  ipcMain.handle('localStats:compression', (_e, days) => {
-    const d = Math.max(1, Math.min(365, parseInt(days, 10) || 1));
-    try {
-      const since = localStats.sinceTsForDays(d);
-      const rates = localStats.queryGatewayInputCostRate(since);
-      return require('./compression-report').readCompressionSummary(d, rates);
-    }
-    catch (e) { console.error('[localStats:compression]', e.message); return { count: 0, before: 0, after: 0, saved: 0, ratio: 0, saved_usd: 0, models: [] }; }
-  });
-  ipcMain.handle('localStats:todaySummary', () => {
-    try { return localStats.queryTodaySummary(); }
-    catch (e) { console.error('[localStats:todaySummary]', e.message); return { inTok: 0, outTok: 0, totalTokens: 0, calls: 0 }; }
-  });
-  ipcMain.handle('localStats:purgeOlder', (_e, days) => {
-    try {
-      const result = localStats.purgeOlderThan(days);
-      if (result?.ok) {
-        try { mainWindow?.webContents?.send('localStats:changed'); } catch {}
-      }
-      return result;
-    } catch (e) {
-      console.error('[localStats:purgeOlder]', e.message);
-      return { ok: false, error: e.message };
-    }
-  });
-  ipcMain.handle('localStats:query', (_e, days) => {
-    const d = Math.max(1, Math.min(365, parseInt(days, 10) || 1));
-    // 打开盘点页时先补录 Skill/工具（WorkBuddy trace 等），避免「会话有 Skill、盘点却是 0」
-    try { scheduleSessionTelemetry(); } catch {}
-    const data = localStats.queryDashboard(d);
-    // 按应用聚合（合并网关实时 + 会话补录），供「应用用量分布」按应用分组、判定网关/订阅/混合徽章
-    try {
-      const apps = getApps().filter(a => !a.draft);
-      data.app_usage = apps.map(app => {
-        const st = localStats.queryAppStatsInPeriod({
-          appId: app.id,
-          apiKey: app.api_key,
-          dataSources: resolveAppDataSources(app),
-          days: d,
-        });
-        return {
-          id: app.id,
-          name: app.name,
-          icon: app.icon || '🔧',
-          agent_id: app.agent_id || app.preset_id || null,
-          calls: st.calls,
-          tokens: st.tokens,
-          proxyCalls: st.proxyCalls,
-          sessionCalls: st.sessionCalls,
-          cost: st.cost || 0,
-          // 这个智能体用过哪些供给源，盘点页据此反查「一个供给源被谁用」
-          providers: st.providers || {},
-          routes: st.routes || [],
-        };
-      }).filter(a => a.calls > 0).sort((a, b) => b.calls - a.calls);
-    } catch { data.app_usage = []; }
-    // Skill / 工具调用排行（会话补录）
-    try {
-      data.skill_usage = localStats.querySkillUsageStats({ days: d, limit: 20 });
-      data.tool_usage = localStats.queryToolUsageStats({ days: d, limit: 20 });
-      data.mcp_usage = localStats.queryMcpUsageStats({ days: d, limit: 20 });
-    } catch {
-      data.skill_usage = { total: 0, items: [] };
-      data.tool_usage = { total: 0, items: [] };
-      data.mcp_usage = { total: 0, servers: [], items: [] };
-    }
-    return data;
-  });
-  ipcMain.handle('localStats:skillUsage', (_e, daysOrOpts) => {
-    const opts = (daysOrOpts && typeof daysOrOpts === 'object') ? daysOrOpts : { days: daysOrOpts };
-    const d = Math.max(1, Math.min(365, parseInt(opts.days, 10) || 1));
-    const limit = Math.max(1, Math.min(100, parseInt(opts.limit, 10) || 20));
-    try { return localStats.querySkillUsageStats({ days: d, limit }); }
-    catch (e) { console.error('[localStats:skillUsage]', e.message); return { total: 0, items: [] }; }
-  });
-  ipcMain.handle('localStats:toolUsage', (_e, days) => {
-    const d = Math.max(1, Math.min(365, parseInt(days, 10) || 1));
-    try { return localStats.queryToolUsageStats({ days: d, limit: 20 }); }
-    catch (e) { console.error('[localStats:toolUsage]', e.message); return { total: 0, items: [] }; }
-  });
-  ipcMain.handle('localStats:mcpUsage', (_e, days) => {
-    const d = Math.max(1, Math.min(365, parseInt(days, 10) || 1));
-    try { return localStats.queryMcpUsageStats({ days: d, limit: 20 }); }
-    catch (e) { console.error('[localStats:mcpUsage]', e.message); return { total: 0, servers: [], items: [] }; }
-  });
-  ipcMain.handle('localStats:modelLatency', (_e, days) => {
-    const d = Math.max(1, Math.min(365, parseInt(days, 10) || 7));
-    try {
-      const since = localStats.sinceTsForDays(d);
-      return localStats.queryModelProviderLatency(since);
-    } catch (e) {
-      console.error('[localStats:modelLatency]', e.message);
-      return {};
-    }
-  });
-  ipcMain.handle('localStats:reassignProviderTier', (_e, providerId, tier) => {
-    try {
-      const result = localStats.reassignProviderTier(providerId, tier);
-      if (result.updated > 0) {
-        try { mainWindow?.webContents?.send('localStats:changed'); } catch {}
-      }
-      return result;
-    } catch (e) {
-      console.error('[localStats:reassignProviderTier]', e.message);
-      return { updated: 0, error: e.message };
-    }
-  });
   // 手动触发会话文件补录（扫 ~/.claude、~/.codex、~/.gemini），返回各来源计数
   ipcMain.handle('sessionImport:run', () => scheduleSessionTelemetry({ force: true }));
   // 探测本机 AI 工具/本地服务，返回是否已接入网关的清单
@@ -3803,167 +3634,9 @@ function registerIPC() {
     return require('crypto').randomBytes(bytes).toString('hex');
   }
 
+  // 路由、应用 → 网关：与 Docker 版共用 gateway-sync.js
   function syncGatewayFromConfig(cfg) {
-    const routes = cfg.scene_routes || [];
-    const apps   = cfg.apps         || [];
-    // llm-router-* → scene steps / 策略路由（从 scene_routes 生成）
-    const routerMap = {};
-    for (const r of routes) {
-      // 策略/过滤路由：无 steps/rules，但有 strategy / flow / scope / tier —— 模型无关，
-      // 网关按类型扫候选 + 策略排序(stratStepOf 识别 flow/scope/tier)。综合最优/免费源/社区源/个人源 皆此类。
-      if (r.model_key && (r.strategy || r.flow || r.scope || r.tier) && !(r.steps?.length || r.rules?.length)) {
-        const entry = { scene_name: r.scene_name, id: r.id || r.model_key,
-          ...(r.strategy ? { strategy: r.strategy } : {}),
-          ...(r.flow ? { flow: r.flow } : {}),
-          ...(r.scope ? { scope: r.scope } : {}),
-          ...(r.tier ? { tier: r.tier } : {}) };
-        routerMap[r.model_key] = entry;
-        if (r.id && r.id !== r.model_key) routerMap[r.id] = entry;
-        // scene_name 别名兜底：已部署的应用配置可能直接发中文显示名（如 Codex config.toml 里 model="综合最优"），无需重纳管也能解析
-        if (r.scene_name && !routerMap[r.scene_name]) routerMap[r.scene_name] = entry;
-        continue;
-      }
-      if (r.model_key && (r.steps?.length || r.rules?.length)) {
-        // 带 steps/rules 的路由也要带上路由级 scope/tier/flow，否则"路由级过滤 + 模型链"会丢过滤
-        const entry = { steps: r.steps || [], scene_name: r.scene_name, rules: r.rules || null, classifier: r.classifier || null,
-          ...(r.list_route ? { list_route: true, model_key: r.model_key } : {}),
-          ...(r.flow ? { flow: r.flow } : {}), ...(r.scope ? { scope: r.scope } : {}), ...(r.tier ? { tier: r.tier } : {}) };
-        routerMap[r.model_key] = entry;
-        if (r.id && r.id !== r.model_key) routerMap[r.id] = entry;
-        if (r.scene_name && !routerMap[r.scene_name]) routerMap[r.scene_name] = entry;
-      }
-    }
-    // manual / api-key apps: if model_intercept is set, redirect that incoming model name to the configured route
-    const { parseRouteBinding } = require('../shared/route-binding');
-    for (const app of apps) {
-      if (app.model_intercept && app.route_id) {
-        const parsed = parseRouteBinding(app.route_id, routes);
-        if (parsed.isScene && parsed.scene) {
-          const s = parsed.scene;
-          // 带上路由级 flow/scope/tier，否则 model_intercept 绑到策略/过滤路由（收费源/个人源等）会丢过滤
-          routerMap[app.model_intercept] = { steps: s.steps || [], scene_name: s.scene_name, rules: s.rules || null, classifier: s.classifier || null,
-            ...(s.flow ? { flow: s.flow } : {}), ...(s.scope ? { scope: s.scope } : {}), ...(s.tier ? { tier: s.tier } : {}) };
-        } else {
-          const modelId = parsed.modelId || app.route_id;
-          routerMap[app.model_intercept] = { steps: [{ model: modelId, ...(parsed.tier ? { tier: parsed.tier } : {}) }], scene_name: app.name || modelId, rules: null, classifier: null };
-        }
-      }
-    }
-    gateway.setRouterModelMap(routerMap);
-    // api key → route（从 apps 生成，替代旧的 local_keys）
-    // ── 请求控制：api-key 按 key 匹配，shim 按协议路径匹配 ──────────────────────
-    const PROTOCOL_PATH = {
-      anthropic: '/v1/messages',
-      responses: '/v1/responses',
-      openai:    '/v1/chat/completions',
-      gemini:    '/v1beta',
-    };
-    // agent_id → protocol（来自 tools 配置）
-    const toolProto = {};
-    let appEntityById = () => null;
-    try {
-      const cl = require('./config-loader');
-      appEntityById = (id) => cl.appEntityById(id);
-      for (const t of cl.tools()) toolProto[t.id] = t.protocol;
-    } catch {}
-
-    const appControls = [];
-    const keyScene = {};
-    let claudeShimScene = null;    // Claude Code CLI（anthropic shim）绑定的路由（按「非 api-key 调用方」生效）
-    const codexGptFallback = {};   // Codex 内建 gpt-* 辅助模型 → 兜底到该应用绑定的主路由（按 api_key）
-    const { bindClaudeRoutesToKeyScene, bindClaudeCliRouteToKeyScene, bindRouteToKeyScene } = require('../shared/route-binding');
-    for (const app of apps) {
-      const ctrl = { app_id: app.id, app_name: app.name };
-      const aid = app.agent_id || app.preset_id;
-      const ent = aid ? appEntityById(aid) : null;
-      const caps = aid ? (() => { try { return require('./config-loader').appCapabilities(aid); } catch { return null; } })() : null;
-      const gwProxy = caps ? !!caps.gateway_proxy : !!ent?.gateway_proxy;
-      // 与 apps:list 的 resolveRouteBindable 一致：无 preset 的 manual 应用仍可按 route_id 绑路由
-      const routeBindable = (() => {
-        if (!aid) return app.route_bindable !== false;
-        if (app.link_method === 'api-key' || app.link_method === 'manual' || app.link_method === 'shim') {
-          return gwProxy && (ent ? ent.route_bindable !== false : app.route_bindable !== false);
-        }
-        if (app.link_method === 'session') {
-          const sessCaps = caps || ent?.capabilities || {};
-          return !!(sessCaps.session_trace || sessCaps.session_usage_import)
-            && (ent ? ent.route_bindable !== false : app.route_bindable !== false);
-        }
-        return ent ? ent.route_bindable !== false : app.route_bindable !== false;
-      })();
-      if ((app.link_method === 'api-key' || app.link_method === 'manual' || app.link_method === 'session') && app.api_key) {
-        appControls.push({ ...ctrl, match: { key: app.api_key } });
-        const appRouteIds = (Array.isArray(app.route_ids) && app.route_ids.length)
-          ? app.route_ids
-          : (app.route_id ? [app.route_id] : []);
-        if (appRouteIds.length && routeBindable) {
-          // Claude Desktop：claude-* 名（inferenceModels.name）→ 绑定的 route；api_key 仅识别应用，不改写 model
-          if (isClaudeDesktopApp(app.id)) {
-            const cms = (() => { try { return require('./config-loader').claudeModels(); } catch { return []; } })();
-            bindClaudeRoutesToKeyScene(keyScene, app.api_key, appRouteIds, routes, cms);
-          }
-          // Codex：多选路由按「模型名 → 对应 route」写入 keyScene，请求 gpt-5.6-luna 就走 luna；
-          // 同时保留 gpt-* 兜底：Codex 内建辅助模型（标题/分类等，非用户配置）仍落到主路由。
-          // 跳过 Claude Desktop 透明 mask 名：与真实模型同名时自指绑定会污染路由详情，且 Responses 常 400。
-          {
-            const { canonicalAppEntityId, routeModelId } = require('./app-handlers');
-            if (canonicalAppEntityId(app.preset_id || app.agent_id) === 'codex'
-              || String(app.preset_id || app.agent_id || app.id || '').includes('codex')) {
-              const maskNames = new Set(
-                (() => { try { return require('./config-loader').claudeModels() || []; } catch { return []; } })()
-              );
-              const sub = keyScene[app.api_key] || (keyScene[app.api_key] = {});
-              for (const rid of appRouteIds) {
-                const mid = routeModelId(rid, routes);
-                if (!mid || maskNames.has(mid)) continue;
-                bindRouteToKeyScene(sub, mid, rid, routes);
-              }
-              const primary = appRouteIds.find(rid => {
-                const mid = routeModelId(rid, routes);
-                return mid && !maskNames.has(mid);
-              }) || appRouteIds[0];
-              bindRouteToKeyScene(codexGptFallback, app.api_key, primary, routes);
-            }
-          }
-        }
-      } else if (app.link_method === 'shim' && app.agent_id) {
-        if (!routeBindable || !toolProto[app.agent_id]) continue;
-        const path = PROTOCOL_PATH[toolProto[app.agent_id]];
-        if (path) appControls.push({ ...ctrl, match: { path } });
-        // Claude Code CLI（anthropic shim）双通道：
-        //  A) 旧行为兜底：shim 只注 base_url、claude 发自己的 claude.ai OAuth（无 app key）时，
-        //     按 claudeShimScene 绑定（网关对「非 api-key 调用方」的 claude-* 请求用它）。
-        //  B) per-app：shim 若注入了 app key（ANTHROPIC_AUTH_TOKEN={KEY}），claude 就成了 api-key 调用方，
-        //     注册 match.key + 建 keyScene[key][claude模型名]。注意：CLI 客户端会发任意 claude-* 名
-        //     （sonnet/haiku…，不受我们控制），所以把选中的单条 route 绑到【所有】claude 名上，
-        //     而非像 Desktop 那样按 inferenceModels.name 顺序 1:1 绑（否则只有 cms[0] 命中、其余 404）。
-        if (toolProto[app.agent_id] === 'anthropic') {
-          const appRouteIds = (Array.isArray(app.route_ids) && app.route_ids.length)
-            ? app.route_ids : (app.route_id ? [app.route_id] : []);
-          if (appRouteIds.length) {
-            const tmp = {};
-            bindRouteToKeyScene(tmp, '_shim', appRouteIds[0], routes);
-            claudeShimScene = tmp._shim || null;
-            if (app.api_key) {
-              appControls.push({ ...ctrl, match: { key: app.api_key } });
-              const cms = (() => { try { return require('./config-loader').claudeModels(); } catch { return []; } })();
-              bindClaudeCliRouteToKeyScene(keyScene, app.api_key, appRouteIds[0], routes, cms);
-            }
-          }
-        }
-      }
-    }
-    gateway.setAppControls(appControls);
-    gateway.setAgentApiKey(ensureAgentApiKey(cfg));
-    gateway.setKeySceneMap(keyScene);
-    gateway.setClaudeShimScene(claudeShimScene);
-    gateway.setCodexGptFallback(codexGptFallback);
-
-    // P2P backend config（登出时也要清空，避免残留 token 继续上报）
-    const cc = cfg.cloud_config || {};
-    gateway.setBackendConfig({ url: cc.url || null, token: cc.token || null });
-    const userJwt = cfg.user_session?.jwt || null;
-    gateway.setUserAuth(userJwt);
+    require('./gateway-sync').syncGatewayFromConfig(gateway, cfg, { ensureAgentApiKey });
   }
 
   // Fetch currently active P2P model names from /v1/models (requires auth, reflects live workers)
@@ -3998,7 +3671,26 @@ function registerIPC() {
   // 启动扫描 CLI 多账号实例（迁移旧记录 + 补新账号，幂等）
   try { const r = reconcileCliInstancesIntoApps(); if (r.changed) console.log('[cli-instances] startup reconcile: +' + r.added); } catch {}
 
-  ipcMain.handle('localConfig:get', () => readLocalConfig());
+  // 网关、统计、本机配置、策略组、模型配置：与 Docker 版共用 ipc-handlers-core.js
+  require('./ipc-handlers-core').registerCoreHandlers({
+    gateway,
+    localStats,
+    readLocalConfig,
+    writeLocalConfig,
+    readAgentConfig,
+    writeAgentConfig,
+    syncGateway: syncGatewayFromConfig,
+    listApps: () => getApps().filter(a => !a.draft),
+    resolveAppDataSources,
+    beforeStatsQuery: (opts) => scheduleSessionTelemetry(opts),
+    refreshPeerModels: (url, token) => fetchPeerModels(url, token),
+    afterCloudConfig: ({ url, token }) => {
+      // 刷新社区模型列表；登录后写入 cloud_config 时补拉供给源（启动时可能尚无 url）
+      fetchPeerModels(url, token);
+      if (url) catalogSync.scheduleBackgroundSync({ readLocalConfig, applyUserBillingCfg, onApplied: notifyCatalogUpdated });
+    },
+    notify: (channel, data) => { try { mainWindow?.webContents?.send(channel, data); } catch { /* 窗口没开 */ } },
+  });
   // 手动/百宝箱装完后重扫 CLI 多账号实例
   ipcMain.handle('cli:rescanInstances', () => reconcileCliInstancesIntoApps());
   // 账户下拉：本机扫到的账户（标已建记录的 config_dir），供「手工新建 CLI 实例」选择
@@ -4198,170 +3890,16 @@ function registerIPC() {
     return billingConfigMod.getUserAccounts(cfg, { boundDirectAgentIds: boundDirectAgentIds() });
   });
 
-  ipcMain.handle('localConfig:createSceneRoute', (_e, payload = {}) => {
-    const { scene_name, icon, steps, rules, classifier, flow, caveman_level, scope, tier, model_key, list_route } = payload;
-    const cfg = readLocalConfig();
-    const key = String(model_key || '').trim();
-    // 模型列表的降级链用模型名当 model_key。同名已有则更新，避免调一次多一条。
-    if (key) {
-      const idx = (cfg.scene_routes || []).findIndex(r => r && r.model_key === key);
-      if (idx !== -1) {
-        const prev = cfg.scene_routes[idx];
-        const next = {
-          ...prev,
-          scene_name: scene_name || prev.scene_name,
-          icon: icon || prev.icon,
-          steps: steps === undefined ? prev.steps : (steps || []),
-          rules: rules === undefined ? prev.rules : (rules || null),
-          classifier: classifier === undefined ? prev.classifier : (classifier || null),
-          flow: flow === undefined ? prev.flow : (flow || null),
-          scope: scope === undefined ? prev.scope : (scope || null),
-          tier: tier === undefined ? prev.tier : (tier || null),
-          caveman_level: caveman_level === undefined ? prev.caveman_level : (caveman_level || null),
-          list_route: list_route === undefined ? !!prev.list_route : !!list_route,
-          user_owned: true,
-        };
-        delete next.from_server;
-        cfg.scene_routes[idx] = next;
-        writeLocalConfig(cfg);
-        syncGatewayFromConfig(cfg);
-        return next;
-      }
-    }
-    const route = {
-      id: rndHex(8), scene_name, icon: icon || '🔀',
-      steps: steps || [],             // 每步可选带 when 条件（统一后不再单独存 rules）
-      rules: rules || null,           // 兼容旧条件路由规则（when → steps）
-      classifier: classifier || null, // 语义分类器配置
-      flow: flow || null,             // 链级流转策略
-      scope: scope || null,           // 路由级来源过滤(personal/community)
-      tier: tier || null,             // 路由级价格过滤(free/paid)
-      caveman_level: caveman_level || null, // 输出风格
-      model_key: key || ('llm-router-' + rndHex(6)),
-      list_route: !!list_route,       // 模型列表里用户调整过顺序的降级链
-      user_owned: true,               // 用户自建：在线同步不删、不覆盖
-      created_at: new Date().toISOString(),
-    };
-    cfg.scene_routes.push(route);
-    writeLocalConfig(cfg);
-    syncGatewayFromConfig(cfg);
-    return route;
-  });
 
-  ipcMain.handle('localConfig:updateSceneRoute', (_e, { id, scene_name, icon, steps, rules, classifier, flow, caveman_level, scope, tier }) => {
-    const cfg = readLocalConfig();
-    const idx = cfg.scene_routes.findIndex(r => r.id === id);
-    if (idx === -1) return null;
-    // 用户本地改过 → 标记为自有配置，在线同步不删、不覆盖
-    const prev = cfg.scene_routes[idx];
-    const next = {
-      ...prev, scene_name, icon, steps, rules: rules || null, classifier: classifier || null,
-      flow: flow || null, caveman_level: caveman_level || null, scope: scope || null, tier: tier || null,
-      user_owned: true,
-    };
-    delete next.from_server;
-    cfg.scene_routes[idx] = next;
-    if (Array.isArray(cfg.synced_server_route_ids)) {
-      cfg.synced_server_route_ids = cfg.synced_server_route_ids.filter(x => x !== id);
-    }
-    writeLocalConfig(cfg);
-    syncGatewayFromConfig(cfg);
-    return cfg.scene_routes[idx];
-  });
 
-  ipcMain.handle('localConfig:deleteSceneRoute', (_e, id) => {
-    const cfg = readLocalConfig();
-    cfg.scene_routes = cfg.scene_routes.filter(r => r.id !== id);
-    writeLocalConfig(cfg);
-    syncGatewayFromConfig(cfg);
-    return { ok: true };
-  });
 
-  ipcMain.handle('localConfig:createKey', (_e, { note }) => {
-    const cfg = readLocalConfig();
-    const key = {
-      id: rndHex(8),
-      key: 'sk-local-' + rndHex(16),
-      note: note || '',
-      model_key: null,
-      created_at: new Date().toISOString(),
-    };
-    cfg.local_keys.push(key);
-    writeLocalConfig(cfg);
-    return key;
-  });
 
-  ipcMain.handle('localConfig:deleteKey', (_e, id) => {
-    const cfg = readLocalConfig();
-    cfg.local_keys = cfg.local_keys.filter(k => k.id !== id);
-    writeLocalConfig(cfg);
-    syncGatewayFromConfig(cfg);
-    return { ok: true };
-  });
 
-  ipcMain.handle('localConfig:bindKey', (_e, { id, model_key }) => {
-    const cfg = readLocalConfig();
-    const key = cfg.local_keys.find(k => k.id === id);
-    if (!key) return null;
-    key.model_key = model_key || null;
-    writeLocalConfig(cfg);
-    syncGatewayFromConfig(cfg);
-    return key;
-  });
 
-  // ── 策略组 CRUD（policies[]，UI 管理，存 local-config）─────────────────────
-  // 数据结构：{ id, name, strategy, providers: [{id, weight?}], created_at }
-  // strategy 枚举：fallback | round-robin | weighted | latency | direct
 
-  function getPolicies() { return readLocalConfig().policies || []; }
-  function savePolicies(policies) {
-    const cfg = readLocalConfig();
-    cfg.policies = policies;
-    writeLocalConfig(cfg);
-  }
 
-  ipcMain.handle('policies:list', () => getPolicies());
 
-  ipcMain.handle('policies:create', (_e, { name, strategy, providers }) => {
-    const policies = getPolicies();
-    const policy = {
-      id: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),   // name → kebab-case id
-      name: name || 'untitled',
-      strategy: strategy || 'fallback',
-      providers: (providers || []).map(p =>
-        typeof p === 'string' ? { id: p, weight: 1 } : p
-      ),
-      created_at: new Date().toISOString(),
-    };
-    // id 冲突时加后缀
-    const existing = policies.find(p => p.id === policy.id);
-    if (existing) policy.id = policy.id + '-' + rndHex(3);
-    policies.push(policy);
-    savePolicies(policies);
-    return policy;
-  });
 
-  ipcMain.handle('policies:update', (_e, { id, name, strategy, providers }) => {
-    const policies = getPolicies();
-    const idx = policies.findIndex(p => p.id === id);
-    if (idx === -1) return { ok: false, error: 'not-found' };
-    policies[idx] = {
-      ...policies[idx],
-      ...(name      !== undefined && { name }),
-      ...(strategy  !== undefined && { strategy }),
-      ...(providers !== undefined && {
-        providers: providers.map(p => typeof p === 'string' ? { id: p, weight: 1 } : p)
-      }),
-    };
-    savePolicies(policies);
-    return policies[idx];
-  });
-
-  ipcMain.handle('policies:delete', (_e, id) => {
-    const policies = getPolicies().filter(p => p.id !== id);
-    savePolicies(policies);
-    return { ok: true };
-  });
 
   // ── 应用管理 CRUD（apps[]，统一管理托管和API Key应用）────────────────────────
   // 应用结构：{ id, name, icon, link_method(shim|api-key|manual), api_key, route_id,
@@ -5783,23 +5321,6 @@ function registerIPC() {
   });
 
   // Save cloud API config (url + user API key) for P2P forwarding
-  ipcMain.handle('localConfig:setCloudConfig', (_e, { url, token } = {}) => {
-    const cfg = readLocalConfig();
-    cfg.cloud_config = { url: url || null, token: token || null };
-    writeLocalConfig(cfg);
-    syncGatewayFromConfig(cfg);
-    // Refresh active P2P model list using authenticated /v1/models
-    fetchPeerModels(url, token);
-    // 登录后写入 cloud_config 时补拉供给源（启动时可能尚无 url）
-    if (url) {
-      catalogSync.scheduleBackgroundSync({
-        readLocalConfig,
-        applyUserBillingCfg,
-        onApplied: notifyCatalogUpdated,
-      });
-    }
-    return { ok: true };
-  });
 
   ipcMain.handle('gateway:setKeySceneMap', (_e, map) => {
     gateway.setKeySceneMap(map);
@@ -5825,108 +5346,8 @@ function registerIPC() {
     };
   });
 
-  ipcMain.handle('gateway:testProvider', async (_e, p = {}) => {
-    const base_url = p.base_url;
-    if (!base_url || typeof base_url !== 'string') return { ok: false, error: 'base_url required' };
-    try {
-      const { providerTestTargets, logProviderTestProbe, parseProviderProbeError } = require('../shared/provider-test');
-      const { resolveOutboundProxyAgent } = require('../shared/outbound-proxy');
-
-      const agentCfg = readAgentConfig() || {};
-      const ctx = { id: p.id, api_format: p.api_format, base_url: p.base_url };
-      console.log('[provider-test] start', ctx);
-
-      /** 解析响应体中的错误详情 */
-      function parseProbeError(body, status) {
-        const raw = String(body || '').trim();
-        if (!raw) return status ? `HTTP ${status}` : 'Connection failed';
-        try {
-          const j = JSON.parse(raw);
-          return j.error?.message || j.message || raw.slice(0, 300);
-        } catch {
-          return raw.slice(0, 300);
-        }
-      }
-
-      // OAuth 供给源：刷新凭证后用 provider 注入头探测
-      if (p.auth_type === 'oauth' && p.oauth_provider) {
-        let headers = {};
-        let oauthBaseUrl = base_url;
-        let oauthTestUrl = null;
-        const ready = await oauthMod.prepare(
-          { id: p.id, auth_type: 'oauth', oauth_provider: p.oauth_provider, credentials: p.credentials },
-          readAgentConfig, writeAgentConfig,
-        );
-        if (ready._oauth) {
-          const ap = ready._oauth.applyAuth({ headers: {}, body: {}, credentials: ready.credentials });
-          headers = { ...ap.headers };
-          oauthBaseUrl = ap.baseUrl || base_url;
-          oauthTestUrl = ap.testUrl || null;
-          delete headers['Content-Type'];
-          delete headers['Content-Length'];
-        }
-        // OAuth may use a different upstream than the API-key template.
-        // Prefer its read-only account probe when a models endpoint is unsuitable.
-        const base = oauthBaseUrl.replace(/\/$/, '');
-        const oauthTargets = oauthTestUrl ? [oauthTestUrl] : [`${base}/models`, `${base}/v1/models`];
-        let result = null;
-        for (const probeUrl of oauthTargets) {
-          logProviderTestProbe(ctx, { url: probeUrl, headers }, 'request');
-          const agent = resolveOutboundProxyAgent({
-            provider: { proxy: p.proxy },
-            urlStr: probeUrl,
-            networkProxy: agentCfg.network_proxy,
-          });
-          result = await nodeRequest(probeUrl, 'GET', headers, null, agent);
-          const ok = result.status >= 200 && result.status < 400;
-          logProviderTestProbe(ctx, { url: probeUrl, headers }, 'response', {
-            ok,
-            status: result.status,
-            error: ok ? undefined : parseProbeError(result.body, result.status),
-          });
-          if (ok || (result.status !== 404 && probeUrl === oauthTargets[0])) break;
-        }
-        const ok = result.status >= 200 && result.status < 400;
-        return { ok, status: result.status, error: ok ? undefined : parseProbeError(result.body, result.status) };
-      }
-
-      const { targets, error } = providerTestTargets({
-        id: p.id,
-        base_url,
-        token: p.token,
-        api_format: p.api_format,
-      });
-      if (error === 'missing_api_key') return { ok: false, error: 'API Key required' };
-      if (error === 'invalid_base_url') return { ok: false, error: 'Invalid Base URL' };
-
-      let last = { ok: false, status: 0, error: 'Connection failed' };
-      for (const target of targets) {
-        logProviderTestProbe(ctx, target, 'request');
-        const method = target.method || 'GET';
-        const payload = target.body ? JSON.stringify(target.body) : null;
-        const agent = resolveOutboundProxyAgent({
-          provider: { proxy: p.proxy },
-          urlStr: target.url,
-          networkProxy: agentCfg.network_proxy,
-        });
-        const result = await nodeRequest(target.url, method, target.headers, payload, agent);
-        const ok = result.status >= 200 && result.status < 400;
-        last = { ok, status: result.status, error: ok ? undefined : parseProviderProbeError(result.body, result.status) };
-        logProviderTestProbe(ctx, target, 'response', last);
-        if (ok) return last;
-      }
-      return last;
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
-  });
 
   // Periodically refresh P2P model list so newly available models are detected
-  ipcMain.handle('gateway:refreshPeerModels', async () => {
-    const cc = readLocalConfig().cloud_config || {};
-    await fetchPeerModels(cc.url, cc.token);
-    return gateway.getStatus();
-  });
 
   setInterval(async () => {
     const cc = readLocalConfig().cloud_config || {};

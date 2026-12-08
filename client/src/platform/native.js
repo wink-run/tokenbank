@@ -108,20 +108,41 @@ function isRelativeApi(url) {
   return typeof url === 'string' && url.startsWith('/api/');
 }
 
-/** App 里把相对的 /api/… 请求改写到已配置的后端；网页版什么都不做 */
-export function installNativeRequestRouting() {
-  if (!isNativeApp() || window.__tbNativeRouting) return;
-  window.__tbNativeRouting = true;
+/** 账号登录令牌：后端不在本机时，管理口凭它认出是不是同一个账号 */
+function accountToken() {
+  try { return localStorage.getItem('token') || ''; } catch { return ''; }
+}
+
+/** 给 /api/… 请求补上登录令牌（调用方自己带了就不动） */
+function withAuth(init) {
+  const token = accountToken();
+  if (!token) return init;
+  const headers = new Headers(init?.headers || undefined);
+  if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
+  return { ...(init || {}), headers };
+}
+
+/**
+ * 相对的 /api/… 请求：App 里改写到已配置的后端；App 和网页版都带上登录令牌，
+ * 后端在别的机器上时管理口要凭它放行（见 docs/backend-interface.md）。桌面窗口走 IPC，不装。
+ */
+export function installApiRouting() {
+  if (window.__tbApiRouting) return;
+  if (window.electronAPI && !window.electronAPI.__web) return;
+  window.__tbApiRouting = true;
+  const native = isNativeApp();
 
   const origFetch = window.fetch.bind(window);
   window.fetch = (input, init) => {
     const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : null);
     if (url == null || !isRelativeApi(url)) return origFetch(input, init);
+    if (!native) return origFetch(input, withAuth(init));
     const backend = getBackendUrl();
     if (!backend) return Promise.reject(new TypeError('backend not configured'));
-    return origFetch(backend + url, init);
+    return origFetch(backend + url, withAuth(init));
   };
 
+  if (!native) return;
   const OrigEventSource = window.EventSource;
   if (typeof OrigEventSource === 'function') {
     const Routed = function RoutedEventSource(url, opts) {
@@ -137,6 +158,9 @@ export function installNativeRequestRouting() {
   }
 }
 
+/** @deprecated 用 installApiRouting */
+export const installNativeRequestRouting = installApiRouting;
+
 /**
  * 测一个后端地址能不能用：网关状态 + 资产/智能体 bridge。
  * @returns {Promise<{ ok: boolean, url: string, gateway?: object, bridge?: boolean, error?: string }>}
@@ -148,7 +172,7 @@ export async function probeBackend(raw, { timeoutMs = 6000 } = {}) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      return await window.fetch(url + path, { ...init, signal: ctrl.signal, cache: 'no-store' });
+      return await window.fetch(url + path, { ...withAuth(init), signal: ctrl.signal, cache: 'no-store' });
     } finally {
       clearTimeout(timer);
     }
@@ -156,6 +180,12 @@ export async function probeBackend(raw, { timeoutMs = 6000 } = {}) {
   let gateway;
   try {
     const r = await withTimeout('/api/gateway/status');
+    if (r.status === 401 || r.status === 403) {
+      // 后端没登录 / 登的是别的账号 / 没带令牌
+      const body = await r.json().catch(() => null);
+      const code = String(body?.error || '');
+      return { ok: false, url, error: ['backend_not_signed_in', 'wrong_account', 'auth_required'].includes(code) ? code : `HTTP ${r.status}` };
+    }
     if (!r.ok) return { ok: false, url, error: `HTTP ${r.status}` };
     const ct = r.headers.get('content-type') || '';
     if (!ct.includes('application/json')) return { ok: false, url, error: 'not_tokenbank' };

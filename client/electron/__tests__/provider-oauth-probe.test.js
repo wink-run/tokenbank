@@ -11,9 +11,9 @@ const providerTest = require('../../shared/provider-test');
 // Exercise the actual IPC handler without booting Electron, touching account
 // configuration, refreshing credentials, or making any network requests.
 function providerTestHandler(response) {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'ipc-handlers-core.js'), 'utf8');
   const start = source.indexOf("  ipcMain.handle('gateway:testProvider',");
-  const end = source.indexOf('  // Periodically refresh P2P model list', start);
+  const end = source.indexOf("  ipcMain.handle('gateway:refreshPeerModels'", start);
   assert.ok(start >= 0 && end > start);
   const requests = [];
   const proxies = [];

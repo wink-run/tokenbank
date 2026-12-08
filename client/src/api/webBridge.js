@@ -23,9 +23,21 @@ async function invoke(channel, ...args) {
 const listeners = new Map();
 let source = null;
 
-function ensureSource() {
-  if (source || typeof EventSource === 'undefined') return;
-  source = new EventSource(`${ADMIN_BASE}/api/bridge/events`);
+let connecting = false;
+
+/** 事件流：带短时效令牌连（后端不在本机时管理口凭它放行），断了换个新令牌重连 */
+async function connectSource() {
+  if (source || connecting || typeof EventSource === 'undefined') return;
+  connecting = true;
+  let url = `${ADMIN_BASE}/api/bridge/events`;
+  try {
+    const { urlToken } = await import('./files');
+    const token = await urlToken();
+    if (token) url += `?t=${encodeURIComponent(token)}`;
+  } catch { /* 旧版后端没有令牌接口，照旧连 */ }
+  connecting = false;
+  if (source) return;
+  source = new EventSource(url);
   source.onmessage = (e) => {
     let msg;
     try { msg = JSON.parse(e.data); } catch { return; }
@@ -35,6 +47,17 @@ function ensureSource() {
       try { cb(msg.data); } catch (err) { console.warn('[webBridge] listener', msg.channel, err); }
     }
   };
+  source.onerror = () => {
+    // 浏览器只在网络抖动时自己重连；令牌过期被拒会直接关掉，这里换新令牌再连
+    if (source && source.readyState === EventSource.CLOSED) {
+      source = null;
+      setTimeout(connectSource, 3000);
+    }
+  };
+}
+
+function ensureSource() {
+  connectSource();
 }
 
 function on(channel) {

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { haptic } from '../platform/haptics';
-import { resolveMediaUrl } from '../lib/mediaUrl';
+import { resolveMediaUrl, isLocalFilePath } from '../lib/mediaUrl';
+import { fileUrl } from '../api/files';
 import { isMarkdownStable, softenStreamingMarkdown } from '../lib/stream-markdown';
 import {
   looksLikeLocalPath,
@@ -34,8 +35,34 @@ function trimUrl(u) {
   return url;
 }
 
+/**
+ * 图片地址：后端机器上的本地路径换成能显示的地址。
+ * 网页版 / App 用 /api/fs（前端可能在另一台机器上）；桌面窗口读成 data URL。
+ */
+function useDisplaySrc(raw) {
+  const local = isLocalFilePath(raw);
+  const [src, setSrc] = useState(local ? null : raw);
+  useEffect(() => {
+    if (!local) { setSrc(raw); return undefined; }
+    let alive = true;
+    (async () => {
+      let u = await fileUrl(raw);
+      if (!u) {
+        try {
+          const r = await window.electronAPI?.resource?.previewFile?.({ targetPath: String(raw).replace(/^file:\/\//i, '') });
+          if (r?.success && r.dataUrl) u = r.dataUrl;
+        } catch { /* 读不到就不显示 */ }
+      }
+      if (alive) setSrc(u);
+    })();
+    return () => { alive = false; };
+  }, [raw, local]);
+  return src;
+}
+
 /** 点开看大图：全屏黑底，点任意处关闭；网络图片可以再用浏览器打开 */
-export function ZoomImage({ src, alt = '', className = '', ...rest }) {
+export function ZoomImage({ src: rawSrc, alt = '', className = '', ...rest }) {
+  const src = useDisplaySrc(rawSrc);
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return undefined;
@@ -44,6 +71,7 @@ export function ZoomImage({ src, alt = '', className = '', ...rest }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
   const web = /^https?:\/\//i.test(src || '');
+  if (!src) return null;
   return (
     <>
       <img src={src} alt={alt} loading="lazy" {...rest}

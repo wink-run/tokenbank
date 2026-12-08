@@ -184,6 +184,9 @@ export default {
   'mobile.backend.err.timeout': 'Timed out. Make sure the phone and backend share a network, or the address is reachable from outside',
   'mobile.backend.err.unreachable': 'Cannot reach this address. Make sure the backend is running and the port is open',
   'mobile.backend.err.not_tokenbank': 'This address is not a Token Bank backend',
+  'mobile.backend.err.backend_not_signed_in': 'This backend is not signed in yet. Open it in a desktop browser and sign in first, then connect from your phone',
+  'mobile.backend.err.wrong_account': 'This backend is signed in to a different account',
+  'mobile.backend.err.auth_required': 'The backend requires sign-in. Sign in under Me first',
   'mobile.backend.current': 'Current: {url}',
   'mobile.backend.note': 'The address is stored only on this phone. Put the backend behind HTTPS and access control; do not expose the admin port to the internet.',
 };

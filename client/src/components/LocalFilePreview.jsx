@@ -3,6 +3,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MarkdownContent } from './RichMediaContent';
 import { registerLocalFilePreview } from '../lib/local-path';
 import { useLang } from '../store/lang';
+import { fileUrl, isRemoteFrontend } from '../api/files';
+
+/** 后端不在本机：系统打开没意义，改成在浏览器里打开 / 下载 */
+async function openRemote(filePath, download) {
+  const url = await fileUrl(filePath, { download });
+  if (url) window.open(url, '_blank', 'noopener');
+}
 
 function fmtSize(n) {
   const v = Number(n) || 0;
@@ -104,12 +111,16 @@ export default function LocalFilePreviewHost() {
     });
 
     try {
-      const res = await api({ targetPath: filePath });
+      const remote = isRemoteFrontend();
+      const res = await api(remote ? { targetPath: filePath, inline: false } : { targetPath: filePath });
+      // 图片、视频、PDF 按地址显示
+      if (res?.success && res.byUrl) res.url = await fileUrl(res.path || filePath);
       if (!res?.success) {
         // 不支持 / 过大 → 系统打开；若从目录内点开则保持侧栏
         if (res?.error === 'unsupported' || res?.error === 'too_large') {
           try {
-            await window.electronAPI?.resource?.openPath?.({ targetPath: filePath, action: 'open' });
+            if (remote) await openRemote(filePath, true);
+            else await window.electronAPI?.resource?.openPath?.({ targetPath: filePath, action: 'open' });
           } catch { /* ignore */ }
           setState((prev) => {
             if (prev?.data) {
@@ -182,12 +193,17 @@ export default function LocalFilePreviewHost() {
   if (!state) return null;
 
   const data = state.data;
+  const remote = isRemoteFrontend();
   const title = data?.name || state.path?.split(/[/\\]/).filter(Boolean).pop() || t('debug.preview.title');
 
   const openExternal = async () => {
     const p = data?.path || state.path;
     if (!p) return;
     try {
+      if (remote) {
+        if (data?.kind !== 'directory') await openRemote(p, data?.kind !== 'image' && data?.kind !== 'pdf');
+        return;
+      }
       await window.electronAPI?.resource?.openPath?.({ targetPath: p, action: 'open' });
     } catch { /* ignore */ }
   };
@@ -323,13 +339,13 @@ export default function LocalFilePreviewHost() {
         >
           {t('debug.preview.openExternal')}
         </button>
-        <button
+        {!remote && <button
           type="button"
           onClick={reveal}
           className="text-[11px] px-2 py-0.5 rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
         >
           {t('debug.preview.reveal')}
-        </button>
+        </button>}
       </div>
 
       {/* 内容区 */}
@@ -369,10 +385,19 @@ export default function LocalFilePreviewHost() {
           </div>
         )}
 
-        {data?.kind === 'image' && data.dataUrl && (
+        {data?.kind === 'video' && data.url && (
+          <video src={data.url} controls playsInline className="w-full max-h-[calc(100vh-12rem)] rounded-lg bg-black" />
+        )}
+        {data?.kind === 'audio' && data.url && (
+          <audio src={data.url} controls className="w-full" />
+        )}
+        {data?.kind === 'pdf' && data.url && (
+          <iframe title={title} src={data.url} className="w-full min-h-[calc(100vh-12rem)] border border-zinc-200 dark:border-zinc-700 rounded-lg bg-white" />
+        )}
+        {data?.kind === 'image' && (data.url || data.dataUrl) && (
           <div className="flex items-center justify-center">
             <img
-              src={data.dataUrl}
+              src={data.url || data.dataUrl}
               alt={title}
               className="max-w-full max-h-[calc(100vh-12rem)] object-contain rounded-lg"
             />

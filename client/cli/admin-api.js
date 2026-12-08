@@ -17,17 +17,17 @@ const { defaultServerUrlFromEnv } = require('../shared/default-server-url');
 const deviceIdentity = require('../shared/device-identity');
 const { ensureDeviceId } = require('../shared/device-id');
 const { refreshGatewayPeerModels } = require('../shared/peer-models-sync');
-const { bindClaudeRoutesToKeyScene, bindClaudeCliRouteToKeyScene, bindRouteToKeyScene } = require('../shared/route-binding');
 const { localStats } = require('../shared/telemetry');
 const billingConfig = require('../electron/billing-config');
 const catalogSync = require('../electron/catalog-sync');
 const cloudBilling = require('../electron/cloud-billing-sync');
 const configLoader = require('../electron/config-loader');
 const appsUsage = require('../shared/apps-usage-handlers');
-const compressionReport = require('../electron/compression-report');
 const agentControl = require('./agent-control');
 const reporter = require('../shared/device-reporter');
 const backendUrls = require('./backend-urls');
+const remoteAuth = require('./remote-auth');
+const fileServe = require('./file-serve');
 const ipcBridge = require('./ipc-bridge');
 
 // ── Module state ──────────────────────────────────────────────────────────────
@@ -55,16 +55,22 @@ function json(res, status, body) {
 
 function setCors(req, res) {
   const origin = req.headers.origin;
-  // iOS App：回显来源，并放行 bridge 与云端地址头（普通网页仍是 *，拿不到这两个头）
+  // 只给 iOS App 回显来源。别的网站不给跨域头：浏览器里的恶意页面读不到管理口的返回
   if (ipcBridge.isAppOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-TokenBank-Bridge, X-TokenBank-Server');
-  } else {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range, X-TokenBank-Bridge, X-TokenBank-Server');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+}
+
+/** 带 Origin 的请求只接受同源和 iOS App：挡住别的网站借用户浏览器改配置 */
+function originAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  if (ipcBridge.isAppOrigin(origin)) return true;
+  try { return new URL(origin).host === req.headers.host; } catch { return false; }
 }
 
 function readBody(req) {
@@ -317,6 +323,45 @@ function listAppsWithDetected() {
 
 ipcBridge.setAppsGetter(listAppsWithDetected);
 
+/** 本机配置：缺的数组补上，共用 handler 可以直接 push */
+function localConfigOrDefault() {
+  const lc = readLocalConfig() || {};
+  for (const k of ['scene_routes', 'local_keys', 'apps', 'policies']) if (!Array.isArray(lc[k])) lc[k] = [];
+  return lc;
+}
+
+/** 刷新社区模型列表（关了社区共享就清空） */
+async function refreshPeerModelsNow() {
+  if (!isCommunityP2pEnabled(readAgentConfig())) {
+    _gateway?.setPeerModels?.([]);
+    return [];
+  }
+  return refreshGatewayPeerModels(_gateway, readLocalConfig, defaultServerUrlFromEnv, readAgentConfig);
+}
+
+// 网关、统计、本机配置、策略组、模型配置：与桌面版共用 electron/ipc-handlers-core.js
+ipcBridge.setCoreContext({
+  get gateway() { return _gateway; },
+  localStats,
+  readLocalConfig: localConfigOrDefault,
+  writeLocalConfig,
+  readAgentConfig: () => readAgentConfig() || {},
+  writeAgentConfig,
+  syncGateway: (cfg) => syncGateway(cfg || {}),
+  listApps: () => (listAppsWithDetected() || []).filter((a) => !a.draft && !a._virtual_apikey),
+  resolveAppDataSources: (app) => appsUsage.resolveAppDataSources(app),
+  beforeStatsQuery: () => appsUsage.maybeSyncSessionTelemetry(localStats),
+  refreshPeerModels: () => refreshPeerModelsNow(),
+  afterCloudConfig: () => {
+    refreshPeerModelsNow().catch(() => {});
+    scheduleCatalogSync(null);
+  },
+  afterConfigWrite: () => {
+    syncAgentProviderModelsFromAccounts();
+    try { syncGateway(readLocalConfig() || {}); } catch { /* 下次同步 */ }
+  },
+});
+
 // ── 命令行智能体一键安装（Docker 内 npm i -g，装到 NPM_CONFIG_PREFIX，与桌面版 apps:npmGlobalInstall 一致）──
 
 /** 命令行智能体的可执行命令名（检测是否已装） */
@@ -470,91 +515,13 @@ function applyAgentApiKey(lc) {
   } catch (e) { console.warn('[admin-api] agent api key:', e.message); return ''; }
 }
 
+// 路由、应用 → 网关：与桌面版共用 electron/gateway-sync.js
 function syncGateway(lc) {
   if (!_gateway) return;
-  const routes = lc.scene_routes || [];
-  const apps = lc.apps || [];
-  const routerMap = {};
-  for (const r of routes) {
-    if (r.model_key && (r.steps?.length || r.rules?.length)) {
-      const entry = {
-        steps: r.steps || [],
-        scene_name: r.scene_name,
-        rules: r.rules || null,
-        classifier: r.classifier || null,
-      };
-      routerMap[r.model_key] = entry;
-      // 兼容 route_id 存 UUID 的旧数据
-      if (r.id && r.id !== r.model_key) routerMap[r.id] = entry;
-    }
-  }
-  _gateway.setRouterModelMap(routerMap);
-
-  // 应用 api_key / shim → 路由改写（与 Electron syncGatewayFromConfig 一致）
-  const PROTOCOL_PATH = {
-    anthropic: '/v1/messages',
-    responses: '/v1/responses',
-    openai:    '/v1/chat/completions',
-    gemini:    '/v1beta',
-  };
-  const toolProto = {};
-  try {
-    for (const t of require('../electron/config-loader').tools()) {
-      toolProto[t.id] = t.protocol;
-    }
-  } catch {}
-
-  const appControls = [];
-  const keyScene = {};
-  let claudeShimScene = null;
-  for (const app of apps) {
-    const ctrl = { app_id: app.id, app_name: app.name };
-    if ((app.link_method === 'api-key' || app.link_method === 'manual') && app.api_key) {
-      appControls.push({ ...ctrl, match: { key: app.api_key } });
-      const appRouteIds = (Array.isArray(app.route_ids) && app.route_ids.length)
-        ? app.route_ids
-        : (app.route_id ? [app.route_id] : []);
-      if (appRouteIds.length) {
-        // Claude Desktop：claude-* 名 → route；api_key 仅识别应用
-        if (String(app.preset_id || app.id).includes('claude-desktop')) {
-          const cms = (() => { try { return configLoader.claudeModels(); } catch { return []; } })();
-          bindClaudeRoutesToKeyScene(keyScene, app.api_key, appRouteIds, routes, cms);
-        }
-      }
-    } else if (app.link_method === 'shim' && app.agent_id) {
-      const p = PROTOCOL_PATH[toolProto[app.agent_id]];
-      if (p) appControls.push({ ...ctrl, match: { path: p } });
-      // Claude Code（anthropic shim）：选的模型/路由要绑到它会发的【所有】claude-* 名上，外加 '*' 兜底。
-      // 和桌面版 syncGatewayFromConfig 一致；原来这里漏了，网页上选了 glm 之类，Claude Code 仍按自己的默认名
-      // （比如 claude-opus-5-5）直发，报「模型不存在」
-      if (toolProto[app.agent_id] === 'anthropic') {
-        const appRouteIds = (Array.isArray(app.route_ids) && app.route_ids.length)
-          ? app.route_ids : (app.route_id ? [app.route_id] : []);
-        if (appRouteIds.length) {
-          const tmp = {};
-          bindRouteToKeyScene(tmp, '_shim', appRouteIds[0], routes);
-          claudeShimScene = tmp._shim || null;
-          if (app.api_key) {
-            appControls.push({ ...ctrl, match: { key: app.api_key } });
-            const cms = (() => { try { return configLoader.claudeModels(); } catch { return []; } })();
-            bindClaudeCliRouteToKeyScene(keyScene, app.api_key, appRouteIds[0], routes, cms);
-          }
-        }
-      }
-    }
-  }
-  _gateway.setAppControls(appControls);
-  _gateway.setKeySceneMap(keyScene);
-  if (typeof _gateway.setClaudeShimScene === 'function') _gateway.setClaudeShimScene(claudeShimScene);
-  applyAgentApiKey(lc);
-  // Claude Desktop 透明 mask 名（与 Electron syncGatewayFromConfig 一致）
-  try { _gateway.setClaudeModels(configLoader.claudeModels()); } catch {}
-
-  const cc = lc.cloud_config || {};
-  const serverUrl = cc.url || defaultServerUrlFromEnv() || '';
-  _gateway.setBackendConfig({ url: serverUrl || null, token: cc.token || null });
-  const userJwt = lc.user_session?.jwt || null;
-  if (_gateway.setUserAuth) _gateway.setUserAuth(userJwt);
+  require('../electron/gateway-sync').syncGatewayFromConfig(_gateway, lc || {}, {
+    ensureAgentApiKey: applyAgentApiKey,
+    defaultServerUrl: defaultServerUrlFromEnv() || '',
+  });
 }
 
 /** 用户 JWT（个人页登录 token，非 P2P cloud_config.token） */
@@ -668,123 +635,36 @@ async function pushUserBillingApi(token, req, patch) {
   return billingConfig.getUserAccounts(cfg);
 }
 
-const { providerTestTargets, logProviderTestProbe, parseProviderProbeError } = require('../shared/provider-test');
-const { resolveOutboundProxyAgent } = require('../shared/outbound-proxy');
-
-// ── testProvider ─────────────────────────────────────────────────────────────
-
-function probeProviderTarget(target, ctx = {}) {
-  logProviderTestProbe(ctx, target, 'request');
-  const method = String(target.method || 'GET').toUpperCase();
-  const bodyStr = target.body ? JSON.stringify(target.body) : '';
-  const headers = { ...(target.headers || {}) };
-  if (bodyStr) {
-    if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
-    headers['Content-Length'] = Buffer.byteLength(bodyStr);
-  }
-  const agent = resolveOutboundProxyAgent({
-    provider: ctx.provider,
-    urlStr: target.url,
-    networkProxy: ctx.networkProxy,
-  });
-  return new Promise((resolve) => {
-    let url;
-    try { url = new URL(target.url); }
-    catch (_) { resolve({ ok: false, status: 0, error: 'Invalid URL' }); return; }
-
-    const mod = url.protocol === 'https:' ? https : http;
-    const req = mod.request(
-      {
-        hostname: url.hostname,
-        port: url.port || (url.protocol === 'https:' ? 443 : 80),
-        path: url.pathname + (url.search || ''),
-        method,
-        headers,
-        timeout: 30000,
-        ...(agent ? { agent } : {}),
-      },
-      (res) => {
-        let body = '';
-        res.on('data', (c) => { body += c; if (body.length > 400) body = body.slice(0, 400); });
-        res.on('end', () => {
-          const ok = res.statusCode >= 200 && res.statusCode < 400;
-          let errDetail = body.trim();
-          if (!ok && errDetail) {
-            try {
-              const j = JSON.parse(body);
-              errDetail = j.error?.message || j.message || errDetail;
-            } catch { /* 非 JSON 则保留原文 */ }
-          }
-          resolve({
-            ok,
-            status: res.statusCode,
-            error: ok ? undefined : (errDetail || `HTTP ${res.statusCode}`),
-          });
-        });
-      }
-    );
-    req.on('error', (e) => resolve({ ok: false, status: 0, error: e.message }));
-    req.on('timeout', () => { req.destroy(); resolve({ ok: false, status: 0, error: 'timeout' }); });
-    if (bodyStr) req.write(bodyStr);
-    req.end();
-  }).then((out) => {
-    logProviderTestProbe(ctx, target, 'response', out);
-    return out;
-  });
-}
-
-async function testProvider(p = {}) {
-  const agentCfg = readAgentConfig() || {};
-  const ctx = {
-    id: p.id,
-    api_format: p.api_format,
-    base_url: p.base_url,
-    provider: { proxy: p.proxy },
-    networkProxy: agentCfg.network_proxy,
-  };
-  console.log('[provider-test] start', { id: ctx.id, api_format: ctx.api_format, base_url: ctx.base_url });
-  const { targets, error } = providerTestTargets(p);
-  if (error === 'missing_api_key') return { ok: false, error: 'API Key required' };
-  if (error === 'missing_base_url') return { ok: false, error: 'Base URL required' };
-  if (error === 'invalid_base_url') return { ok: false, error: 'Invalid Base URL' };
-  if (!targets.length) return { ok: false, error: 'No probe target' };
-
-  let last = { ok: false, status: 0, error: 'Connection failed' };
-  for (const target of targets) {
-    last = await probeProviderTarget(target, ctx);
-    if (last.ok) return last;
-  }
-  return last;
-}
+// 测试供给源：gateway:testProvider（electron/ipc-handlers-core.js），与桌面版同一份
 
 // ── Auth middleware ───────────────────────────────────────────────────────────
 
-function checkAuth(_req, _res) {
-  // The admin API is a local management interface — access control is left to
-  // the operator (firewall / bind address).  Using cloud_config.token as an
-  // admin password was a design mistake: it is a P2P connection credential,
-  // not a local secret, and creates a circular dependency when trying to set
-  // it for the first time via the UI.
-  return true;
-}
-
 // ── Request router ────────────────────────────────────────────────────────────
 
-function isLoopbackReq(req) {
-  const a = String(req.socket?.remoteAddress || '');
-  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+const isLoopbackReq = remoteAuth.isLoopbackReq;
+
+/** 管理口谁能调：见 cli/remote-auth.js 与 docs/backend-interface.md */
+async function authorizeApi(req, url) {
+  if (!originAllowed(req)) return { ok: false, status: 403, error: 'origin_not_allowed' };
+  const lc = readLocalConfig() || {};
+  const fsReq = url.startsWith('/api/fs/') ? fileServe.parseFsUrl(req.url) : null;
+  // 地址里的短时效令牌只认读文件和事件流，不能拿来调用功能
+  let urlToken = '';
+  if (fsReq) urlToken = fsReq.token;
+  else if (req.method === 'GET' && (url === '/api/events' || url === '/api/bridge/events')) {
+    urlToken = new URL(req.url, 'http://x').searchParams.get('t') || '';
+  }
+  const auth = await remoteAuth.authorize(req, {
+    boundJwt: String(lc.user_session?.jwt || ''),
+    serverUrl: String(lc.cloud_config?.url || defaultServerUrlFromEnv() || ''),
+    urlToken,
+  });
+  return { ...auth, fsReq };
 }
 
 async function handleRequest(req, res) {
   setCors(req, res);
 
-  // Auth check (runs for all methods including OPTIONS)
-  if (!checkAuth(req, res)) return;
-
-  // 别的设备通过验证后用来打开这里的地址，随心跳报给云端，手机 App 据此列出能直接连的设备
-  if (req.url.startsWith('/api/') && !isLoopbackReq(req)) backendUrls.note(req);
-
-  // OPTIONS preflight — after auth so unauthenticated clients don't probe the API
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
     res.end();
@@ -794,9 +674,31 @@ async function handleRequest(req, res) {
   const url    = req.url.split('?')[0];
   const method = req.method.toUpperCase();
 
+  if (url.startsWith('/api/')) {
+    const auth = await authorizeApi(req, url);
+    if (!auth.ok) return json(res, auth.status || 403, { error: auth.error || 'forbidden' });
+    // 别的设备通过验证后用来打开这里的地址，随心跳报给云端，手机 App 据此列出能直接连的设备
+    if (!isLoopbackReq(req)) backendUrls.note(req);
+
+    // 读文件：图片、视频、下载（前端可能不在这台机器上）
+    if (auth.fsReq) {
+      if (method !== 'GET' && method !== 'HEAD') return json(res, 405, { error: 'method_not_allowed' });
+      const r = fileServe.resolveReadable(auth.fsReq.filePath);
+      if (!r.ok) return json(res, r.status, { error: r.error });
+      fileServe.sendFile(req, res, r.file, r.stat, { download: auth.fsReq.download });
+      return;
+    }
+    // 换一个短时效令牌，给 <img>、<video>、EventSource 这类带不了请求头的地方用
+    if (url === '/api/auth/url-token' && method === 'POST') {
+      return json(res, 200, { token: remoteAuth.signToken() });
+    }
+  }
+
   // ── 资产管理 / 命令行智能体（复用桌面版 IPC handler，见 ipc-bridge.js）────────
-  if (url.startsWith('/api/bridge/')) {
-    await ipcBridge.handle(req, res, url, method);
+  // 统一入口：/api/rpc 调功能、/api/events 收推送（旧的 /api/bridge/* 照旧可用）
+  if (url === '/api/rpc' || url === '/api/events' || url.startsWith('/api/bridge/')) {
+    const mapped = url === '/api/rpc' ? '/api/bridge/invoke' : (url === '/api/events' ? '/api/bridge/events' : url);
+    await ipcBridge.handle(req, res, mapped, method);
     return;
   }
 
@@ -881,88 +783,42 @@ async function handleRequest(req, res) {
 
   // 本地 SQLite 统计（Dashboard / Profile / 盘点页；与 gateway :11430 同源逻辑）
   if (method === 'GET' && url.startsWith('/api/local-stats')) {
-    const qs = new URL('http://x' + req.url).searchParams;
-    const days = Math.max(1, Math.min(365, parseInt(qs.get('days'), 10) || 1));
-    try { appsUsage.maybeSyncSessionTelemetry(localStats); } catch {}
-    const data = (localStats && typeof localStats.queryDashboard === 'function')
-      ? localStats.queryDashboard(days)
-      : {
-          total_calls: 0, total_tokens: 0, total_cost: 0,
-          tiers: { free: 0, p2p: 0, paid: 0 },
-          hourly: Array.from({ length: 24 }, (_, hour) => ({ hour, calls: 0, tokens: 0, cost_usd: 0, isNow: false })),
-          daily: [],
-          models: [], keys: [], providers: [], agent_sources: [],
-        };
-    // 按应用聚合（网关实时 + 会话补录），和桌面版 localStats:query 一样，盘点页的「应用用量」要用
-    try {
-      const apps = (listAppsWithDetected() || []).filter(a => !a.draft && !a._virtual_apikey);
-      data.app_usage = apps.map(app => {
-        const st = localStats.queryAppStatsInPeriod({
-          appId: app.id,
-          apiKey: app.api_key,
-          dataSources: appsUsage.resolveAppDataSources(app),
-          days,
-        });
-        return { id: app.id, name: app.name, icon: app.icon || '🔧', agent_id: app.agent_id || app.preset_id || null, calls: st.calls, tokens: st.tokens, proxyCalls: st.proxyCalls, sessionCalls: st.sessionCalls, cost: st.cost || 0, providers: st.providers || {}, routes: st.routes || [] };
-      }).filter(a => a.calls > 0).sort((a, b) => b.calls - a.calls);
-    } catch { data.app_usage = data.app_usage || []; }
-    return json(res, 200, data);
+    return json(res, 200, await ipcBridge.call('localStats:query', Math.max(1, Math.min(365, parseInt(new URL('http://x' + req.url).searchParams.get('days'), 10) || 1))));
   }
 
   if (method === 'GET' && url.startsWith('/api/model-provider-latency')) {
-    const qs = new URL('http://x' + req.url).searchParams;
-    const days = Math.max(1, Math.min(365, parseInt(qs.get('days'), 10) || 7));
-    try {
-      const since = localStats.sinceTsForDays(days);
-      return json(res, 200, localStats.queryModelProviderLatency(since));
-    } catch {
-      return json(res, 200, {});
-    }
+    return json(res, 200, await ipcBridge.call('localStats:modelLatency', Math.max(1, Math.min(365, parseInt(new URL('http://x' + req.url).searchParams.get('days'), 10) || 7))));
   }
 
   // 压缩比统计（盘点页 / Dashboard；与 local-gateway :11430 同源）
   if (method === 'GET' && url.startsWith('/api/compression-stats')) {
-    const qs = new URL('http://x' + req.url).searchParams;
-    const days = Math.max(1, Math.min(365, parseInt(qs.get('days'), 10) || 1));
-    let summary = { count: 0, before: 0, after: 0, saved: 0, ratio: 0, saved_usd: 0, models: [] };
-    try {
-      let rates = null;
-      if (localStats?.sinceTsForDays && localStats?.queryGatewayInputCostRate) {
-        rates = localStats.queryGatewayInputCostRate(localStats.sinceTsForDays(days));
-      }
-      summary = compressionReport.readCompressionSummary(days, rates);
-    } catch {}
-    return json(res, 200, summary);
+    return json(res, 200, await ipcBridge.call('localStats:compression', Math.max(1, Math.min(365, parseInt(new URL('http://x' + req.url).searchParams.get('days'), 10) || 1))));
   }
 
   if (method === 'POST' && url === '/api/gateway/restart') {
-    _gateway.restart();
+    await ipcBridge.call('gateway:restart');
     return json(res, 200, { ok: true });
   }
 
   if (method === 'POST' && url === '/api/gateway/test-provider') {
     const body = await parseBody(req, res);
     if (body === null) return;
-    const result = await testProvider(body);
-    return json(res, 200, result);
+    return json(res, 200, await ipcBridge.call('gateway:testProvider', body));
   }
 
   // ── Agent config routes ─────────────────────────────────────────────────────
 
   if (method === 'GET' && url === '/api/config') {
-    return json(res, 200, readAgentConfig() || {});
+    return json(res, 200, (await ipcBridge.call('config:read')) || {});
   }
 
   if (method === 'POST' && url === '/api/config') {
     const body = await parseBody(req, res);
     if (body === null) return;
-    const existing = readAgentConfig() || {};
-    const merged = { ...existing, ...body };
+    // 旧接口是合并写；新的 config:write 是整份写
+    const merged = { ...(readAgentConfig() || {}), ...body };
     if (Array.isArray(body.providers)) merged.providers = body.providers;
-    writeAgentConfig(merged);
-    syncAgentProviderModelsFromAccounts();
-    try { syncGateway(readLocalConfig() || {}); } catch {}
-    return json(res, 200, { ok: true });
+    return json(res, 200, await ipcBridge.call('config:write', merged));
   }
 
   if (method === 'GET' && url === '/api/provider-catalog') {
@@ -1006,19 +862,13 @@ async function handleRequest(req, res) {
   // ── Local config routes ─────────────────────────────────────────────────────
 
   if (method === 'GET' && url === '/api/local-config') {
-    return json(res, 200, readLocalConfig() || {});
+    return json(res, 200, await ipcBridge.call('localConfig:get'));
   }
 
   if (method === 'POST' && url === '/api/local-config/cloud-config') {
     const body = await parseBody(req, res);
     if (body === null) return;
-    const lc = readLocalConfig() || { scene_routes: [], local_keys: [] };
-    lc.cloud_config = { url: body.url || '', token: body.token || '' };
-    writeLocalConfig(lc);
-    syncGateway(lc);
-    refreshGatewayPeerModels(_gateway, readLocalConfig, defaultServerUrlFromEnv, readAgentConfig).catch(() => {});
-    scheduleCatalogSync(req);
-    return json(res, 200, { ok: true });
+    return json(res, 200, await ipcBridge.call('localConfig:setCloudConfig', { url: body.url || '', token: body.token || '' }));
   }
 
   // 登录态同步：供 CLI 网关进程获知用户 JWT（心跳 / 用量上报）
@@ -1268,123 +1118,39 @@ async function handleRequest(req, res) {
 
   // ── Scene routes ────────────────────────────────────────────────────────────
 
+  // 路由、密钥：旧接口转到 localConfig:* handler（与桌面版同一份）
   if (method === 'POST' && url === '/api/local-config/routes') {
     const body = await parseBody(req, res);
     if (body === null) return;
-    const lc = readLocalConfig() || { scene_routes: [], local_keys: [] };
-    if (!lc.scene_routes) lc.scene_routes = [];
-    const key = String(body.model_key || '').trim();
-    if (key) {
-      const idx = lc.scene_routes.findIndex((r) => r && r.model_key === key);
-      if (idx !== -1) {
-        lc.scene_routes[idx] = Object.assign({}, lc.scene_routes[idx], {
-          scene_name: body.scene_name || lc.scene_routes[idx].scene_name,
-          icon: body.icon || lc.scene_routes[idx].icon,
-          steps: body.steps === undefined ? lc.scene_routes[idx].steps : (body.steps || []),
-          rules: body.rules === undefined ? lc.scene_routes[idx].rules : (body.rules || null),
-          flow: body.flow === undefined ? lc.scene_routes[idx].flow : (body.flow || null),
-          list_route: body.list_route === undefined ? !!lc.scene_routes[idx].list_route : !!body.list_route,
-          user_owned: true,
-        });
-        writeLocalConfig(lc);
-        syncGateway(lc);
-        return json(res, 200, lc.scene_routes[idx]);
-      }
-    }
-    const route = {
-      id: rndHex(8),
-      scene_name: body.scene_name || '',
-      icon: body.icon || '\u{1F500}',
-      steps: body.steps || [],
-      rules: body.rules || null,
-      flow: body.flow || null,
-      model_key: key || ('llm-router-' + rndHex(6)),
-      list_route: !!body.list_route,
-      user_owned: true,
-      created_at: new Date().toISOString(),
-    };
-    lc.scene_routes.push(route);
-    writeLocalConfig(lc);
-    syncGateway(lc);
-    return json(res, 200, route);
+    return json(res, 200, await ipcBridge.call('localConfig:createSceneRoute', body));
   }
 
   const routeUpdateMatch = url.match(/^\/api\/local-config\/routes\/([^/]+)$/);
-  if (routeUpdateMatch) {
-    const id = routeUpdateMatch[1];
-
-    if (method === 'PUT') {
-      const body = await parseBody(req, res);
-      if (body === null) return;
-      const lc = readLocalConfig() || { scene_routes: [], local_keys: [] };
-      const idx = (lc.scene_routes || []).findIndex((r) => r.id === id);
-      if (idx === -1) return json(res, 404, { error: 'not found' });
-      lc.scene_routes[idx] = Object.assign({}, lc.scene_routes[idx], {
-        scene_name: body.scene_name,
-        icon: body.icon,
-        steps: body.steps,
-        ...(body.rules !== undefined ? { rules: body.rules || null } : {}),
-        ...(body.flow !== undefined ? { flow: body.flow || null } : {}),
-        ...(body.list_route !== undefined ? { list_route: !!body.list_route } : {}),
-      });
-      writeLocalConfig(lc);
-      syncGateway(lc);
-      return json(res, 200, lc.scene_routes[idx]);
-    }
-
-    if (method === 'DELETE') {
-      const lc = readLocalConfig() || { scene_routes: [], local_keys: [] };
-      lc.scene_routes = (lc.scene_routes || []).filter((r) => r.id !== id);
-      writeLocalConfig(lc);
-      syncGateway(lc);
-      return json(res, 200, { ok: true });
-    }
+  if (routeUpdateMatch && method === 'PUT') {
+    const body = await parseBody(req, res);
+    if (body === null) return;
+    const r = await ipcBridge.call('localConfig:updateSceneRoute', { ...body, id: routeUpdateMatch[1] });
+    return r ? json(res, 200, r) : json(res, 404, { error: 'not found' });
   }
-
-  // ── Local keys ──────────────────────────────────────────────────────────────
+  if (routeUpdateMatch && method === 'DELETE') {
+    return json(res, 200, await ipcBridge.call('localConfig:deleteSceneRoute', routeUpdateMatch[1]));
+  }
 
   if (method === 'POST' && url === '/api/local-config/keys') {
     const body = await parseBody(req, res);
     if (body === null) return;
-    const lc = readLocalConfig() || { scene_routes: [], local_keys: [] };
-    if (!lc.local_keys) lc.local_keys = [];
-    const key = {
-      id: rndHex(8),
-      key: 'sk-local-' + rndHex(16),
-      note: body.note || '',
-      model_key: null,
-      created_at: new Date().toISOString(),
-    };
-    lc.local_keys.push(key);
-    writeLocalConfig(lc);
-    syncGateway(lc);
-    return json(res, 200, key);
+    return json(res, 200, await ipcBridge.call('localConfig:createKey', { note: body.note || '' }));
   }
 
   const keyMatch = url.match(/^\/api\/local-config\/keys\/([^/]+)(\/bind)?$/);
-  if (keyMatch) {
-    const id   = keyMatch[1];
-    const bind = !!keyMatch[2];
-
-    if (method === 'DELETE' && !bind) {
-      const lc = readLocalConfig() || { scene_routes: [], local_keys: [] };
-      lc.local_keys = (lc.local_keys || []).filter((k) => k.id !== id);
-      writeLocalConfig(lc);
-      syncGateway(lc);
-      return json(res, 200, { ok: true });
-    }
-
-    if (method === 'POST' && bind) {
-      const body = await parseBody(req, res);
-      if (body === null) return;
-      const lc = readLocalConfig() || { scene_routes: [], local_keys: [] };
-      const key = (lc.local_keys || []).find((k) => k.id === id);
-      if (!key) return json(res, 404, { error: 'not found' });
-      key.model_key = body.model_key || null;
-      writeLocalConfig(lc);
-      syncGateway(lc);
-      return json(res, 200, key);
-    }
+  if (keyMatch && method === 'DELETE' && !keyMatch[2]) {
+    return json(res, 200, await ipcBridge.call('localConfig:deleteKey', keyMatch[1]));
+  }
+  if (keyMatch && method === 'POST' && keyMatch[2]) {
+    const body = await parseBody(req, res);
+    if (body === null) return;
+    const k = await ipcBridge.call('localConfig:bindKey', { id: keyMatch[1], model_key: body.model_key || null });
+    return k ? json(res, 200, k) : json(res, 404, { error: 'not found' });
   }
 
   // ── Static file serving (SPA) ───────────────────────────────────────────────

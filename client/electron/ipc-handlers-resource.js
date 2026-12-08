@@ -29,6 +29,13 @@ const PREVIEW_TEXT_EXTS = new Set([
   '.kt', '.swift', '.rb', '.php', '.c', '.h', '.cpp', '.hpp', '.vue', '.svelte',
 ]);
 const PREVIEW_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico']);
+// 前端不在本机时按地址显示（/api/fs），不把文件内容塞进返回值
+const PREVIEW_URL_KINDS = [
+  ['image', PREVIEW_IMAGE_EXTS],
+  ['video', new Set(['.mp4', '.m4v', '.mov', '.webm'])],
+  ['audio', new Set(['.mp3', '.m4a', '.aac', '.wav', '.ogg', '.flac'])],
+  ['pdf', new Set(['.pdf'])],
+];
 const IMAGE_MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
   '.webp': 'image/webp', '.bmp': 'image/bmp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
@@ -530,7 +537,8 @@ function registerResourceHandlers() {
    * - Markdown / 文本 / 图片 → 读入内容
    * - 其它 → unsupported（前端回退系统打开）
    */
-  ipcMain.handle('resource:previewFile', async (_event, { targetPath } = {}) => {
+  // inline=false：图片、视频、音频、PDF 只回元数据，前端用 /api/fs 地址显示（远程连接时用）
+  ipcMain.handle('resource:previewFile', async (_event, { targetPath, inline = true } = {}) => {
     if (!targetPath || typeof targetPath !== 'string') {
       return { success: false, error: 'missing_path' };
     }
@@ -586,6 +594,11 @@ function registerResourceHandlers() {
 
       const ext = path.extname(resolved).toLowerCase();
       const size = st.size;
+
+      if (inline === false) {
+        const hit = PREVIEW_URL_KINDS.find(([, exts]) => exts.has(ext));
+        if (hit) return { success: true, kind: hit[0], path: resolved, name, parent, size, byUrl: true };
+      }
 
       if (PREVIEW_IMAGE_EXTS.has(ext)) {
         if (size > PREVIEW_IMAGE_MAX) {

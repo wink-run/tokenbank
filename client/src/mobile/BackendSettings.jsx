@@ -37,6 +37,7 @@ function MyDevices({ embedded, current }) {
   const [devices, setDevices] = useState(null);
   const [busy, setBusy] = useState('');
   const [errId, setErrId] = useState('');
+  const [errCode, setErrCode] = useState('unreachable_all');
 
   useEffect(() => {
     if (!token) return undefined;
@@ -65,6 +66,9 @@ function MyDevices({ embedded, current }) {
       const results = await Promise.all(d.admin_urls.map((u) => probeBackend(u, { timeoutMs: 5000 })));
       const hit = results.find((r) => r.ok);
       if (hit) { switchTo(hit.url, embedded, d.name || ''); return; }
+      // 连上了但不让进（没登录 / 别的账号）比「连不上」更有用
+      const authErr = results.map((r) => r.error).find((e) => ['backend_not_signed_in', 'wrong_account', 'auth_required'].includes(e));
+      setErrCode(authErr || 'unreachable_all');
       setErrId(d.id);
     } catch {
       setErrId(d.id);
@@ -92,7 +96,7 @@ function MyDevices({ embedded, current }) {
                 <div className="text-[12px] text-zinc-500 dark:text-zinc-400 truncate">
                   {d.online ? t('mobile.backend.online') : t('mobile.backend.offline')} · {detail}
                 </div>
-                {errId === d.id && <div className="mt-0.5 text-[12px] text-red-600">{t('mobile.backend.err.unreachable_all')}</div>}
+                {errId === d.id && <div className="mt-0.5 text-[12px] text-red-600">{t(`mobile.backend.err.${errCode}`)}</div>}
               </div>
               <span className="shrink-0 text-[13px] text-zinc-400">
                 {busy === d.id ? t('mobile.backend.connecting') : inUse ? t('mobile.backend.inUse') : canConnect ? t('mobile.backend.connect') : ''}
