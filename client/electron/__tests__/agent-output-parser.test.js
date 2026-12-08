@@ -801,4 +801,18 @@ assert.ok(cursorAssist.some(s => s.stepType === 'output' && s.content.includes('
   assert.equal(extractCliSessionId(raw, 'pi'), '11111111-2222-4333-8444-555555555555');
 }
 
+// Codex 最终回复只要正文：MCP 工具调用（开始、完成各一条）不拼进回复，只在步骤里
+{
+  const { summarizeAgentStdout } = require('../agent-output-parser');
+  const item = { id: 'item_mcp2', type: 'mcp_tool_call', server: 'tokenbank', tool: 'search', arguments: { query: '太阳雨 新闻' } };
+  const raw = [
+    { type: 'item.started', item: { ...item, status: 'in_progress' } },
+    { type: 'item.completed', item: { ...item, status: 'completed', result: { content: [{ type: 'text', text: 'hits' }] } } },
+    { type: 'item.completed', item: { id: 'msg1', type: 'agent_message', text: '搜到了，整理如下' } },
+  ].map(e => JSON.stringify(e)).join('\n');
+  const out = summarizeAgentStdout(raw, 'codex');
+  assert.strictEqual(out, '搜到了，整理如下');
+  assert.ok(!out.includes('[工具'));
+}
+
 console.log('agent-output-parser.test.js OK');

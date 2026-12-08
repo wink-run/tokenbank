@@ -1738,10 +1738,12 @@ function summarizeAgentStdout(rawStdout, agentId = 'claude-code') {
 
   const lines = String(rawStdout || '').split('\n');
   const parts = [];
+  const outputs = [];
   for (const line of lines) {
     for (const step of parseAgentOutputLine(line, agentId)) {
       if (step.stepType === 'output' && step.content?.trim()) {
         parts.push(step.content.trim());
+        outputs.push(step.content.trim());
       } else if (step.stepType === 'tool_call' && step.content) {
         parts.push(`[工具 ${step.tool_name || 'call'}]\n${step.content}`);
       } else if (step.stepType === 'system_event' && step.content) {
@@ -1749,6 +1751,8 @@ function summarizeAgentStdout(rawStdout, agentId = 'claude-code') {
       }
     }
   }
+  // 最终回复只要正文：工具调用、系统事件在过程步骤里看（codex 一次调用会有开始/完成两条，拼进来还会重复）
+  if (outputs.length) return outputs.join('\n\n');
   const summary = parts.join('\n\n').trim();
   if (summary) return summary;
 
