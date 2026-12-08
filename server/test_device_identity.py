@@ -66,3 +66,15 @@ def test_same_name_same_family_is_one_device_even_without_platform():
     ]
     assert pick_existing_device_id(rows, "macmini", "") == "dev-e3c7"
     assert duplicate_ids(rows) == {"dev-e3c7": ["dev-cc4da"]}
+    # 领证书补上的记录没有系统，和后来报了 macOS 的是同一台
+    assert duplicate_ids([
+        {"id": "dev-cc4da", "name": "macmini", "platform": "macOS"},
+        {"id": "dev-e3c7", "name": "macmini", "platform": ""},
+        {"id": "dev-98e9", "name": "49gateway", "platform": "Linux 6.8.0-49-generic · x64"},
+    ]) == {"dev-cc4da": ["dev-e3c7"]}
+    # 同名但一台 Mac、一台 Linux，空系统的那条不并到任何一边
+    assert duplicate_ids([
+        {"id": "dev-a", "name": "box", "platform": "macOS"},
+        {"id": "dev-b", "name": "box", "platform": ""},
+        {"id": "dev-c", "name": "box", "platform": "Linux · x64"},
+    ]) == {}

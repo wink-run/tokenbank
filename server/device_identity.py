@@ -79,19 +79,37 @@ def pick_existing_device_id(rows, name: str, platform: str) -> str | None:
 def duplicate_ids(rows) -> dict:
     """同一台电脑多出来的设备号。rows 按创建时间从早到晚。
 
-    留下最早的那条。占位名不并。返回 {留下的 id: [要删的 id, ...]}。
+    留下最早的那条。占位名不并。没报系统的，只要同名且没有另一种系统，就算这一台。
+    返回 {留下的 id: [要删的 id, ...]}。
     """
-    groups: dict[tuple, list] = {}
+    by_name: dict[str, list] = {}
     for r in rows or []:
         key = device_identity_key(r.get("name") or "", r.get("platform") or "")
         if not key or not r.get("id"):
             continue
-        groups.setdefault(key, []).append(r.get("id"))
+        by_name.setdefault(key[0], []).append(r)
     out = {}
-    for ids in groups.values():
-        if len(ids) < 2:
+    for group in by_name.values():
+        families = []
+        for r in group:
+            fam = os_family(r.get("platform") or "")
+            if fam and fam not in families:
+                families.append(fam)
+        if len(families) > 1:
+            # 系统不同是两台，空系统不并进去。同一种系统里多出来的号仍清掉。
+            buckets: dict[str, list] = {}
+            for r in group:
+                fam = os_family(r.get("platform") or "")
+                if not fam:
+                    continue
+                buckets.setdefault(fam, []).append(r["id"])
+            for ids in buckets.values():
+                if len(ids) >= 2:
+                    out[ids[0]] = ids[1:]
             continue
-        out[ids[0]] = ids[1:]
+        ids = [r["id"] for r in group]
+        if len(ids) >= 2:
+            out[ids[0]] = ids[1:]
     return out
 
 

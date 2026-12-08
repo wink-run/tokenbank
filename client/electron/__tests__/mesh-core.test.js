@@ -29,6 +29,16 @@ test('地址簿按账号里的设备列：同一台的另一个设备号并进�
   assert.equal(book.find((d) => d.name === 'macmini').device_id, 'dev-cc4da');
 });
 
+test('地址簿：没报系统的同名设备并进报了 macOS 的那条，本机的另一个号不列', () => {
+  const book = glue._internal.buildAddressBook([
+    { id: 'dev-e3c7', name: 'macmini', platform: '', online: 1 },
+    { id: 'dev-04b4', name: 'macbookair', platform: '', online: 1 },
+    { id: 'dev-self', name: 'macbookair', platform: 'macOS', online: 1 },
+    { id: 'dev-cc4da', name: 'macmini', platform: 'macOS', online: 1 },
+  ], [], { selfId: 'dev-self' });
+  assert.deepEqual(book.map((d) => d.device_id), ['dev-cc4da']);
+});
+
 test('identity: 吊销后换一把密钥，旧的留底，下次读到的是新的', () => {
   const fs = require('fs');
   const os = require('os');

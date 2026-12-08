@@ -15,7 +15,7 @@ import { getReportedDeviceId, requestAccountsHeartbeat } from '../hooks/useDevic
 import { renameDevice, deviceNameError } from '../api/deviceName';
 import SelfDeviceSettings from '../components/SelfDeviceSettings';
 import DeviceConnectionMap, { DeviceConnectionMapLoading } from '../components/DeviceConnectionMap';
-import { reconnectDevices, useMeshDevices } from '../api/meshDevices';
+import { reconnectDevices, resetMesh, cleanupMesh, useMeshDevices } from '../api/meshDevices';
 import { isAppIcon, appIconSvg } from '../lib/appIcons';
 
 /** 从云端拉取各设备聚合盘点；失败时回退本机数据，并合并订阅折算 + 按量费用 */
@@ -784,10 +784,13 @@ function DevicesSection() {
   async function refreshDevices() {
     setRefreshing(true);
     setTick((n) => n + 1);
-    // 先重连没握上手的设备，再重画。云端慢就先把页面更新出来，重连在后台继续
+    // 一次做完：清掉重复设备号、换一把密钥重新入网、再拨还没握上手的
+    try { await cleanupMesh(); } catch { /* 没登录或云端还没这个接口时，继续刷新 */ }
+    try { await resetMesh(); } catch { /* 重置失败仍重连、重画 */ }
     const reconnect = reconnectDevices().catch(() => {});
     try { await Promise.race([reconnect, new Promise((r) => setTimeout(r, 8000))]); } catch { /* 重连失败时仍刷新画面 */ }
     try { await mesh.refresh(); } catch { /* 连接图下次轮询再补 */ }
+    setTick((n) => n + 1);
     setRefreshing(false);
   }
 
@@ -795,7 +798,7 @@ function DevicesSection() {
     <section id="devices" className={`${PROFILE_CARD} p-5 space-y-3 scroll-mt-3`}>
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('profile.devicesTitle')}</h2>
-        <button type="button" onClick={refreshDevices} disabled={refreshing}
+        <button type="button" onClick={refreshDevices} disabled={refreshing} title={t('profile.devicesRefreshHint')}
           className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">
           {refreshing ? t('profile.devicesRefreshing') : t('profile.devicesRefresh')}
         </button>
@@ -803,7 +806,7 @@ function DevicesSection() {
       {/* 本机：批准新设备、设备网络、接活、开放模型、中转、工作区 */}
       <div className="tb-soft-tile rounded-xl px-3 py-3 space-y-2">
         <p className="m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t('profile.thisDeviceSettings')}</p>
-        <SelfDeviceSettings />
+        <SelfDeviceSettings reloadToken={tick} />
       </div>
       {/* 账号设备还在拉：连接图的位置先显示加载，避免空白一下再冒出来 */}
       {devices === null && (

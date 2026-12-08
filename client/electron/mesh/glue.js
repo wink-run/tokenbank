@@ -295,34 +295,50 @@ function buildAddressBook(accountDevices, peers, { selfId } = {}) {
   const rows = [];
   const byId = new Map();
   const self = (accountDevices || []).find((d) => String(d.id || d.device_id || '') === String(selfId || ''));
-  const selfKey = self ? machineKey(self.name, self.platform, self.id || self.device_id) : '';
 
-  function machineKey(name, platform, deviceId) {
+  /** 同名，且系统相同或有一边没报系统。占位名只认设备号。 */
+  function sameComputer(name, platform, deviceId, otherName, otherPlatform, otherId) {
     const n = normDeviceName(name);
-    if (!n || PLACEHOLDER_NAMES.has(n)) return `id:${deviceId || n}`;
-    return `${n}\0${platformFamily(platform)}`;
+    const other = normDeviceName(otherName);
+    if (!n || !other || PLACEHOLDER_NAMES.has(n) || PLACEHOLDER_NAMES.has(other)) {
+      return String(deviceId || '') === String(otherId || '');
+    }
+    if (n !== other) return false;
+    const a = platformFamily(platform);
+    const b = platformFamily(otherPlatform);
+    return !a || !b || a === b;
   }
 
   function attach(name, deviceId, platform, online) {
     const id = String(deviceId || '');
     const n = normDeviceName(name);
-    if (!id || id === String(selfId || '') || (selfKey && machineKey(name, platform, id) === selfKey)) return;
+    const fam = platformFamily(platform);
+    if (!id || id === String(selfId || '')) return;
+    if (self && sameComputer(name, platform, id, self.name, self.platform, self.id || self.device_id)) return;
     if (byId.has(id)) return;
-    const key = machineKey(name, platform, id);
-    // 没报系统时，同名只有一行就并进去（设备网络的名单常常没有系统）
-    let row = rows.find((r) => r.key === key);
-    if (!row && !platformFamily(platform) && n && !PLACEHOLDER_NAMES.has(n)) {
+    // 同名且系统是一类（或一边没报）就并进已有的一行，不管谁先出现
+    let row = null;
+    if (n && !PLACEHOLDER_NAMES.has(n)) {
       const named = rows.filter((r) => normDeviceName(r.name) === n);
-      if (named.length === 1) row = named[0];
+      const families = new Set(named.map((r) => r.family).filter(Boolean));
+      if (!fam) {
+        if (named.length && families.size <= 1) row = named[0];
+      } else if (!families.size || (families.size === 1 && families.has(fam))) {
+        row = named.find((r) => !r.family || r.family === fam) || null;
+      }
     }
     if (!row) {
-      row = { key, name: String(name || '').trim(), device_id: id, online: !!online };
+      row = { family: fam, name: String(name || '').trim(), device_id: id, online: !!online };
       rows.push(row);
-    } else if (online && !row.online) {
-      // 卡片上是在线的那条设备号，地址簿跟它用同一个
-      row.device_id = id;
-      row.online = true;
-      if (name) row.name = String(name).trim();
+    } else {
+      const hadFamily = !!row.family;
+      if (fam) row.family = fam;
+      // 原来没报系统、这条报了：用这条的设备号。只有新的在线、旧的不在线时也换过去
+      if ((fam && !hadFamily) || (online && !row.online)) {
+        row.device_id = id;
+        row.online = row.online || !!online;
+        if (name) row.name = String(name).trim();
+      }
     }
     byId.set(id, row);
   }

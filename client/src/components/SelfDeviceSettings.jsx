@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useLang } from '../store/lang';
 import { useAuth } from '../store';
-import { getSelfSettings, updateSelfSettings, removeWorkspace, useMeshDevices, decidePendingDevice, resetMesh, cleanupMesh } from '../api/meshDevices';
+import { getSelfSettings, updateSelfSettings, removeWorkspace, useMeshDevices, decidePendingDevice } from '../api/meshDevices';
 
 function Toggle({ on, disabled, onChange, label, hint }) {
   return (
@@ -111,20 +111,19 @@ function RelayControls({ s, mesh, busy, t, run }) {
   );
 }
 
-export default function SelfDeviceSettings() {
+export default function SelfDeviceSettings({ reloadToken = 0 }) {
   const { t } = useLang();
   const { user } = useAuth();
   const [s, setS] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const [note, setNote] = useState('');
   const [wsOpen, setWsOpen] = useState(false);
   const [bookOpen, setBookOpen] = useState(false);
   const [pathDraft, setPathDraft] = useState('');
   const mesh = useMeshDevices();
 
   const load = useCallback(async () => { setS(await getSelfSettings()); }, []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, reloadToken]);
   // 打开或保存之后，输入框跟当前默认目录，改的是这一条而不是再加一条
   useEffect(() => {
     if (!s?.enabled) return;
@@ -133,7 +132,7 @@ export default function SelfDeviceSettings() {
   }, [s]);
 
   const run = async (fn) => {
-    setBusy(true); setErr(''); setNote('');
+    setBusy(true); setErr('');
     try { setS(await fn()); return true; } catch (e) { setErr(e.message || String(e)); return false; }
     finally { setBusy(false); mesh.refresh(); }
   };
@@ -197,22 +196,6 @@ export default function SelfDeviceSettings() {
         ) : syncText ? (
           <span className={`text-[11px] ${cloud.connected && cloud.error ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-400 dark:text-zinc-500'}`}>{syncText}</span>
         ) : null}
-        <button type="button" disabled={busy} title={t('mesh.settings.resetHint')}
-          onClick={() => run(() => resetMesh())}
-          className="text-[11px] text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:underline disabled:opacity-50">
-          {t('mesh.settings.reset')}
-        </button>
-        <button type="button" disabled={busy} title={t('mesh.settings.cleanupHint')}
-          onClick={() => run(async () => {
-            const next = await cleanupMesh();
-            const n = Array.isArray(next?.removed) ? next.removed.length : 0;
-            setNote(t('mesh.settings.cleanupOk', { n }));
-            return next;
-          })}
-          className="text-[11px] text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:underline disabled:opacity-50">
-          {t('mesh.settings.cleanup')}
-        </button>
-        {note && <span className="text-[11px] text-emerald-600 dark:text-emerald-400">{note}</span>}
         {err && <span className="text-[11px] text-red-500">{err}</span>}
       </div>
       {bookOpen && cloud.last_sync && !cloud.error && (
