@@ -286,6 +286,15 @@ function dirIsSpawnable(dir) {
 }
 
 /** 选一个子进程能 getcwd 的目录：优先用户工作区，否则 home / tmp */
+/** 本机默认工作区：设备设置里的默认工作区，没配就是 ~/.tokenbank/mesh-workspaces/default */
+function defaultWorkingDir() {
+  try {
+    const dir = require('./mesh/glue').resolveWorkspace('');
+    if (dirIsSpawnable(dir)) return dir;
+  } catch { /* 默认工作区没配好或目录没了 */ }
+  try { return require('./mesh/workspaces').ensureBuiltinDefault(); } catch { return os.homedir(); }
+}
+
 function safeAgentCwd(preferred) {
   let procCwd = null;
   try { procCwd = process.cwd(); } catch { /* ignore */ }
@@ -1049,6 +1058,11 @@ class AgentExecutor extends EventEmitter {
         }
       } catch { /* 找不到上一轮就当新任务 */ }
     }
+    // 没指定目录：在本机默认工作区里执行（桌面版、Docker 版一样）。
+    // 指定的目录这台设备上没有（例如别处带来的路径）：也改用默认工作区，否则 Codex 这类带 --cd 的命令行一启动就退出
+    const requestedDir = String(options.workingDir || '').trim();
+    const missingDir = requestedDir && !dirIsSpawnable(requestedDir) ? requestedDir : '';
+    if (!requestedDir || missingDir) options = { ...options, workingDir: defaultWorkingDir() };
     const { workingDir = process.cwd(), assistantId, mcpProfile, mode = 'direct', mainAgentId } = options;
 
     // 创建任务记录
@@ -1100,6 +1114,14 @@ class AgentExecutor extends EventEmitter {
       sessionInstanceId: options.sessionInstanceId || null,
       clientId: options.clientId || null,
     });
+    if (missingDir) {
+      try {
+        this._emitSingleStep(taskId, -1, {
+          stepType: 'system_event',
+          content: `这台设备上没有目录 ${missingDir}，改在 ${workingDir} 里执行`,
+        }, null);
+      } catch { /* 只是说明 */ }
+    }
 
     // 智能体路由的一轮：建团队（返工轮次归原团队），后台跟到结束再验收
     if (mode === 'orchestrator' && options.agentRouteId) {
@@ -1108,7 +1130,7 @@ class AgentExecutor extends EventEmitter {
       }
     }
 
-    return { taskId };
+    return { taskId, workingDir };
   }
 
   /**

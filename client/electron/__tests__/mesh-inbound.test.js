@@ -14,7 +14,7 @@ function memoryDb() {
     CREATE TABLE agent_tasks (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, prompt TEXT NOT NULL, context TEXT,
       status TEXT NOT NULL, result TEXT, error TEXT, created_at INTEGER NOT NULL, started_at INTEGER, completed_at INTEGER);
     CREATE TABLE agent_task_steps (id TEXT PRIMARY KEY, task_id TEXT, step_number INTEGER, step_type TEXT, content TEXT,
-      tool_name TEXT, tool_use_id TEXT, is_error INTEGER, created_at INTEGER);
+      tool_name TEXT, tool_use_id TEXT, is_error INTEGER, status TEXT, created_at INTEGER);
     CREATE TABLE agent_modified_files (task_id TEXT, path TEXT);
   `);
   return db;
@@ -118,4 +118,28 @@ test('本机点「停止」：只停本机发起的；其他设备派来的（�
   } finally {
     executor._killProcess = origKill;
   }
+}));
+
+test('手机连到电脑发的任务带着 Docker 的 /workspace：本机没有这个目录就改用默认工作区，并写一步说明', () => withExecutor(async (db) => {
+  const missing = '/workspace-not-here-' + Date.now();
+  const { taskId } = await executor.execute('codex', 'Hi', { mode: 'direct', workingDir: missing, sessionKey: 'ios:codex:s_1' });
+  const st = await executor.getTaskStatus(taskId);
+  assert.notStrictEqual(st.context.workingDir, missing);
+  assert.ok(require('fs').statSync(st.context.workingDir).isDirectory());
+  const note = db.prepare("SELECT content FROM agent_task_steps WHERE task_id = ? AND step_type = 'system_event'").get(taskId);
+  assert.ok(note && note.content.includes(missing), '有一步说明换了目录');
+
+  // 目录在：照用，不写说明
+  const here = require('os').tmpdir();
+  const { taskId: t2 } = await executor.execute('codex', 'Hi', { mode: 'direct', workingDir: here });
+  assert.strictEqual((await executor.getTaskStatus(t2)).context.workingDir, here);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM agent_task_steps WHERE task_id = ?').get(t2).n, 0);
+}));
+
+test('没传工作目录：在默认工作区里执行，并把用的目录交回给调用方', () => withExecutor(async () => {
+  const r = await executor.execute('codex', 'Hi', { mode: 'direct', sessionKey: 'ios:codex:s_2' });
+  const st = await executor.getTaskStatus(r.taskId);
+  assert.ok(r.workingDir);
+  assert.strictEqual(st.context.workingDir, r.workingDir);
+  assert.ok(require('fs').statSync(r.workingDir).isDirectory());
 }));

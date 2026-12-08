@@ -387,14 +387,14 @@ function runOwn(key, msgId, agent, prompt, sessionId, payload = {}) {
           mainAgentId: agent.mainAgentId,
           agentRouteId: agent.route.id,
           mcpProfile: 'development',
-          workingDir: workingDir || '/workspace',
+          workingDir: workingDir || undefined,
           sessionKey,
           images: payload.images,
           files: payload.files,
         } : {
           mode: 'direct',
-          // 本机的命令行智能体要工作目录；别的设备上的用那台的默认目录
-          workingDir: raw.mesh ? undefined : (workingDir || '/workspace'),
+          // 没选过目录就不传，执行的那台用自己的默认工作区
+          workingDir: raw.mesh ? undefined : (workingDir || undefined),
           sessionKey,
           images: payload.images,
           files: payload.files,

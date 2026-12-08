@@ -145,7 +145,7 @@ services:
       - gateway_home:/data
       - ./gateway-data:/data/.llm-agent          # 配置；local-config.json 首次启动自动创建
       - ./gateway-data/tokenbank:/data/.tokenbank # 请求记录 / 用量库，重启容器后保留
-      - ./workspace:/workspace                   # 智能体默认工作目录：放要处理的项目
+      - ./workspace:/workspace                   # 放要处理的项目，游乐场里选它当工作目录；没选时在默认工作区（~/.tokenbank/mesh-workspaces/default）里执行
     environment:
       - HOME=/data
       - NODE_ENV=production

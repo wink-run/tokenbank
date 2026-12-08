@@ -493,7 +493,7 @@ export function mergeTaskIntoStore(status) {
     const restoredSteps = preferRicherSteps(steps, fallback);
     patchStoreSession(key, {
       conversationTurns: turns,
-      currentUserPrompt: status.prompt || prev.currentUserPrompt || fromArchive?.user || '',
+      currentUserPrompt: displayPromptOf(status.prompt) || prev.currentUserPrompt || fromArchive?.user || '',
       currentUserImages: (prev.currentUserImages || []).length
         ? prev.currentUserImages
         : (fromArchive?.images || []),
@@ -521,7 +521,7 @@ export function mergeTaskIntoStore(status) {
 
   if (status.prompt || (prev.currentUserImages || []).length) {
     archiveCompletedTurn(key, {
-      user: status.prompt || prev.currentUserPrompt || uiT('debug.agent.imageOnlyPrompt'),
+      user: displayPromptOf(status.prompt) || prev.currentUserPrompt || uiT('debug.agent.imageOnlyPrompt'),
       images: prev.currentUserImages || [],
       steps: preferRicherSteps(steps, prev.taskSteps || []),
       result: status.result || null,
@@ -795,6 +795,18 @@ export function archiveCompletedTurn(sessionKey, turn) {
 }
 
 /** 统一工作目录字符串，避免尾斜杠导致续接失败 */
+/**
+ * 手机 App 续聊时把前面几轮压进一句（「Conversation so far: … User: 这次的话 Assistant:」）。
+ * 列表和气泡里只显示这一轮用户说的话。
+ */
+export function displayPromptOf(prompt) {
+  const s = String(prompt || '');
+  if (!s.startsWith('Conversation so far:')) return s;
+  const at = s.lastIndexOf('\n\nUser: ');
+  if (at < 0) return s;
+  return s.slice(at + '\n\nUser: '.length).replace(/\n\nAssistant:\s*$/, '').trim() || s;
+}
+
 export function normalizeWorkingDir(dir) {
   const s = String(dir || '').trim();
   if (!s) return '';
@@ -810,6 +822,21 @@ export function workingDirBasename(dir) {
 }
 
 /** 同工作目录下是否可续接 CLI 会话 */
+/**
+ * 游乐场这一轮交给执行端的目录。在我的其他设备上执行时不带本机目录：
+ * 那台设备只用下拉里选的工作区，没选就在它的默认工作区里跑（不按本机目录名去对）。
+ */
+export function execWorkingDirFor(agent, workDir) {
+  if (agent?.mesh) return undefined;
+  return normalizeWorkingDir(workDir) || undefined;
+}
+
+/** 这一轮接不接着上一轮的会话。其他设备上执行的不看本机目录，这场聊过就接着 */
+export function shouldContinueTurn(agent, sessionKey, workDir) {
+  if (agent?.mesh) return (getStoreSession(sessionKey).conversationTurns || []).length > 0;
+  return shouldContinueCliSession(sessionKey, workDir);
+}
+
 export function shouldContinueCliSession(sessionKey, workingDir) {
   const s = getStoreSession(sessionKey);
   const dir = normalizeWorkingDir(workingDir);

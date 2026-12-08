@@ -1,20 +1,10 @@
 // 别的设备发来、在本机执行的任务（我的其他设备派来的、手机 App 连过来发的）：
 // 在「历史会话」里按会话号归成一场，点开看完整过程（执行中的接着实时更新）
-import { closePendingToolSteps, isInboundSessionKey, isPhoneSessionKey, stepsFromTaskStatus } from './debug-agent-store.js';
+import { closePendingToolSteps, displayPromptOf, isInboundSessionKey, isPhoneSessionKey, stepsFromTaskStatus } from './debug-agent-store.js';
+
+export { displayPromptOf };
 
 const RUNNING = ['running', 'pending'];
-
-/**
- * 手机 App 续聊时把前面几轮压进一句（「Conversation so far: … User: 这次的话 Assistant:」）。
- * 列表和气泡里只显示这一轮用户说的话。
- */
-export function displayPromptOf(prompt) {
-  const s = String(prompt || '');
-  if (!s.startsWith('Conversation so far:')) return s;
-  const at = s.lastIndexOf('\n\nUser: ');
-  if (at < 0) return s;
-  return s.slice(at + '\n\nUser: '.length).replace(/\n\nAssistant:\s*$/, '').trim() || s;
-}
 
 /** 这条任务该出现在哪个历史列表：智能体路由（__hub__）只收编排的，具体智能体不收编排的 */
 export function inboundBelongsTo(task, agentKey) {

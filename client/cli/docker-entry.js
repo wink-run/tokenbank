@@ -2,7 +2,7 @@
 // Docker 入口：以 root 启动只做准备工作，随后降为普通用户运行网关与命令行智能体。
 //  - Claude Code 等在 root 下会拒绝执行任务；普通用户运行也让写出的文件不归 root
 //  - 旧版本以 root 写过的 /data 卷，在这里一次性改回运行用户
-//  - 智能体默认在 /workspace 工作（挂载项目目录到这里）
+//  - 项目目录挂到 /workspace；没选目录时智能体在默认工作区（~/.tokenbank/mesh-workspaces/default）里执行
 // 已用 `docker run --user` 指定非 root 用户时，直接启动，不做任何改动。
 'use strict';
 

@@ -70,7 +70,7 @@ ARG NPM_REGISTRY=https://registry.npmmirror.com
 ENV NPM_CONFIG_REGISTRY=$NPM_REGISTRY
 ENV NPM_CONFIG_PREFIX=/data/.npm-global
 ENV PATH=/data/.npm-global/bin:$PATH
-# 智能体默认工作目录：把项目目录挂到 /workspace
+# 项目目录挂到 /workspace（选它当工作目录用）；没选目录时智能体在默认工作区里执行
 ENV TOKENBANK_WORKDIR=/workspace
 # 运行用户（镜像自带的 node 用户）；绑定宿主机目录时可设为宿主机用户的 uid/gid
 ENV TOKENBANK_UID=1000

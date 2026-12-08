@@ -104,3 +104,27 @@ test('手机 App 连过来发的：也按会话归成一场，标「手机」，
   assert.deepStrictEqual(item.conversationTurns.map((t) => t.user), ['hi', '写首诗']);
   assert.strictEqual(S.isUnroutedInboundEvent({ taskId: 'p9', sessionKey: 'ios:claude-code:s_1' }), true);
 });
+
+test('游乐场派到我的其他设备：不带本机目录（没选工作区就用那台的默认工作区），聊过就接着那台的会话', () => {
+  const remote = { id: 'mine:codex@macmini', mesh: { device: { label: 'macmini' } } };
+  const local = { id: 'codex' };
+  assert.strictEqual(S.execWorkingDirFor(remote, '/Users/me/proj'), undefined);
+  assert.strictEqual(S.execWorkingDirFor(local, '/Users/me/proj/'), '/Users/me/proj');
+  assert.strictEqual(S.execWorkingDirFor(local, ''), undefined);
+
+  const key = 'mine:codex@macmini';
+  assert.strictEqual(S.shouldContinueTurn(remote, key, ''), false);
+  S.patchStoreSession(key, { conversationTurns: [{ user: 'hi', status: 'completed', taskId: 'mesh:x' }] });
+  assert.strictEqual(S.shouldContinueTurn(remote, key, ''), true);
+});
+
+test('手机续聊的那一轮在游乐场里执行中、做完归档：气泡只显示这一轮说的话', () => {
+  const key = 'codex';
+  S.routeTask('p_live', key);
+  const prompt = 'Conversation so far:\nUser: Hi\n\nUser: 写首诗\n\nAssistant:';
+  S.mergeTaskIntoStore({ id: 'p_live', agent_id: 'codex', status: 'running', prompt, context: { sessionKey: 'ios:codex:s_9' } });
+  assert.strictEqual(S.getStoreSession(key).currentUserPrompt, '写首诗');
+  S.mergeTaskIntoStore({ id: 'p_live', agent_id: 'codex', status: 'completed', prompt, completed_at: 2, context: { sessionKey: 'ios:codex:s_9' } });
+  const turns = S.getStoreSession(key).conversationTurns;
+  assert.strictEqual(turns[turns.length - 1].user, '写首诗');
+});

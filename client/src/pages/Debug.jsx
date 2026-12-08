@@ -39,7 +39,9 @@ import {
   patchDelegation,
   syncDelegatedToAgentTab,
   syncDelegatedMirrorToAgentTab,
-  shouldContinueCliSession,
+  shouldContinueTurn,
+  displayPromptOf,
+  execWorkingDirFor,
   canResumeInterruptedSession,
   buildInterruptedContinuePrompt,
   buildTimeoutContinuePrompt,
@@ -794,8 +796,7 @@ function loadAgentWorkingDir() {
     const saved = localStorage.getItem(AGENT_WORKING_DIR_KEY) || '';
     if (saved) return saved;
   } catch { /* 读不到就用默认 */ }
-  // Docker / 网页版：第一次用时默认挂载的项目目录，不用每次先选目录才能发
-  try { if (document.documentElement.classList.contains('tb-web')) return '/workspace'; } catch { /* ignore */ }
+  // 没选过：不传目录，执行端用默认工作区
   return '';
 }
 
@@ -1531,7 +1532,7 @@ export default function Debug() {
           const steps = resolveTaskSteps(status, { taskId, result: status.result }, key);
           finalizeTaskInUiRef.current?.(taskId, key, {
             currentTask: { ...status, status: status.status },
-            currentUserPrompt: status.prompt || sess.currentUserPrompt,
+            currentUserPrompt: displayPromptOf(status.prompt) || sess.currentUserPrompt,
             taskResult: status.result || null,
             taskSteps: preferRicherSteps(steps, sess.taskSteps || []),
           });
@@ -1824,7 +1825,7 @@ export default function Debug() {
           if (st.success && ['completed', 'failed', 'cancelled'].includes(st.status?.status)) {
             finalizeTaskInUiRef.current?.(sess.currentTask.id, key, {
               currentTask: { ...st.status, status: st.status.status },
-              currentUserPrompt: st.status.prompt || sess.currentUserPrompt,
+              currentUserPrompt: displayPromptOf(st.status.prompt) || sess.currentUserPrompt,
               taskResult: st.status.result || null,
               taskSteps: preferRicherSteps(
                 stepsFromTaskStatus(st.status),
@@ -2016,7 +2017,7 @@ export default function Debug() {
             currentTask: status
               ? { ...status, status: terminalStatus }
               : { id: childId, status: terminalStatus, error: data.error },
-            currentUserPrompt: status?.prompt || data.prompt || getStoreSession(agentKey).currentUserPrompt,
+            currentUserPrompt: displayPromptOf(status?.prompt) || data.prompt || getStoreSession(agentKey).currentUserPrompt,
             taskResult: status?.result || data.result || null,
             taskSteps: resolvedSteps,
           });
@@ -2126,7 +2127,7 @@ export default function Debug() {
 
           finalizeTaskInUiRef.current?.(data.taskId, key, {
             currentTask: { ...status, status: terminalStatus },
-            currentUserPrompt: status.prompt || getStoreSession(key).currentUserPrompt,
+            currentUserPrompt: displayPromptOf(status.prompt) || getStoreSession(key).currentUserPrompt,
             taskResult: status.result || data.result || null,
             taskSteps: preferRicherSteps(steps, getStoreSession(key).taskSteps || []),
           });
@@ -2592,7 +2593,7 @@ export default function Debug() {
         const steps = resolveTaskSteps(status, { taskId, result: status.result }, execKey);
         finalizeTaskInUiRef.current?.(taskId, execKey, {
           currentTask: { ...status, status: status.status },
-          currentUserPrompt: status.prompt || sess.currentUserPrompt,
+          currentUserPrompt: displayPromptOf(status.prompt) || sess.currentUserPrompt,
           taskResult: status.result || null,
           taskSteps: steps.length ? steps : sess.taskSteps,
         });
@@ -2661,11 +2662,7 @@ export default function Debug() {
     const workDir = normalizeWorkingDir(
       getStoreSession(execKey).sessionWorkingDir || agentWorkingDir.trim(),
     );
-    // 雇来的社区智能体、外部智能体不在本机执行，本机目录用不上，不拦
-    if (!workDir && !communityAgent && !isRemotePlaygroundAgent(activeAgent)) {
-      setDirError(t('debug.agent.needWorkingDir'));
-      return;
-    }
+    // 没选目录也照发：执行端在默认工作区里跑
 
     setDirError('');
     // 气泡展示原文；图片缩略图与文件名一起放进 currentUserImages
@@ -2696,10 +2693,10 @@ export default function Debug() {
       }
     }
 
-    const continueSession = shouldContinueCliSession(execKey, workDir);
     const lastTurn = sess.conversationTurns?.length
       ? sess.conversationTurns[sess.conversationTurns.length - 1]
       : null;
+    const continueSession = shouldContinueTurn(activeAgent, execKey, workDir);
     const resumeCliSessionId = continueSession
       ? (sess.cliSessionId || lastTurn?.cliSessionId || lastTurn?.result?.cliSessionId || undefined)
       : undefined;
@@ -2759,7 +2756,7 @@ export default function Debug() {
         agentId: activeAgent.id,
         prompt: execPrompt,
         options: {
-          workingDir: workDir,
+          workingDir: execWorkingDirFor(activeAgent, workDir),
           mode: execMode,
           mainAgentId: isHubMode ? activeAgent.id : mainAgentId,
           mcpProfile: isHubMode ? MCP_PROFILE_DEVELOPMENT : undefined,
@@ -2794,6 +2791,8 @@ export default function Debug() {
           taskResult: null,
           currentTask: { id: result.taskId, status: 'running', created_at: Date.now() },
           agentPrompt: '',
+          // 没选目录时执行端用了默认工作区：记到会话上，下一轮接着同一个 CLI 会话
+          ...(!workDir && result.workingDir ? { sessionWorkingDir: normalizeWorkingDir(result.workingDir) } : {}),
         });
         // IPC 完成事件丢失时的轮询兜底
         pollTaskUntilTerminal(result.taskId, execKey);
