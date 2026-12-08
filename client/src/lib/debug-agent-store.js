@@ -200,9 +200,13 @@ export function getStoreSelectedAgentId() {
   return store.selectedAgentId;
 }
 
-/** 我的其他设备派来、在本机执行的任务的会话号（electron/mesh-inbound.js） */
+/** 别的设备发来、在本机执行的会话号：我的其他设备派来的（mesh-in:），手机 App 连过来发的（ios:）。见 electron/mesh-inbound.js */
 export function isInboundSessionKey(key) {
-  return typeof key === 'string' && key.startsWith('mesh-in:');
+  return typeof key === 'string' && (key.startsWith('mesh-in:') || key.startsWith('ios:'));
+}
+
+export function isPhoneSessionKey(key) {
+  return typeof key === 'string' && key.startsWith('ios:');
 }
 
 /** 其他设备派来的任务事件：本机没在「历史会话」里点开它，就不往任何标签里放（免得占了正开着的会话） */

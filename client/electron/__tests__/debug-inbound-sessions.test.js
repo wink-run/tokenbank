@@ -83,3 +83,24 @@ test('没点开的派来任务：事件不进任何标签，也不铺进当前�
   S.forgetTaskRoute('tx');
   assert.strictEqual(S.isUnroutedInboundEvent(evt), true);
 });
+
+test('手机 App 连过来发的：也按会话归成一场，标「手机」，只显示这一轮说的话；路由会话只进智能体路由的列表', () => {
+  const wrapped = 'Conversation so far:\nUser: hi\n\nAssistant: 你好\n\nUser: 写首诗\n\nAssistant:';
+  assert.strictEqual(I.displayPromptOf(wrapped), '写首诗');
+  assert.strictEqual(I.displayPromptOf('hi'), 'hi');
+
+  const tasks = [
+    { id: 'p2', prompt: wrapped, status: 'completed', created_at: 20, context: { sessionKey: 'ios:claude-code:s_1', mode: 'direct' } },
+    { id: 'p1', prompt: 'hi', status: 'completed', created_at: 10, context: { sessionKey: 'ios:claude-code:s_1', mode: 'direct' } },
+    { id: 'r1', prompt: 'hi', status: 'completed', created_at: 5,
+      context: { sessionKey: 'ios:route:agent-router-default:s_2', mode: 'orchestrator' } },
+  ];
+  assert.deepStrictEqual(tasks.filter((t) => I.inboundBelongsTo(t, 'claude-code')).map((t) => t.id), ['p2', 'p1']);
+  assert.deepStrictEqual(tasks.filter((t) => I.inboundBelongsTo(t, '__hub__')).map((t) => t.id), ['r1']);
+
+  const [item] = I.groupInboundTasks(tasks.filter((t) => I.inboundBelongsTo(t, 'claude-code')), { phoneLabel: '手机' });
+  assert.strictEqual(item.fromDevice, '手机');
+  assert.strictEqual(item.title, 'hi');
+  assert.deepStrictEqual(item.conversationTurns.map((t) => t.user), ['hi', '写首诗']);
+  assert.strictEqual(S.isUnroutedInboundEvent({ taskId: 'p9', sessionKey: 'ios:claude-code:s_1' }), true);
+});

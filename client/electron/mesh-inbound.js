@@ -3,9 +3,12 @@
 'use strict';
 
 const PREFIX = 'mesh-in:';
+// 手机 App 连到这台电脑发起的会话（src/mobile/chatStore.js）
+const PHONE_PREFIX = 'ios:';
 
+/** 别的设备发来、在本机执行的会话：我的其他设备派来的，或手机 App 连过来发的 */
 function isInboundSessionKey(key) {
-  return typeof key === 'string' && key.startsWith(PREFIX);
+  return typeof key === 'string' && (key.startsWith(PREFIX) || key.startsWith(PHONE_PREFIX));
 }
 
 /**
@@ -15,7 +18,7 @@ function isInboundSessionKey(key) {
  */
 function inboundSessionKey({ previousTaskId, previousContext } = {}) {
   const prevKey = previousContext && previousContext.sessionKey;
-  if (isInboundSessionKey(prevKey)) return prevKey;
+  if (typeof prevKey === 'string' && prevKey.startsWith(PREFIX)) return prevKey;
   if (previousTaskId) return `${PREFIX}${previousTaskId}`;
   return `${PREFIX}${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -31,4 +34,4 @@ function inboundTaskOptions({ fromLabel, previousTaskId, previousContext } = {})
   };
 }
 
-module.exports = { PREFIX, isInboundSessionKey, inboundSessionKey, inboundTaskOptions };
+module.exports = { PREFIX, PHONE_PREFIX, isInboundSessionKey, inboundSessionKey, inboundTaskOptions };

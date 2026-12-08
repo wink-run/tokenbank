@@ -88,7 +88,7 @@ test('执行端落库：派来的任务带会话号和设备名，按智能体�
   assert.strictEqual(recent.find((t) => t.id === t3).context.meshFrom, null);
 }));
 
-test('本机点「停止」：只停本机发起的；其他设备派来的（含它派出的子任务）、社区接单接着跑', () => withExecutor(async (db) => {
+test('本机点「停止」：只停本机发起的；其他设备派来的（含它派出的子任务）、手机发的、社区接单接着跑', () => withExecutor(async (db) => {
   const killed = [];
   const origKill = executor._killProcess;
   executor._killProcess = (p) => { killed.push(p.name); };
@@ -97,9 +97,10 @@ test('本机点「停止」：只停本机发起的；其他设备派来的（�
     const { taskId: remote } = await executor.execute('claude-code', '派来的', { callContext: 'owner', ...from });
     const { taskId: remoteChild } = await executor.execute('codex', '它派出的子任务', { sessionKey: from.sessionKey, parentTaskId: remote });
     const { taskId: hired } = await executor.execute('claude-code', '社区接单', { clientId: 'contribute' });
+    const { taskId: phone } = await executor.execute('claude-code', '手机发的', { sessionKey: 'ios:claude-code:s_1' });
     const { taskId: local } = await executor.execute('claude-code', '本机的活', {});
     db.prepare("UPDATE agent_tasks SET status = 'running'").run();
-    for (const id of [remote, remoteChild, hired, local]) {
+    for (const id of [remote, remoteChild, hired, phone, local]) {
       executor.runningTasks.set(id, { process: { name: id } });
     }
     try {
@@ -107,12 +108,12 @@ test('本机点「停止」：只停本机发起的；其他设备派来的（�
       assert.strictEqual(r.count, 1);
       assert.deepStrictEqual(killed, [local]);
       assert.strictEqual((await executor.getTaskStatus(local)).status, 'cancelled');
-      for (const id of [remote, remoteChild, hired]) {
+      for (const id of [remote, remoteChild, hired, phone]) {
         assert.strictEqual((await executor.getTaskStatus(id)).status, 'running', id);
         assert.ok(executor.runningTasks.has(id), id);
       }
     } finally {
-      for (const id of [remote, remoteChild, hired, local]) executor.runningTasks.delete(id);
+      for (const id of [remote, remoteChild, hired, phone, local]) executor.runningTasks.delete(id);
     }
   } finally {
     executor._killProcess = origKill;

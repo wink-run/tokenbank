@@ -1478,6 +1478,7 @@ export default {
   'debug.history.turns': ' · {n} 轮',
   'debug.history.dir': ' · {dir}',
   'debug.history.fromDevice': ' · {device} 派来',
+  'debug.history.phone': '手机',
   'debug.history.running': ' · 执行中',
   'debug.history.delete': '删除',
   'debug.history.loading': '加载中…',

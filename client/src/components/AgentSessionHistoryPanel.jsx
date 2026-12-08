@@ -11,7 +11,7 @@ import {
   saveAgentSessionSnapshot,
 } from '../lib/debug-session-history';
 import { closePendingToolSteps, isInboundSessionKey, stepsFromTaskStatus, workingDirBasename } from '../lib/debug-agent-store';
-import { groupInboundTasks, inboundSessionToSnapshot } from '../lib/inbound-sessions';
+import { groupInboundTasks, inboundBelongsTo, inboundSessionToSnapshot } from '../lib/inbound-sessions';
 import { useLang } from '../store/lang';
 
 function taskMatchesSessionKey(task, sessionKey) {
@@ -106,10 +106,12 @@ export default function AgentSessionHistoryPanel({
       );
 
       const orphans = [];
-      // 我的其他设备派来、在本机跑的：按会话归成一场
+      // 别的设备发来、在本机跑的（我的其他设备派来的、手机 App 发的）：按会话归成一场
       const inboundTasks = [];
       for (const task of res.tasks) {
-        const inbound = agentKey !== '__hub__' && isInboundSessionKey(task.context?.sessionKey);
+        const inbound = inboundBelongsTo(task, agentKey);
+        // 发来的会话归到另一个列表（智能体路由 / 具体智能体）的，这里不列
+        if (!inbound && isInboundSessionKey(task.context?.sessionKey)) continue;
         if (!inbound && !taskMatchesSessionKey(task, agentKey)) continue;
         if (isAgentHistoryTaskHidden(task.id) || localTaskIds.has(task.id)) continue;
 
@@ -147,7 +149,10 @@ export default function AgentSessionHistoryPanel({
         if (inbound) inboundTasks.push(task);
         else orphans.push(dbTaskToSessionItem(task, untitled));
       }
-      publish(requestedKey, [...orphans, ...groupInboundTasks(inboundTasks, { untitled })]);
+      publish(requestedKey, [
+        ...orphans,
+        ...groupInboundTasks(inboundTasks, { untitled, phoneLabel: t('debug.history.phone') }),
+      ]);
     } catch {
       publish(requestedKey, []);
     }

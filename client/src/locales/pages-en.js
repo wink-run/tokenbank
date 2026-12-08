@@ -1473,6 +1473,7 @@ export default {
   'debug.history.turns': ' · {n} turns',
   'debug.history.dir': ' · {dir}',
   'debug.history.fromDevice': ' · sent from {device}',
+  'debug.history.phone': 'phone',
   'debug.history.running': ' · running',
   'debug.history.delete': 'Delete',
   'debug.history.loading': 'Loading…',
