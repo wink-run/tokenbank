@@ -139,10 +139,16 @@ const meshOutputsPending = new Set();
 function collectMeshOutputs(executor, taskId, workingDir, before) {
   meshOutputsPending.add(taskId);
   const started = Date.now();
+  let stoppedAt = 0;
   const tick = async () => {
     let task = null;
     try { task = await executor.getTaskStatus(taskId); } catch { task = null; }
-    const done = task && ['completed', 'failed', 'cancelled'].includes(task.status);
+    let done = task && ['completed', 'failed', 'cancelled'].includes(task.status);
+    // 被停（含超时）时状态先变、进程退出后才收取成品：等执行器收完（最多 30 秒），清单才完整
+    if (done && task.status !== 'completed' && !task?.result?.deliveryDone) {
+      if (!stoppedAt) stoppedAt = Date.now();
+      if (Date.now() - stoppedAt < 30 * 1000) done = false;
+    }
     if (!done && Date.now() - started < 48 * 3600 * 1000) { const t = setTimeout(tick, 2000); t.unref?.(); return; }
     try {
       if (done) {

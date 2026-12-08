@@ -26,7 +26,7 @@ function memoryDb() {
   return db;
 }
 
-async function runOnce({ delivery, confined = false, link } = {}) {
+async function runOnce({ delivery, confined = false, link, outcome = 'ok' } = {}) {
   const db = memoryDb();
   const work = fs.mkdtempSync(path.join(HOME, 'ws-'));
   const paintDir = fs.mkdtempSync(path.join('/tmp', 'tb-paint-'));
@@ -42,6 +42,16 @@ async function runOnce({ delivery, confined = false, link } = {}) {
     seen.outputDir = opts.outputDir;
     const png = path.join(paintDir, 'painting.png');
     fs.writeFileSync(png, Buffer.from('png'));
+    if (outcome === 'fail') {
+      const err = new Error('exit code 1');
+      err.partial = { summary: `先画了一张：${png}，后面出错了` };
+      throw err;
+    }
+    if (outcome === 'timeout') {
+      // 超时由等待方调 cancel：状态先变成 cancelled，进程退出后带着已有输出回来
+      db.prepare("UPDATE agent_tasks SET status = 'cancelled' WHERE id = ?").run(_taskId);
+      return { success: false, cancelled: true, summary: `做到一半：${png}`, output: '', files: [] };
+    }
     return { success: true, summary: `画好了：\`${png}\``, output: '', files: [] };
   };
   let linker;
@@ -54,11 +64,16 @@ async function runOnce({ delivery, confined = false, link } = {}) {
   db.prepare("INSERT INTO agent_tasks (id, agent_id, prompt, context, status, created_at) VALUES (?, 'codex', 'p', '{}', 'pending', ?)")
     .run(taskId, Date.now());
   try {
-    await executor._executeAsync(taskId, 'codex', '画一幅水墨画', {
-      workingDir: work,
-      ...(delivery ? { delivery } : {}),
-      ...(confined ? { clientId: 'contribute' } : {}),
-    });
+    try {
+      await executor._executeAsync(taskId, 'codex', '画一幅水墨画', {
+        workingDir: work,
+        ...(delivery ? { delivery } : {}),
+        ...(confined ? { clientId: 'contribute' } : {}),
+      });
+    } catch (e) {
+      if (outcome !== 'fail') throw e;
+      seen.error = e.message;
+    }
     const row = db.prepare('SELECT status, result FROM agent_tasks WHERE id = ?').get(taskId);
     return { row, result: JSON.parse(row.result || '{}'), seen, work };
   } finally {
@@ -106,4 +121,29 @@ test('rental task: output dir is inside the working dir, collection is left to t
   assert.equal(seen.outputDir, path.join(work, 'outputs'));
   assert.match(seen.prompt, /用文件名指代成品/);
   assert.equal(result.artifacts, undefined);
+});
+
+test('failed task: files written before the failure are still delivered, and the error is kept', async () => {
+  const { row, result, seen } = await runOnce({ delivery: 'backend', outcome: 'fail' });
+  assert.equal(row.status, 'failed');
+  assert.equal(seen.error, 'exit code 1');
+  assert.equal(result.artifacts.length, 1);
+  assert.ok(fs.existsSync(result.artifacts[0].path));
+  assert.ok(result.summary.includes(result.artifacts[0].path));
+  assert.match(result.summary, /任务没有正常结束：exit code 1/);
+  assert.equal(result.deliveryDone, true);
+});
+
+test('timed-out (stopped) task: files written so far are delivered', async () => {
+  const { row, result } = await runOnce({ delivery: 'gateway', outcome: 'timeout' });
+  assert.equal(row.status, 'cancelled');
+  assert.equal(result.artifacts.length, 1);
+  assert.ok(result.summary.includes(result.artifacts[0].path));
+  assert.equal(result.deliveryDone, true);
+});
+
+test('desktop window caller: failure stores nothing extra', async () => {
+  const { row, result } = await runOnce({ outcome: 'fail' });
+  assert.equal(row.status, 'failed');
+  assert.deepEqual(result, {});
 });

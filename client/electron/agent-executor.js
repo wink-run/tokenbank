@@ -2377,6 +2377,8 @@ class AgentExecutor extends EventEmitter {
     `).run(Date.now(), taskId);
 
     let orchestratorCleanup = null;
+    // 成品收取的上下文。完成、失败、停止（含超时被停）都要收：做到一半写出来的文件也交给调用方
+    let deliveryCtx = null;
 
     try {
       // 已雇佣社区智能体：远程派发，勿走本地 CLI
@@ -2440,6 +2442,9 @@ class AgentExecutor extends EventEmitter {
       const outputDir = delivery ? taskOutputs.prepareOutputDir(taskId, confined ? { under: runDir } : {}) : '';
       const outputsStartedAt = Date.now();
       if (outputDir) userPrompt = `${userPrompt}\n\n${taskOutputs.deliveryHint(outputDir, { confined })}`;
+      if (outputDir && !confined) {
+        deliveryCtx = { outputDir, startedAt: outputsStartedAt, workDirs: [runDir, projectDir], delivery };
+      }
 
       if (assistant && mode === 'orchestrator') {
         throw new Error('自定义 Assistant 请在其标签页直调使用，聚合入口请选 CLI Agent');
@@ -2594,44 +2599,22 @@ class AgentExecutor extends EventEmitter {
       });
 
       // 停止竞态：进程退出时任务可能已被标为 cancelled，只补写 sessionId
+      // 超时也是被停掉的：已经写出来的成品照样收
       if (this._isTaskCancelled(taskId) || result?.cancelled) {
         this._persistCancelledTask(taskId, result?.cliSessionId, { emitEvent: false });
+        const got = await this._collectDeliverables(deliveryCtx, result?.summary || '');
+        if (deliveryCtx) this.setTaskResultExtra(taskId, { ...(got || {}), deliveryDone: true });
         this.taskMetaCache.delete(taskId);
         return;
       }
 
       const doneStatus = 'completed';
 
-      // 收取成品：调用方可能在手机或别的电脑上，正文里的本机临时路径换成管理口读得到的位置
-      if (outputDir && !confined) {
-        try {
-          const harvested = taskOutputs.harvestTaskOutputs({
-            outputDir,
-            text: result.summary || '',
-            startedAt: outputsStartedAt,
-            workDirs: [runDir, projectDir],
-          });
-          if (harvested.missing.length) {
-            result.missingArtifacts = harvested.missing;
-            harvested.text += taskOutputs.missingNote(harvested.missing);
-            result.summary = harvested.text;
-          }
-          if (harvested.artifacts.length) {
-            result.summary = harvested.text;
-            result.artifacts = harvested.artifacts;
-            if (delivery === 'relay') {
-              const linked = await taskOutputs.publishForRelay(result.artifacts, result.summary, {
-                log: (line) => console.warn('[AgentExecutor]', line),
-              });
-              result.summary = linked.text;
-              result.artifacts = linked.artifacts;
-            }
-          }
-          taskOutputs.cleanupOutputs();
-        } catch (e) {
-          console.warn('[AgentExecutor] 收取成品失败:', e.message);
-        }
-      }
+      // 收取成品：调用方可能在手机或别的电脑上，正文里的本机临时路径换成它取得到的位置
+      const got = await this._collectDeliverables(deliveryCtx, result.summary || '');
+      if (got) Object.assign(result, got);
+      // 收取做完了：经设备通道交回的一方据此判断清单已定
+      if (deliveryCtx) result.deliveryDone = true;
 
       // 更新任务结果（失败也不阻断完成事件，避免 UI 卡在 executing）
       try {
@@ -2668,14 +2651,70 @@ class AgentExecutor extends EventEmitter {
       // 记录成本
       await this._recordCost(taskId, effectiveAgentId, result);
     } catch (error) {
+      // 失败、被停之前写出来的成品也交出去。先写结果再改状态，调用方看到终态时清单已经在了
+      let got = null;
+      try {
+        const partial = String(error?.partial?.summary || '').trim();
+        got = await this._collectDeliverables(deliveryCtx, partial);
+        if (got) {
+          if (!this._isTaskCancelled(taskId)) {
+            got.summary = `${got.summary ? `${got.summary}\n\n` : ''}任务没有正常结束：${error.message}`;
+          }
+          this.setTaskResultExtra(taskId, { success: false, ...got });
+        }
+        if (deliveryCtx) this.setTaskResultExtra(taskId, { deliveryDone: true });
+      } catch (e) {
+        console.warn('[AgentExecutor] 失败任务收取成品出错:', e.message);
+      }
       if (this._isTaskCancelled(taskId)) {
         this.taskMetaCache.delete(taskId);
         return;
       }
       this._updateTaskStatus(taskId, 'failed', error.message);
-      this.emit('task:failed', { taskId, error: error.message, ...this._taskEventMeta(taskId) });
+      this.emit('task:failed', {
+        taskId, error: error.message,
+        ...(got?.artifacts ? { result: { success: false, summary: got.summary, artifacts: got.artifacts } } : {}),
+        ...this._taskEventMeta(taskId),
+      });
       this.taskMetaCache.delete(taskId);
       throw error;
+    }
+  }
+
+  /**
+   * 收取本轮成品（task-outputs.js）。没有要交的、或本轮不需要交付时返回 null。
+   * @param {{ outputDir: string, startedAt: number, workDirs: string[], delivery: string } | null} ctx
+   * @param {string} text 正文（失败时是已经输出的那部分）
+   * @returns {Promise<{ summary: string, artifacts?: object[], missingArtifacts?: object[] } | null>}
+   */
+  async _collectDeliverables(ctx, text) {
+    if (!ctx?.outputDir) return null;
+    const taskOutputs = require('./task-outputs');
+    try {
+      const harvested = taskOutputs.harvestTaskOutputs({
+        outputDir: ctx.outputDir,
+        text,
+        startedAt: ctx.startedAt,
+        workDirs: ctx.workDirs,
+      });
+      taskOutputs.cleanupOutputs();
+      if (!harvested.artifacts.length && !harvested.missing.length) return null;
+      const out = { summary: harvested.text + taskOutputs.missingNote(harvested.missing) };
+      if (harvested.missing.length) out.missingArtifacts = harvested.missing;
+      if (harvested.artifacts.length) {
+        out.artifacts = harvested.artifacts;
+        if (ctx.delivery === 'relay') {
+          const linked = await taskOutputs.publishForRelay(out.artifacts, out.summary, {
+            log: (line) => console.warn('[AgentExecutor]', line),
+          });
+          out.summary = linked.text;
+          out.artifacts = linked.artifacts;
+        }
+      }
+      return out;
+    } catch (e) {
+      console.warn('[AgentExecutor] 收取成品失败:', e.message);
+      return null;
     }
   }
 
@@ -3019,7 +3058,10 @@ class AgentExecutor extends EventEmitter {
             });
           } else {
             const errText = execFail || formatAgentExitError(stderr, stdout, code, gatewayAgentId, signal);
-            reject(new Error(errText));
+            const err = new Error(errText);
+            // 失败前已经输出的正文：收取成品时要按它找文件
+            try { err.partial = { summary: summarizeAgentStdout(stdout, gatewayAgentId) }; } catch { /* 拿不到就只看输出目录 */ }
+            reject(err);
           }
         } catch (err) {
           this.runningTasks.delete(taskId);
