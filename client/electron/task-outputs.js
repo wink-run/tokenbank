@@ -68,7 +68,7 @@ function deliveryHint(outputDir, { confined = false } = {}) {
   if (!outputDir) return '';
   return [
     '【Token Bank 成品交付】',
-    '这次的调用方不在这台电脑前（手机、网页或其它设备），本机路径他打不开。只有当这轮要交给他图片、视频、音频、PDF、文档、表格等文件成品时：',
+    '这次的调用方可能不在这台电脑前（手机、网页、其它设备或程序），本机路径他未必打得开。只有当这轮要交给他图片、视频、音频、PDF、文档、表格等文件成品时：',
     `- 把成品写进输出目录 ${outputDir}（环境变量 TB_OUTPUT_DIR），平台会自动交过去；`,
     ...(confined
       ? ['- 回复里用文件名指代成品，例如 cover.png，不要写本机路径。']

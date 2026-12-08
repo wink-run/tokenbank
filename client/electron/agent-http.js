@@ -62,6 +62,15 @@ function parseAgentRoute(method, cleanPath) {
   return null;
 }
 
+/**
+ * 调用方要云端下载地址：metadata.delivery = "cloud"（或顶层 delivery）。
+ * 用在要把链接转给第三方、或和网关之间只是临时连通的场景。默认给网关签名地址，不上传。
+ */
+function wantsCloudDelivery(body) {
+  const v = String(body?.metadata?.delivery || body?.delivery || '').trim().toLowerCase();
+  return v === 'cloud';
+}
+
 /** metadata.parent_id：这个任务是哪个任务派出来的（任务树） */
 function parentIdFromBody(body) {
   const v = body?.metadata?.parent_id;
@@ -180,13 +189,40 @@ function collectMeshOutputs(executor, taskId, workingDir, before) {
   t.unref?.();
 }
 
-/** 请求是不是这台机器自己发的 */
-function isLoopbackRequest(req) {
-  const addr = String(req?.socket?.remoteAddress || '');
-  return addr === '::1' || addr === '127.0.0.1' || addr.startsWith('::ffff:127.') || addr.startsWith('127.');
+/**
+ * 成品清单和正文里的路径怎么给调用方。
+ * origin 为 null：经设备通道来的（派活方凭 mesh_files 拉文件、按原路径替换），给本机路径。
+ * 否则每项给 url：云端地址（调用方要求了 cloud）或网关签名地址（同一个 host 取文件），正文里的本机路径换成这个地址。
+ */
+function presentArtifacts(task, text, origin) {
+  const list = Array.isArray(task?.result?.artifacts) ? task.result.artifacts.filter((a) => a && (a.url || a.path)) : [];
+  if (!list.length) return { artifacts: null, text };
+  if (origin === null || origin === undefined) {
+    return {
+      artifacts: list.map((a) => ({ name: a.name, mime: a.mime, kind: a.kind, size: a.size, ...(a.url ? { url: a.url } : { path: a.path }) })),
+      text,
+    };
+  }
+  const links = require('./file-links');
+  const aliases = (p) => {
+    try { return require('./contribute-session').pathAliases(p); } catch { return [p]; }
+  };
+  const pairs = [];
+  const artifacts = list.map((a) => {
+    const url = a.url || links.signedUrl(origin, a.path, { name: a.name });
+    if (a.path) for (const alias of aliases(a.path)) pairs.push([alias, url]);
+    return { name: a.name, mime: a.mime, kind: a.kind, size: a.size, url };
+  });
+  let out = String(text || '');
+  try { out = require('./contribute-session').replaceExactPaths(out, pairs); } catch { /* 正文不换也有清单 */ }
+  return { artifacts, text: out };
 }
 
-function taskToResponse(task) {
+/**
+ * @param {object} task
+ * @param {{ origin?: string|null }} [opts] origin：这次请求的对外地址（file-links.requestOrigin）
+ */
+function taskToResponse(task, { origin = null } = {}) {
   const statusMap = {
     pending: 'in_progress',
     running: 'in_progress',
@@ -199,6 +235,8 @@ function taskToResponse(task) {
   if (!String(text).trim() && Array.isArray(task?.steps)) {
     text = require('./agent-executor').textFromMeshSteps(task.steps);
   }
+  const presented = presentArtifacts(task, text, origin);
+  text = presented.text;
   const created = Number(task?.created_at) || 0;
   const done = Number(task?.completed_at) || 0;
   const ctx = task?.context && typeof task.context === 'object' ? task.context : {};
@@ -208,12 +246,8 @@ function taskToResponse(task) {
   if (device) metadata.mesh_device = device;
   // 产出文件清单：派活方按需经设备通道拉
   if (Array.isArray(task?.result?.mesh_files) && task.result.mesh_files.length) metadata.mesh_files = task.result.mesh_files;
-  // 成品清单：url 是云端下载地址（不在这台机器上的调用方用）；没有地址时给 path（执行这台机器上的位置，管理口 /api/fs 可读）
-  if (Array.isArray(task?.result?.artifacts) && task.result.artifacts.length) {
-    metadata.artifacts = task.result.artifacts
-      .filter((a) => a && (a.url || a.path))
-      .map((a) => ({ name: a.name, mime: a.mime, kind: a.kind, size: a.size, ...(a.url ? { url: a.url } : { path: a.path }) }));
-  }
+  // 成品清单：见 presentArtifacts
+  if (presented.artifacts) metadata.artifacts = presented.artifacts;
   const finishing = meshOutputsPending.has(task?.id) && ['completed', 'failed', 'cancelled'].includes(task?.status);
   const response = {
     id: task.id,
@@ -233,19 +267,19 @@ function taskToResponse(task) {
 }
 
 /** 任务树里的一个节点：只要能看懂进度的几项，不带完整步骤 */
-function taskNode(task) {
-  const r = taskToResponse(task);
+function taskNode(task, view) {
+  const r = taskToResponse(task, view);
   delete r.step_count;
   return r;
 }
 
 /** children：直接的子任务；tree=true 时一直往下展开（最多 6 层、500 个） */
-function attachChildren(executor, response, { tree = false } = {}) {
+function attachChildren(executor, response, { tree = false, view } = {}) {
   let budget = 500;
   const walk = (node, depth) => {
     const kids = executor.listChildTasks(node.id).slice(0, Math.max(0, budget));
     budget -= kids.length;
-    node.children = kids.map(taskNode);
+    node.children = kids.map((k) => taskNode(k, view));
     if (tree && depth < 6) for (const k of node.children) walk(k, depth + 1);
   };
   walk(response, 1);
@@ -479,6 +513,12 @@ async function handleExternal(req, res, method, cleanPath) {
 async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
   const started = Date.now();
   if (await handleExternal(req, res, method, cleanPath)) return true;
+  // 取成品：只认网关签名，不要接口密钥（地址要能直接放进 <img>、<video>）
+  const fileLinks = require('./file-links');
+  if (fileLinks.isFileRoute(cleanPath)) {
+    fileLinks.serve(req, res);
+    return true;
+  }
   const route = parseAgentRoute(method, cleanPath);
   if (!route && String(cleanPath || '').startsWith('/v1/agent')) {
     sendJson(res, 404, { error: { message: 'not_found', type: 'invalid_request_error' } });
@@ -525,6 +565,8 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
   const executor = require('./agent-executor');
   const meshGlue = require('./mesh/glue');
   if (route.op !== 'create') req.resume();
+  // 成品地址按这次请求的 host 签；经设备通道来的仍给本机路径，派活方自己拉
+  const view = { origin: meshGlue.isMeshRequest(req.headers) ? null : fileLinks.requestOrigin(req) };
   // 提前声明：任务中途抛错时，catch 仍能把已解析的提示词和智能体记进明细。
   let prompt = '';
   let harnessId = '';
@@ -559,7 +601,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
     }
     if (route.op === 'get') {
       const task = await executor.getTaskStatus(route.id);
-      const out = attachChildren(executor, taskToResponse(task), { tree });
+      const out = attachChildren(executor, taskToResponse(task, view), { tree, view });
       // ?steps_after=N：带上第 N 步之后的执行步骤（另一台设备的镜像靠它把过程同步过去）
       const after = query.get('steps_after');
       if (after !== null && Array.isArray(task.steps)) {
@@ -578,14 +620,14 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
         return true;
       }
       const limit = Math.min(Math.max(Number(query.get('limit')) || 200, 1), 500);
-      const data = executor.listChildTasks(parentId, limit).map(taskNode);
+      const data = executor.listChildTasks(parentId, limit).map((k) => taskNode(k, view));
       sendJson(res, 200, { object: 'list', parent_id: parentId, data });
       return true;
     }
     if (route.op === 'cancel') {
       await executor.cancel(route.id);
       const task = await executor.getTaskStatus(route.id);
-      sendJson(res, 200, taskToResponse(task));
+      sendJson(res, 200, taskToResponse(task, view));
       return true;
     }
 
@@ -690,14 +732,14 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
         // 异步重放只看当前状态，不在这里把连接挂到跑完
         if (body.background) {
           const task = await executor.getTaskStatus(prev.taskId);
-          const response = taskToResponse(task);
+          const response = taskToResponse(task, view);
           if (callContext) response.metadata.call_context = callContext;
           reportTask(task);
           sendJson(res, 200, response);
           return true;
         }
         const task = await waitTask(executor, prev.taskId);
-        const response = taskToResponse(task);
+        const response = taskToResponse(task, view);
         if (callContext) response.metadata.call_context = callContext;
         rememberIdempotency(idem, raw, response, prev.taskId);
         reportTask(task);
@@ -792,7 +834,8 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
       // 别的设备派来的：临时文件写进这一单自己的目录，做完才能随结果交回去
       isolateTemp: fromMesh,
       // 成品交付：别的设备派来的经设备通道拉；别的机器调接口的给云端下载地址；本机调用不处理
-      delivery: fromMesh ? 'mesh' : (isLoopbackRequest(req) ? undefined : 'relay'),
+      // 成品交付：别的设备派来的经设备通道拉；其余给网关签名地址（同一个 host 就能取），要求 cloud 时另传云端
+      delivery: fromMesh ? 'mesh' : (wantsCloudDelivery(body) ? 'relay' : 'gateway'),
       // 只有请求显式打开 stream 才边收边推。background 马上返回，不占着连接。
       stream: !!body.stream && !body.background,
       callContext: callContext || undefined,
@@ -805,7 +848,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
     if (fromMesh && workingDir && meshBefore) collectMeshOutputs(executor, taskId, workingDir, meshBefore);
 
     const finishResponse = async (task) => {
-      const response = taskToResponse(task);
+      const response = taskToResponse(task, view);
       if (callContext) response.metadata.call_context = callContext;
       if (resolved.options.agentRouteId) {
         response.metadata.harness_id = harnessId;
@@ -849,7 +892,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
     } finally {
       detachStream();
     }
-    const response = taskToResponse(task);
+    const response = taskToResponse(task, view);
     if (callContext) response.metadata.call_context = callContext;
     // 走路由时原样带回路由名，另写明是哪个主智能体派的
     if (resolved.options.agentRouteId) {
@@ -917,6 +960,7 @@ function writeSse(res, response) {
 }
 
 module.exports = {
+  wantsCloudDelivery,
   resolveHarness,
   listHarnesses,
   parseAgentRoute,

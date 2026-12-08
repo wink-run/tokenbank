@@ -2428,7 +2428,8 @@ class AgentExecutor extends EventEmitter {
       // 成品交付（见 task-outputs.js）：调用方不在这台电脑前才处理，本机窗口里的调用照旧。
       //   backend 手机、网页版经管理口：结果里带本机路径，它们走 /api/fs 取
       //   mesh    别的设备派来的：执行完登记进 mesh_files，派活方经设备通道拉
-      //   relay   别的机器调接口：再换成云端下载地址
+      //   gateway 调网关接口的：结果里带本机路径，返回时按请求的 host 签下载地址（file-links.js）
+      //   relay   调接口并要求 cloud：再换成云端下载地址
       //   worker  出租接单：输出目录放在沙箱工作目录里，由 agent-worker 收取、经云端交付
       const taskOutputs = require('./task-outputs');
       const delivery = confined ? 'worker' : String(options.delivery || '');
