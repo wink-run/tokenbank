@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
 import { getGateway } from '../api/adapter';
 import { getBackendUrl } from '../platform/native';
+import { useMeshDevices, deviceLabel } from '../api/meshDevices';
 
 export const WORK_PAGES = [
   { to: '/gateway', labelKey: 'nav.gateway', descKey: 'mobile.work.desc.gateway', color: 'bg-blue-500', glyph: 'M4 6h16M4 12h16M4 18h10' },
@@ -55,13 +56,30 @@ function GatewayCard() {
 function BackendCard() {
   const { t } = useLang();
   const navigate = useNavigate();
-  let host = getBackendUrl();
-  try { host = new URL(host).host; } catch { /* 原样显示 */ }
+  const mesh = useMeshDevices({ intervalMs: 30000 });
+  const url = getBackendUrl();
+  let host = url;
+  try { host = new URL(url).host; } catch { /* 原样显示 */ }
+  // 设备名：后端自己在设备网络里的名字；没开设备网络时用从「我的设备」连过来时记下的
+  let name = mesh.self ? deviceLabel(mesh.self) : '';
+  if (!name) {
+    try {
+      const saved = JSON.parse(localStorage.getItem('tb.backendDevice') || 'null');
+      if (saved?.url && saved.url === url) name = String(saved.name || '');
+    } catch { /* 没记 */ }
+  }
   return (
     <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 p-4 flex items-center gap-3">
       <div className="min-w-0 flex-1">
         <div className="text-[13px] text-zinc-500 dark:text-zinc-400">{t('mobile.work.backend')}</div>
-        <div className="text-[15px] text-zinc-900 dark:text-zinc-100 truncate">{host || t('mobile.me.backendNone')}</div>
+        {name && host ? (
+          <>
+            <div className="text-[15px] font-medium text-zinc-900 dark:text-zinc-100 truncate">{name}</div>
+            <div className="text-[13px] text-zinc-500 dark:text-zinc-400 truncate">{host}</div>
+          </>
+        ) : (
+          <div className="text-[15px] text-zinc-900 dark:text-zinc-100 truncate">{host || t('mobile.me.backendNone')}</div>
+        )}
       </div>
       <button type="button" onClick={() => navigate('/backend')}
         className="tb-press shrink-0 rounded-full bg-zinc-100 dark:bg-zinc-800 px-4 py-1.5 text-[15px] font-semibold text-blue-600 dark:text-blue-400">

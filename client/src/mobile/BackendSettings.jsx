@@ -16,8 +16,13 @@ function hostOf(u) {
 }
 
 /** 连上后保存并整页重载；从工作台连的，重载后停在工作台 */
-function switchTo(url, embedded) {
+function switchTo(url, embedded, name = '') {
   setBackendUrl(url);
+  // 记下是哪台设备，工作台的「后端」卡片显示设备名
+  try {
+    if (name) localStorage.setItem('tb.backendDevice', JSON.stringify({ url, name }));
+    else localStorage.removeItem('tb.backendDevice');
+  } catch { /* 只是显示用 */ }
   markOnboarded();
   if (embedded) {
     try { sessionStorage.setItem('tb.startTab', 'work'); } catch { /* 停在默认栏 */ }
@@ -59,7 +64,7 @@ function MyDevices({ embedded, current }) {
       // 每个地址同时试，按报上来的顺序取第一个连得上的
       const results = await Promise.all(d.admin_urls.map((u) => probeBackend(u, { timeoutMs: 5000 })));
       const hit = results.find((r) => r.ok);
-      if (hit) { switchTo(hit.url, embedded); return; }
+      if (hit) { switchTo(hit.url, embedded, d.name || ''); return; }
       setErrId(d.id);
     } catch {
       setErrId(d.id);
