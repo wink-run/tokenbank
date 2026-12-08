@@ -7,6 +7,7 @@ import { useLang } from '../store/lang';
 import { useAuth } from '../store/index';
 import { getPublicCommunityAgent } from '../api/client';
 import { StreamMarkdownContent, ZoomImage, LinkifiedText } from '../components/RichMediaContent';
+import { TaskArtifacts } from '../components/ExecutionResult';
 import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
 import {
   useConv, isRunning, setOpenConv, setDraft, newChat, stopChat, useHistory, openHistory, deleteHistory,
@@ -167,6 +168,7 @@ function Reply({ m, isLast, running, now, onRegenerate, onEdit, onSignIn }) {
               )}
             </>
           )}
+        {!m.pending && m.artifacts?.length > 0 && <TaskArtifacts artifacts={m.artifacts} />}
         {m.pending && m.note && (
           <div className="mt-1 text-[12px] text-amber-600">{t(`mobile.chat.note.${m.note}`)}</div>
         )}

@@ -109,6 +109,31 @@ function finishMessage(key, msgId, patch) {
   if (ctl?.share) finishTurn(key, ctl.share, !failed);
 }
 
+/**
+ * 任务成品存进对话：只留名字、类型和地址（path 是执行那台机器上的位置，url 是云端中转）。
+ * 不存 data URL，免得把本机存储撑满。
+ */
+export function keepArtifacts(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const a of list) {
+    if (!a || typeof a !== 'object') continue;
+    const path = typeof a.path === 'string' ? a.path : '';
+    const url = typeof a.url === 'string' ? a.url : '';
+    if (!path && !url) continue;
+    out.push({
+      name: String(a.name || '').slice(0, 160),
+      ...(a.mime ? { mime: String(a.mime).slice(0, 100) } : {}),
+      ...(a.kind ? { kind: String(a.kind).slice(0, 20) } : {}),
+      ...(Number(a.size) > 0 ? { size: Number(a.size) } : {}),
+      ...(path ? { path } : {}),
+      ...(url ? { url } : {}),
+    });
+    if (out.length >= 32) break;
+  }
+  return out;
+}
+
 // ── 订阅 ──────────────────────────────────────────────────────────────────────
 
 function subscribe(fn) {
@@ -445,8 +470,10 @@ function followOwn(key, msgId, ctl) {
       if (['completed', 'failed', 'cancelled'].includes(task.status)) {
         ctl.off?.();
         const out = String(task.result?.summary || task.result?.output || '').trim();
+        const artifacts = keepArtifacts(task.result?.artifacts);
         finishMessage(key, msgId, (m) => ({
           content: out && out.length >= String(m.content || '').trim().length * 0.5 ? out : (m.content || out),
+          ...(artifacts.length ? { artifacts } : {}),
           ...(device ? { device } : {}),
           ...(task.status === 'cancelled' ? { stopped: true } : {}),
           ...(task.status === 'failed' ? { error: task.error || task.result?.error || 'failed', errorKind: classifyError(task.error || task.result?.error) } : {}),
@@ -530,7 +557,11 @@ async function readCloudStream(res, key, msgId, ctl) {
           ...(ev.tool ? { activeTool: String(ev.tool).slice(0, 60) } : {}),
         }));
       } else if (ev.event === 'done') {
-        finishMessage(key, msgId, (m) => ({ content: String(ev.output || m.content || ''), activeTool: '' }));
+        const artifacts = keepArtifacts(ev.artifacts);
+        finishMessage(key, msgId, (m) => ({
+          content: String(ev.output || m.content || ''), activeTool: '',
+          ...(artifacts.length ? { artifacts } : {}),
+        }));
         return true;
       } else if (ev.event === 'error') {
         const msg = errorText(ev, 'failed');

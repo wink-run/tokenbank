@@ -153,6 +153,12 @@ function collectMeshOutputs(executor, taskId, workingDir, before) {
           seen.add(f.path);
           all.push(f);
         }
+        // 执行器已经收进输出目录的成品（task-outputs.js）。正文里的路径已换成输出目录，上面按 /tmp 找不到
+        for (const a of Array.isArray(task?.result?.artifacts) ? task.result.artifacts : []) {
+          if (!a?.path || seen.has(a.path)) continue;
+          seen.add(a.path);
+          all.push({ path: a.path, name: a.name, size: a.size });
+        }
         const list = [];
         for (const f of all) {
           try {
@@ -196,6 +202,12 @@ function taskToResponse(task) {
   if (device) metadata.mesh_device = device;
   // 产出文件清单：派活方按需经设备通道拉
   if (Array.isArray(task?.result?.mesh_files) && task.result.mesh_files.length) metadata.mesh_files = task.result.mesh_files;
+  // 成品清单：path 是执行这台机器上的位置，管理口 /api/fs 可读
+  if (Array.isArray(task?.result?.artifacts) && task.result.artifacts.length) {
+    metadata.artifacts = task.result.artifacts
+      .filter((a) => a && a.path)
+      .map((a) => ({ name: a.name, mime: a.mime, kind: a.kind, size: a.size, path: a.path }));
+  }
   const finishing = meshOutputsPending.has(task?.id) && ['completed', 'failed', 'cancelled'].includes(task?.status);
   const response = {
     id: task.id,

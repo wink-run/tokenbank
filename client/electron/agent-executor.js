@@ -1478,7 +1478,16 @@ class AgentExecutor extends EventEmitter {
     const note = `\n\n产出文件（从 ${result.device || '那台设备'} 拉回本机）：\n${lines.join('\n')}`;
     let base = String(result.output || '').split('\n\n产出文件（')[0];
     base = require('./contribute-session').replaceExactPaths(base, replacements);
-    this.setTaskResultExtra(taskId, { files: out, output: base + note, summary: base + note, outputsReady: true });
+    // 和本机执行的任务同一个形状，手机、网页版按 artifacts 显示
+    const taskOutputs = require('./task-outputs');
+    const artifacts = out.filter((f) => f.path).map((f) => {
+      const mime = taskOutputs.mimeOf(f.name || f.path);
+      return { name: f.name || path.basename(f.path), mime, kind: taskOutputs.kindOf(mime), size: Number(f.size) || 0, path: f.path };
+    });
+    this.setTaskResultExtra(taskId, {
+      files: out, output: base + note, summary: base + note, outputsReady: true,
+      ...(artifacts.length ? { artifacts } : {}),
+    });
     return out;
   }
 
@@ -2416,6 +2425,13 @@ class AgentExecutor extends EventEmitter {
       if (imgInfo.suffix && !claudeMultimodal) userPrompt = `${userPrompt}${imgInfo.suffix}`;
       if (fileInfo.suffix) userPrompt = `${userPrompt}${fileInfo.suffix}`;
 
+      // 成品交付：给这一轮一个输出目录，结束时统一收取（见 task-outputs.js）。
+      // 出租接单在沙箱里跑、由 agent-worker 按工作目录收，这里不插手。
+      const taskOutputs = require('./task-outputs');
+      const outputDir = confined ? '' : taskOutputs.prepareOutputDir(taskId);
+      const outputsStartedAt = Date.now();
+      if (outputDir) userPrompt = `${userPrompt}\n\n${taskOutputs.deliveryHint(outputDir)}`;
+
       if (assistant && mode === 'orchestrator') {
         throw new Error('自定义 Assistant 请在其标签页直调使用，聚合入口请选 CLI Agent');
       }
@@ -2536,6 +2552,10 @@ class AgentExecutor extends EventEmitter {
       if (claudeLike && projectDir && !args.includes(projectDir)) {
         args.push('--add-dir', projectDir);
       }
+      // 输出目录不在工作目录里，Claude 要放行才能写
+      if (claudeLike && outputDir && !args.includes(outputDir)) {
+        args.push('--add-dir', outputDir);
+      }
 
       // 出租接单：系统定义里说明自己是在给雇佣方干活，不能报本机路径。主人从云端调自己的不算出租
       if (confined && options.callContext !== 'owner') {
@@ -2561,6 +2581,7 @@ class AgentExecutor extends EventEmitter {
         virtualAgentId: agentId,
         gatewayAgentId: effectiveAgentId,
         sessionKey: options.sessionKey || null,
+        outputDir,
       });
 
       // 停止竞态：进程退出时任务可能已被标为 cancelled，只补写 sessionId
@@ -2571,6 +2592,25 @@ class AgentExecutor extends EventEmitter {
       }
 
       const doneStatus = 'completed';
+
+      // 收取成品：调用方可能在手机或别的电脑上，正文里的本机临时路径换成管理口读得到的位置
+      if (outputDir) {
+        try {
+          const harvested = taskOutputs.harvestTaskOutputs({
+            outputDir,
+            text: result.summary || '',
+            startedAt: outputsStartedAt,
+            workDirs: [runDir, projectDir],
+          });
+          if (harvested.artifacts.length) {
+            result.summary = harvested.text;
+            result.artifacts = harvested.artifacts;
+          }
+          taskOutputs.cleanupOutputs();
+        } catch (e) {
+          console.warn('[AgentExecutor] 收取成品失败:', e.message);
+        }
+      }
 
       // 更新任务结果（失败也不阻断完成事件，避免 UI 卡在 executing）
       try {
@@ -2595,6 +2635,7 @@ class AgentExecutor extends EventEmitter {
           summary: result.summary,
           stderr: result.stderr,
           files: result.files,
+          ...(result.artifacts ? { artifacts: result.artifacts } : {}),
           stepCount: result.stepCount,
           cliSessionId: result.cliSessionId,
         },
@@ -2697,6 +2738,7 @@ class AgentExecutor extends EventEmitter {
       sessionInstanceId = null,
       stdinPayload = null,
       isolateTemp = false,
+      outputDir = '',
     } = options;
 
     const cliCfg = AGENT_CLI[gatewayAgentId] || {};
@@ -2741,6 +2783,7 @@ class AgentExecutor extends EventEmitter {
       const skillEnv = require('./skill-env').allEnv();
       Object.assign(spawnEnv, skillEnv);
     } catch (e) { console.warn('[AgentExecutor] 技能配置注入失败:', e.message); }
+    if (outputDir) spawnEnv.TB_OUTPUT_DIR = outputDir;
 
     try {
       require('./api-retry-trace').traceAgentSpawnEnv({

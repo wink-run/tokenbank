@@ -2,8 +2,9 @@
 // Agent 执行结果组件
 import React from 'react';
 import { useLang } from '../store/lang';
-import { PathLink } from './RichMediaContent';
+import { PathLink, ZoomImage } from './RichMediaContent';
 import { resolveMediaUrl } from '../lib/mediaUrl';
+import { useFileUrl, isRemoteFrontend } from '../api/files';
 
 /** 把 data URL 存成文件。坏数据只是下不下来，不打断结果卡。 */
 function downloadDataUrl(file) {
@@ -30,55 +31,87 @@ function artifactHref(file) {
   return '';
 }
 
-/** 远程成品：图片直接看，其余提供下载。地址是中转链接，不走本机路径预览。 */
+const IMAGE_NAME_RE = /\.(png|jpe?g|gif|webp|svg|bmp|heic|avif)$/i;
+const VIDEO_NAME_RE = /\.(mp4|m4v|webm|mov|mkv)$/i;
+const AUDIO_NAME_RE = /\.(mp3|wav|m4a|aac|ogg|flac)$/i;
+
+function artifactKind(file) {
+  const name = String(file?.name || file?.path || '');
+  const mime = String(file?.mime || '');
+  if (file?.kind === 'image' || mime.startsWith('image/') || IMAGE_NAME_RE.test(name)) return 'image';
+  if (file?.kind === 'video' || mime.startsWith('video/') || VIDEO_NAME_RE.test(name)) return 'video';
+  if (file?.kind === 'audio' || mime.startsWith('audio/') || AUDIO_NAME_RE.test(name)) return 'audio';
+  return 'file';
+}
+
+const nameClass = 'text-xs font-mono text-zinc-700 dark:text-zinc-300 underline-offset-2 hover:underline break-all';
+const mediaClass = 'max-h-64 max-w-full rounded-lg border border-black/10 dark:border-white/10';
+
+/**
+ * 执行这台机器上的成品（本机任务收进输出目录的、从别的设备拉回来的）。
+ * 手机 / 网页版经管理口 /api/fs 取；桌面窗口和后端同机，图片走本机预览，其余点开本机文件。
+ */
+function LocalArtifact({ file }) {
+  const kind = artifactKind(file);
+  const view = useFileUrl(file.path);
+  const download = useFileUrl(file.path, { download: true });
+  const name = String(file.name || '') || 'file';
+  const remote = isRemoteFrontend();
+  return (
+    <figure className="space-y-1">
+      {kind === 'image' && <ZoomImage src={file.path} alt={name} className={mediaClass} />}
+      {kind === 'video' && view && <video src={view} controls playsInline preload="metadata" className="max-h-64 w-full rounded-lg bg-black" />}
+      {kind === 'audio' && view && <audio src={view} controls preload="metadata" className="w-full" />}
+      {remote
+        ? (download
+          ? <a href={download} download={name} target="_blank" rel="noopener noreferrer" className={nameClass}>{name}</a>
+          : <span className={nameClass}>{name}</span>)
+        : <PathLink path={file.path} title={file.path} className="text-xs" />}
+    </figure>
+  );
+}
+
+/** 经云端中转或 data URL 回来的成品（雇佣的、社区的）：图片直接看，其余提供下载。 */
+function RelayedArtifact({ file }) {
+  const href = artifactHref(file);
+  const kind = artifactKind(file);
+  const name = String(file.name || '') || 'file';
+  const src = kind === 'image' ? (href || file.dataUrl) : '';
+  return (
+    <figure className="space-y-1">
+      {src && <img src={src} alt={name} className={mediaClass} />}
+      {kind === 'video' && href && <video src={href} controls playsInline preload="metadata" className="max-h-64 w-full rounded-lg bg-black" />}
+      {kind === 'audio' && href && <audio src={href} controls preload="metadata" className="w-full" />}
+      {href ? (
+        <a href={href} download={name} target="_blank" rel="noopener noreferrer" className={nameClass}>{name}</a>
+      ) : (
+        <button type="button" onClick={() => downloadDataUrl(file)} className={nameClass}>{name}</button>
+      )}
+    </figure>
+  );
+}
+
+/**
+ * 任务成品。一个清单三种来源：
+ *   path    执行这台机器上的文件（本机任务、拉回来的跨设备文件）
+ *   url     云端中转地址（/media/agent/…）
+ *   dataUrl 旧版直接带回的内容
+ */
 export function RemoteArtifacts({ artifacts }) {
-  const list = (Array.isArray(artifacts) ? artifacts : []).filter((item) => item && (item.dataUrl || artifactHref(item)));
+  const list = (Array.isArray(artifacts) ? artifacts : [])
+    .filter((item) => item && (item.path || item.dataUrl || artifactHref(item)));
   if (!list.length) return null;
   return (
     <div className="mt-2 space-y-2">
-      {list.map((file, index) => {
-        const href = artifactHref(file);
-        const name = String(file.name || '');
-        const previewable = file.kind === 'image' || /\.(png|jpe?g|gif|webp|svg)$/i.test(name);
-        const video = /^video\//.test(String(file.mime || '')) || /\.(mp4|m4v|webm|mov|mkv)$/i.test(name);
-        const src = previewable ? (href || file.dataUrl) : '';
-        return (
-          <figure key={`${file.name || 'file'}-${index}`} className="space-y-1">
-            {src && (
-              <img
-                src={src}
-                alt={file.name || ''}
-                className="max-h-64 max-w-full rounded-lg border border-black/10 dark:border-white/10"
-              />
-            )}
-            {video && href && (
-              <video src={href} controls preload="metadata" className="max-h-64 w-full rounded-lg bg-black" />
-            )}
-            {href ? (
-              <a
-                href={href}
-                download={file.name || 'file'}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-mono text-zinc-700 dark:text-zinc-300 underline-offset-2 hover:underline"
-              >
-                {file.name || 'file'}
-              </a>
-            ) : (
-              <button
-                type="button"
-                onClick={() => downloadDataUrl(file)}
-                className="text-xs font-mono text-zinc-700 dark:text-zinc-300 underline-offset-2 hover:underline"
-              >
-                {file.name || 'file'}
-              </button>
-            )}
-          </figure>
-        );
-      })}
+      {list.map((file, index) => (file.path && !artifactHref(file)
+        ? <LocalArtifact key={`${file.path}-${index}`} file={file} />
+        : <RelayedArtifact key={`${file.name || 'file'}-${index}`} file={file} />))}
     </div>
   );
 }
+
+/** 任务成品的统一叫法 */
+export const TaskArtifacts = RemoteArtifacts;
 
 export default function ExecutionResult({ result, task }) {
   const { t } = useLang();
