@@ -1,4 +1,8 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, shell, clipboard, dialog, nativeTheme } = require('electron');
+// 允许手机连接：先记下所有 IPC handler、转发窗口推送，管理口按同名 channel 调用（electron/remote-access.js）
+const remoteAccess = require('./remote-access');
+remoteAccess.installRegistry(ipcMain);
+remoteAccess.mirrorEvents(app);
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -2868,6 +2872,12 @@ function registerIPC() {
       customName: opts?.customName || '',
     });
   });
+  // 与 Docker 版同名：手机连进来时显示是哪台
+  ipcMain.handle('device:identity', () => {
+    let device_id = '';
+    try { device_id = ensureDeviceId('desktop'); } catch { /* 没有设备号 */ }
+    return { ...deviceIdentity.collect({ type: 'desktop', version: app.getVersion() }), device_id };
+  });
   // 只读 ~/.tokenbank/device-id。文件不在就新建，不从 config.json 恢复
   ipcMain.on('app:getDeviceId', (e) => {
     try { e.returnValue = ensureDeviceId('desktop'); }
@@ -5553,6 +5563,18 @@ app.whenReady().then(() => {
   require('../shared/shim-linker-bootstrap').installShimLinkerResolvers(readLocalConfig);
   // 端口占用检测：被占则弹框提示 + 退出，避免网关静默起不来后 app 假装在运行。
   const GATEWAY_PORT = 11430;
+  // 允许手机连接：管理口 = 网关端口 + 1（11431），开关在设置里
+  try {
+    remoteAccess.setup({
+      ipcMain,
+      port: GATEWAY_PORT + 1,
+      readAgentConfig,
+      writeAgentConfig,
+      readLocalConfig,
+      serverUrl: () => readLocalConfig()?.cloud_config?.url || defaultServerUrlFromEnv(),
+      gatewayStatus: () => gateway.getStatus(),
+    });
+  } catch (e) { console.warn('[remote-access] setup:', e.message); }
   let _portFatalShown = false;
   function gatewayPortOccupied() {
     if (_portFatalShown) return; _portFatalShown = true;

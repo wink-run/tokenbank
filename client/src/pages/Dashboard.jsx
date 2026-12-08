@@ -12,6 +12,7 @@ import { formatDeviceTitle, deviceIdentityKey, mergeSameDevices } from '../lib/d
 import { getUserDevices } from '../api/client';
 import { getReportedDeviceId } from '../hooks/useDeviceReporter';
 import { useMeshDevices, relayBadge, getSelfSettings } from '../api/meshDevices';
+import { rpcOr } from '../api/rpc';
 
 /** 几行用量相加成一台（次数、Token、费用、分层、模型） */
 function sumUsageRows(rows, base) {
@@ -515,7 +516,7 @@ export default function Dashboard() {
       const id = window.electronAPI?.app?.getDeviceId?.();
       if (id) { setThisDeviceId(String(id)); return; }
     } catch { /* 走下面的网页接口 */ }
-    fetch('/api/device-identity').then(r => (r.ok ? r.json() : null))
+    rpcOr('device:identity', [], '/api/device-identity')
       .then(d => { if (d?.device_id) setThisDeviceId(String(d.device_id)); }).catch(() => {});
   }, []);
 
@@ -548,9 +549,7 @@ export default function Dashboard() {
         setToolUsage(data.tool_usage || { total: 0, items: [] });
         setMcpUsage(data.mcp_usage || { total: 0, servers: [], items: [] });
       } else {
-        const r = await fetch(`/api/local-stats?days=${days}`);
-        if (!r.ok) throw new Error(`local-stats ${r.status}`);
-        data = await r.json();
+        data = await rpcOr('localStats:query', [days], `/api/local-stats?days=${days}`);
         setAppsUsage(enrichAppsUsageBilling(data.app_usage || [], billableSubsList, days, catalog, acct));
         setSkillUsage(data.skill_usage || { total: 0, items: [] });
         setToolUsage(data.tool_usage || { total: 0, items: [] });
@@ -571,7 +570,7 @@ export default function Dashboard() {
       // 压缩比统计（本机：无损 JSON 压缩省下的 token）
       const cp = window.electronAPI?.localStats?.compression
         ? window.electronAPI.localStats.compression(days)
-        : fetch(`/api/compression-stats?days=${days}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+        : rpcOr('localStats:compression', [days], `/api/compression-stats?days=${days}`).catch(() => null);
       Promise.resolve(cp).then(s => setCompStats(s || null)).catch(() => setCompStats(null));
     } catch (e) {
       console.error('dashboard load', e);

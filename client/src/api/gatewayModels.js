@@ -1,6 +1,7 @@
 // 本地网关可选模型：统一从 /v1/models 拉取（OpenAI 列表格式），网关页与调试页共用
 import { readHiddenModels } from '../lib/hidden-models';
 import { getConfig, getGateway, getLocalConfig, getApps, isElectron } from './adapter';
+import { rpc } from './rpc';
 import { getServerUrl, normalizeServerBase } from '../config';
 import { loadUserAccounts } from './userAccounts';
 import { fetchServerCommunityModels } from '../lib/communityModels';
@@ -101,7 +102,7 @@ function refreshPeerModelsCache(cfg) {
   if (cfg && !isCommunityP2pEnabled(cfg)) return;
   const run = isElectron() && window.electronAPI?.gateway?.refreshPeerModels
     ? window.electronAPI.gateway.refreshPeerModels()
-    : fetch('/api/gateway/refresh-peer-models', { method: 'POST' });
+    : rpc('gateway:refreshPeerModels', [], () => fetch('/api/gateway/refresh-peer-models', { method: 'POST' }));
   Promise.resolve(run).catch(() => {});
 }
 
@@ -111,11 +112,11 @@ async function fetchLocalGatewayV1ModelsJson() {
   if (!isElectron()) {
     try {
       const base = import.meta.env?.VITE_ADMIN_BASE ?? '';
-      const res = await fetch(`${base}/api/gateway/v1-models`);
-      if (res.ok) {
-        const json = await res.json();
-        if (json && typeof json === 'object') return json;
-      }
+      const json = await rpc('gateway:v1Models', [], async () => {
+        const res = await fetch(`${base}/api/gateway/v1-models`);
+        return res.ok ? res.json() : null;
+      });
+      if (json && typeof json === 'object') return json;
     } catch {}
   }
 

@@ -11,8 +11,8 @@ const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-remote-')
 process.env.HOME = HOME;
 process.env.USERPROFILE = HOME;
 
-const remoteAuth = require('../remote-auth');
-const fileServe = require('../file-serve');
+const remoteAuth = require('../../shared/remote-auth');
+const fileServe = require('../../shared/file-serve');
 
 function fakeReq(ip, headers = {}) {
   return { socket: { remoteAddress: ip }, headers, method: 'GET' };
@@ -33,6 +33,9 @@ test('还没登录：局域网放行，公网拒绝', async () => {
   const r = await remoteAuth.authorize(fakeReq('49.232.47.216'), {});
   assert.equal(r.ok, false);
   assert.equal(r.error, 'backend_not_signed_in');
+  // 桌面版：没登录时局域网也不放行
+  assert.equal((await remoteAuth.authorize(fakeReq('192.168.1.20'), { requireAccount: true })).ok, false);
+  assert.equal((await remoteAuth.authorize(fakeReq('127.0.0.1'), { requireAccount: true })).ok, true);
 });
 
 test('已登录：要带同一账号的令牌，向云端核实', async () => {

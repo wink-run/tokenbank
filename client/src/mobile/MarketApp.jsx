@@ -520,10 +520,7 @@ function Me() {
               <span className={value}>{credits != null ? Math.round(Number(credits) * 100) / 100 : '—'}</span>
             </div>
           )}
-          <button type="button" onClick={() => navigate('/backend', { state: { from: '/me' } })} className={`${row} w-full`}>
-            <span>{t('mobile.me.backend')}</span>
-            <span className={value}>{backend.replace(/^https?:\/\//, '') || t('mobile.me.backendNone')} ›</span>
-          </button>
+          {/* 后端连接在工作台「后端」卡片里切换，这里不再放入口 */}
           {backend && mesh.enabled && mesh.devices.length > 0 && (
             <div>
               <button type="button" onClick={() => setDevicesOpen((v) => !v)} aria-expanded={devicesOpen} className={`${row} w-full`}>

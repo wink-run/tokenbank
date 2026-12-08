@@ -25,9 +25,9 @@ const configLoader = require('../electron/config-loader');
 const appsUsage = require('../shared/apps-usage-handlers');
 const agentControl = require('./agent-control');
 const reporter = require('../shared/device-reporter');
-const backendUrls = require('./backend-urls');
-const remoteAuth = require('./remote-auth');
-const fileServe = require('./file-serve');
+const backendUrls = require('../shared/backend-urls');
+const remoteAuth = require('../shared/remote-auth');
+const fileServe = require('../shared/file-serve');
 const ipcBridge = require('./ipc-bridge');
 
 // ── Module state ──────────────────────────────────────────────────────────────
@@ -338,6 +338,187 @@ async function refreshPeerModelsNow() {
   }
   return refreshGatewayPeerModels(_gateway, readLocalConfig, defaultServerUrlFromEnv, readAgentConfig);
 }
+
+// ── Docker 版自己的 handler：与桌面版同名的 apps:*、设备代理、设备信息 ─────────────
+// 应用纳管在容器里有自己的做法（npm 装在容器内、检测到的命令行智能体等），但对外名字和参数与桌面版一致。
+function httpError(status, message) {
+  const e = new Error(message);
+  e.status = status;
+  return e;
+}
+
+function registerDockerHandlers(ipcMain) {
+  const on = (ch, fn) => ipcMain.handle(ch, (_e, ...args) => fn(...args));
+
+  on('apps:list', () => listAppsWithDetected());
+  on('apps:supported', () => listSupportedCliApps());
+  on('apps:npmGlobalInstall', async ({ id } = {}) => {
+    const appId = String(id || '').trim();
+    if (!appId) throw httpError(400, 'id required');
+    return npmGlobalInstall(appId);
+  });
+  on('apps:npmGlobalUninstall', async ({ id } = {}) => {
+    const appId = String(id || '').trim();
+    if (!appId) throw httpError(400, 'id required');
+    return npmGlobalUninstall(appId);
+  });
+
+  // 写配置文件类应用的纳管（与桌面版共用 electron/config-file-write.js）
+  on('apps:writeConfigFile', async (body = {}) => {
+    const cfg = readAppsCfg();
+    const appRec = cfg.apps.find(a => a.id === body.app_id);
+    if (!appRec) throw httpError(404, 'app-not-found');
+    if (!appRec.config_file && appRec.inject !== 'config-file') return { ok: false, error: 'not-config-file-app' };
+    try {
+      const writer = require('../electron/config-file-write');
+      const r = await writer.writeConfigFile({
+        appRec,
+        config_file: body.config_file,
+        patch: body.patch,
+        env: body.env,
+        route_id: body.route_id,
+        route_ids: body.route_ids,
+        allowCreate: true,
+      });
+      if (r?.ok) {
+        const next = readAppsCfg();
+        const idx = next.apps.findIndex(a => a.id === appRec.id);
+        if (idx >= 0) { next.apps[idx] = { ...next.apps[idx], hosted: true }; persistAppsCfg(next); }
+      }
+      return r;
+    } catch (e) {
+      return { ok: false, error: String(e.message || e).slice(0, 300) };
+    }
+  });
+  on('apps:revertConfigFile', (body = {}) => {
+    const appRec = readAppsCfg().apps.find(a => a.id === body.app_id);
+    try {
+      return require('../electron/config-file-write').revertConfigFile({ appRec, config_file: body.config_file });
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+
+  // 检测到的命令行智能体落成正式记录
+  on('apps:ensureShimApp', (body = {}) => {
+    const agentId = String(body.agent_id || '').trim();
+    if (!agentId) throw httpError(400, 'agent_id required');
+    const cfg = readAppsCfg();
+    const existing = cfg.apps.find(a => a.agent_id === agentId && a.link_method === 'shim');
+    if (existing) return existing;
+    const app = {
+      id: 'app-shim-' + agentId,
+      name: body.name || agentId, icon: body.icon || '🤖',
+      link_method: 'shim', agent_id: agentId,
+      api_key: 'sk-local-' + rndHex(16), route_id: null,
+      description: '', allowed_models: [], max_rpm: null,
+      max_concurrent: null, allow_stream: true,
+      created_at: new Date().toISOString(),
+    };
+    cfg.apps.push(app);
+    persistAppsCfg(cfg);
+    return app;
+  });
+
+  on('apps:claudeModels', () => { try { return configLoader.claudeModels() || []; } catch { return []; } });
+  on('apps:stats', (list) => appsUsage.getAppStats(localStats, Array.isArray(list) ? list : []));
+  on('apps:detail', ({ app, days } = {}) => appsUsage.getAppDetail(localStats, app, days));
+  on('apps:sessionTrace', ({ agent_id, session_id } = {}) => appsUsage.getSessionTrace(localStats, agent_id, session_id));
+  on('apps:handoffTargets', () => appsUsage.getHandoffTargets());
+
+  on('apps:create', (body = {}) => {
+    const cfg = readAppsCfg();
+    const app = createAppRecord(body);
+    cfg.apps.push(app);
+    persistAppsCfg(cfg);
+    if (app.link_method === 'shim' && app.agent_id === 'claude-code'
+      && app.hosted && (app.route_id || (app.route_ids && app.route_ids.length))) {
+      try {
+        const { syncShimClaudeEndpointConfig, defaultGatewayOrigin } = require('../shared/shim-linker-bootstrap');
+        syncShimClaudeEndpointConfig(app, { gatewayOrigin: defaultGatewayOrigin() });
+      } catch (e) {
+        console.warn('[admin-api] claude endpoint sync (create):', e.message);
+      }
+    }
+    return app;
+  });
+
+  // 找不到返回 null（与桌面版一致）
+  on('apps:update', async (body = {}) => {
+    const appId = body.id;
+    const cfg = readAppsCfg();
+    const idx = cfg.apps.findIndex(a => a.id === appId);
+    if (idx === -1) return null;
+    const oldRouteIds = cfg.apps[idx].route_ids || (cfg.apps[idx].route_id ? [cfg.apps[idx].route_id] : []);
+    const { api_key: _drop, id: _id, ...patch } = body;
+    cfg.apps[idx] = { ...cfg.apps[idx], ...patch };
+    persistAppsCfg(cfg);
+    const updated = cfg.apps[idx];
+    // config-file 应用路由变化后同步重写本地配置，不依赖前端 host_method
+    if (updated.config_file || updated.inject === 'config-file') {
+      const newRouteIds = updated.route_ids || (updated.route_id ? [updated.route_id] : []);
+      if (JSON.stringify(oldRouteIds) !== JSON.stringify(newRouteIds)) {
+        try {
+          const wr = await require('../electron/config-file-write').writeConfigFile({
+            appRec: updated, route_id: updated.route_id, route_ids: updated.route_ids, allowCreate: false,
+          });
+          if (!wr?.ok) console.warn('[admin-api] route-changed rewrite failed:', wr?.error);
+        } catch (e) {
+          console.warn('[admin-api] route-changed rewrite error:', e.message);
+        }
+      }
+    }
+    // Claude Code shim：路由/托管变化时写 ~/.claude/settings.json
+    if (updated.link_method === 'shim' && updated.agent_id === 'claude-code'
+      && ['route_id', 'route_ids', 'hosted'].some((k) => Object.prototype.hasOwnProperty.call(patch, k))) {
+      try {
+        const { syncShimClaudeEndpointConfig, defaultGatewayOrigin } = require('../shared/shim-linker-bootstrap');
+        syncShimClaudeEndpointConfig(updated, { gatewayOrigin: defaultGatewayOrigin() });
+      } catch (e) {
+        console.warn('[admin-api] claude endpoint sync:', e.message);
+      }
+    }
+    return updated;
+  });
+
+  on('apps:delete', (appId) => {
+    const cfg = readAppsCfg();
+    cfg.apps = cfg.apps.filter(a => a.id !== appId);
+    persistAppsCfg(cfg);
+    return { ok: true };
+  });
+
+  on('apps:regenKey', (appId) => {
+    const cfg = readAppsCfg();
+    const idx = cfg.apps.findIndex(a => a.id === appId);
+    if (idx === -1) return { ok: false, error: 'not found' };
+    if (!(cfg.apps[idx].link_method === 'api-key' || cfg.apps[idx].link_method === 'manual')) {
+      return { ok: false, error: 'not-key-app' };
+    }
+    cfg.apps[idx].api_key = 'sk-local-' + rndHex(16);
+    persistAppsCfg(cfg);
+    return { ok: true, api_key: cfg.apps[idx].api_key };
+  });
+
+  // P2P 贡献 Agent 启停（桌面版同名）
+  on('agent:status', () => ({ running: agentControl.isRunning() }));
+  on('agent:start', () => { agentControl.startAgent(); return { running: agentControl.isRunning() }; });
+  on('agent:stop', () => { agentControl.stopAgent(); return { running: false }; });
+  on('agent:getLogs', () => agentControl.getLogs());
+
+  // 设备信息（App 连后端时显示是哪台）
+  on('device:identity', () => {
+    const st = _gateway?.getStatus?.() || {};
+    let pkgVer = '0.0.0';
+    try { pkgVer = require('../package.json').version || pkgVer; } catch (_) { /* 默认 */ }
+    return {
+      ...deviceIdentity.collect({ type: 'cli', port: st.port || 11430, version: pkgVer }),
+      device_id: ensureDeviceId('cli'),
+    };
+  });
+}
+
+ipcBridge.setPlatformHandlers(registerDockerHandlers);
 
 // 网关、统计、本机配置、策略组、模型配置：与桌面版共用 electron/ipc-handlers-core.js
 ipcBridge.setCoreContext({
@@ -709,19 +890,7 @@ async function handleRequest(req, res) {
   }
 
   // Docker / CLI Web：设备注册用标识（无电脑名时回退 IP）
-  if (method === 'GET' && url === '/api/device-identity') {
-    const st = _gateway.getStatus();
-    let pkgVer = '0.0.0';
-    try { pkgVer = require('../package.json').version || pkgVer; } catch (_) {}
-    return json(res, 200, {
-      ...deviceIdentity.collect({
-        type: 'cli',
-        port: st?.port || 11430,
-        version: pkgVer,
-      }),
-      device_id: ensureDeviceId('cli'),
-    });
-  }
+  if (method === 'GET' && url === '/api/device-identity') return json(res, 200, await ipcBridge.call('device:identity'));
 
   if (method === 'POST' && url === '/api/gateway/refresh-peer-models') {
     try {
@@ -841,23 +1010,13 @@ async function handleRequest(req, res) {
 
   // ── P2P 贡献 Agent（Docker / CLI，对应 Electron agent:* IPC）────────────────
 
-  if (method === 'GET' && url === '/api/agent/status') {
-    return json(res, 200, { running: agentControl.isRunning() });
-  }
+  if (method === 'GET' && url === '/api/agent/status') return json(res, 200, await ipcBridge.call('agent:status'));
 
-  if (method === 'GET' && url === '/api/agent/logs') {
-    return json(res, 200, { logs: agentControl.getLogs() });
-  }
+  if (method === 'GET' && url === '/api/agent/logs') return json(res, 200, { logs: await ipcBridge.call('agent:getLogs') });
 
-  if (method === 'POST' && url === '/api/agent/start') {
-    agentControl.startAgent();
-    return json(res, 200, { running: agentControl.isRunning() });
-  }
+  if (method === 'POST' && url === '/api/agent/start') return json(res, 200, await ipcBridge.call('agent:start'));
 
-  if (method === 'POST' && url === '/api/agent/stop') {
-    agentControl.stopAgent();
-    return json(res, 200, { running: false });
-  }
+  if (method === 'POST' && url === '/api/agent/stop') return json(res, 200, await ipcBridge.call('agent:stop'));
 
   // ── Local config routes ─────────────────────────────────────────────────────
 
@@ -917,202 +1076,49 @@ async function handleRequest(req, res) {
 
   // ── Apps（Docker Web UI 新建/编辑应用）──────────────────────────────────────
 
-  if (method === 'GET' && url === '/api/apps') {
-    return json(res, 200, listAppsWithDetected());
-  }
+  // ── 应用纳管：旧 REST 路径转到 apps:* handler（见 registerDockerHandlers）──────
+  if (method === 'GET' && url === '/api/apps') return json(res, 200, await ipcBridge.call('apps:list'));
+  if (method === 'GET' && url === '/api/apps/supported') return json(res, 200, await ipcBridge.call('apps:supported'));
+  if (method === 'GET' && url === '/api/apps/claude-models') return json(res, 200, await ipcBridge.call('apps:claudeModels'));
+  if (method === 'GET' && url === '/api/apps/handoff-targets') return json(res, 200, await ipcBridge.call('apps:handoffTargets'));
 
-  if (method === 'GET' && url === '/api/apps/supported') {
-    return json(res, 200, listSupportedCliApps());
-  }
-
-  if (method === 'POST' && (url === '/api/apps/npm-install' || url === '/api/apps/npm-uninstall')) {
-    const body = await readBody(req);
-    const id = String(body.id || '').trim();
-    if (!id) return json(res, 400, { ok: false, error: 'id required' });
-    const r = url.endsWith('npm-install') ? await npmGlobalInstall(id) : await npmGlobalUninstall(id);
-    return json(res, 200, r);
-  }
-
-  // 写配置文件类应用的纳管（Docker 与桌面版共用 electron/config-file-write.js）
-  if (method === 'POST' && url === '/api/apps/write-config-file') {
-    const body = await readBody(req);
-    const cfg = readAppsCfg();
-    const appRec = cfg.apps.find(a => a.id === body.app_id);
-    if (!appRec) return json(res, 404, { ok: false, error: 'app-not-found' });
-    if (!appRec.config_file && appRec.inject !== 'config-file') {
-      return json(res, 200, { ok: false, error: 'not-config-file-app' });
-    }
+  const appsPost = {
+    '/api/apps/npm-install': (b) => ['apps:npmGlobalInstall', { id: b.id }],
+    '/api/apps/npm-uninstall': (b) => ['apps:npmGlobalUninstall', { id: b.id }],
+    '/api/apps/write-config-file': (b) => ['apps:writeConfigFile', b],
+    '/api/apps/revert-config-file': (b) => ['apps:revertConfigFile', b],
+    '/api/apps/ensure-shim': (b) => ['apps:ensureShimApp', b],
+    '/api/apps/stats': (b) => ['apps:stats', b.apps || b.list || []],
+    '/api/apps/detail': (b) => ['apps:detail', { app: b.app, days: b.days }],
+    '/api/apps/session-trace': (b) => ['apps:sessionTrace', { agent_id: b.agent_id, session_id: b.session_id }],
+    '/api/apps': (b) => ['apps:create', b],
+  };
+  if (method === 'POST' && appsPost[url]) {
+    const body = await parseBody(req, res);
+    if (body === null) return;
+    const [channel, arg] = appsPost[url](body || {});
     try {
-      const writer = require('../electron/config-file-write');
-      const r = await writer.writeConfigFile({
-        appRec,
-        config_file: body.config_file,
-        patch: body.patch,
-        env: body.env,
-        route_id: body.route_id,
-        route_ids: body.route_ids,
-        allowCreate: true,
-      });
-      if (r?.ok) {
-        const next = readAppsCfg();
-        const idx = next.apps.findIndex(a => a.id === appRec.id);
-        if (idx >= 0) { next.apps[idx] = { ...next.apps[idx], hosted: true }; persistAppsCfg(next); }
-      }
-      return json(res, 200, r);
+      return json(res, 200, await ipcBridge.call(channel, arg));
     } catch (e) {
-      return json(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) });
+      return json(res, e.status || 500, { ok: false, error: e.message });
     }
-  }
-
-  if (method === 'POST' && url === '/api/apps/revert-config-file') {
-    const body = await readBody(req);
-    const appRec = readAppsCfg().apps.find(a => a.id === body.app_id);
-    try {
-      const writer = require('../electron/config-file-write');
-      const r = writer.revertConfigFile({ appRec, config_file: body.config_file });
-      return json(res, 200, r);
-    } catch (e) {
-      return json(res, 200, { ok: false, error: e.message });
-    }
-  }
-
-  // 检测到的命令行智能体落成正式记录（与桌面版 apps:ensureShimApp 一致）
-  if (method === 'POST' && url === '/api/apps/ensure-shim') {
-    const body = await readBody(req);
-    const agentId = String(body.agent_id || '').trim();
-    if (!agentId) return json(res, 400, { error: 'agent_id required' });
-    const cfg = readAppsCfg();
-    const existing = cfg.apps.find(a => a.agent_id === agentId && a.link_method === 'shim');
-    if (existing) return json(res, 200, existing);
-    const app = {
-      id: 'app-shim-' + agentId,
-      name: body.name || agentId, icon: body.icon || '🤖',
-      link_method: 'shim', agent_id: agentId,
-      api_key: 'sk-local-' + rndHex(16), route_id: null,
-      description: '', allowed_models: [], max_rpm: null,
-      max_concurrent: null, allow_stream: true,
-      created_at: new Date().toISOString(),
-    };
-    cfg.apps.push(app);
-    persistAppsCfg(cfg);
-    return json(res, 200, app);
-  }
-
-  if (method === 'GET' && url === '/api/apps/claude-models') {
-    try { return json(res, 200, configLoader.claudeModels() || []); }
-    catch { return json(res, 200, []); }
-  }
-
-  if (method === 'POST' && url === '/api/apps/stats') {
-    const body = await parseBody(req, res);
-    if (body === null) return;
-    const list = body.apps || body.list || [];
-    return json(res, 200, appsUsage.getAppStats(localStats, list));
-  }
-
-  if (method === 'POST' && url === '/api/apps/detail') {
-    const body = await parseBody(req, res);
-    if (body === null) return;
-    return json(res, 200, appsUsage.getAppDetail(localStats, body.app, body.days));
-  }
-
-  if (method === 'POST' && url === '/api/apps/session-trace') {
-    const body = await parseBody(req, res);
-    if (body === null) return;
-    return json(res, 200, appsUsage.getSessionTrace(localStats, body.agent_id, body.session_id));
-  }
-
-  if (method === 'GET' && url === '/api/apps/handoff-targets') {
-    return json(res, 200, appsUsage.getHandoffTargets());
-  }
-
-  if (method === 'POST' && url === '/api/apps') {
-    const body = await parseBody(req, res);
-    if (body === null) return;
-    const cfg = readAppsCfg();
-    const app = createAppRecord(body);
-    cfg.apps.push(app);
-    persistAppsCfg(cfg);
-    if (app.link_method === 'shim' && app.agent_id === 'claude-code'
-      && app.hosted && (app.route_id || (app.route_ids && app.route_ids.length))) {
-      try {
-        const { syncShimClaudeEndpointConfig, defaultGatewayOrigin } = require('../shared/shim-linker-bootstrap');
-        syncShimClaudeEndpointConfig(app, { gatewayOrigin: defaultGatewayOrigin() });
-      } catch (e) {
-        console.warn('[admin-api] claude endpoint sync (create):', e.message);
-      }
-    }
-    return json(res, 200, app);
   }
 
   const appMatch = url.match(/^\/api\/apps\/([^/]+)(\/regen-key)?$/);
   if (appMatch) {
     const appId = decodeURIComponent(appMatch[1]);
-    const regen = !!appMatch[2];
-
-    if (method === 'PUT') {
+    if (method === 'PUT' && !appMatch[2]) {
       const body = await parseBody(req, res);
       if (body === null) return;
-      const cfg = readAppsCfg();
-      const idx = cfg.apps.findIndex(a => a.id === appId);
-      if (idx === -1) return json(res, 404, { error: 'not found' });
-      const oldRouteIds = cfg.apps[idx].route_ids || (cfg.apps[idx].route_id ? [cfg.apps[idx].route_id] : []);
-      const { api_key: _drop, id: _id, ...patch } = body;
-      cfg.apps[idx] = { ...cfg.apps[idx], ...patch };
-      persistAppsCfg(cfg);
-      const updated = cfg.apps[idx];
-      // 服务端兜底：config-file 应用路由变化后同步重写本地配置，不依赖前端 host_method。
-      const isConfigFile = updated.config_file || updated.inject === 'config-file';
-      if (isConfigFile) {
-        const newRouteIds = updated.route_ids || (updated.route_id ? [updated.route_id] : []);
-        const routeChanged = JSON.stringify(oldRouteIds) !== JSON.stringify(newRouteIds);
-        if (routeChanged) {
-          try {
-            const writer = require('../electron/config-file-write');
-            const wr = await writer.writeConfigFile({
-              appRec: updated,
-              route_id: updated.route_id,
-              route_ids: updated.route_ids,
-              allowCreate: false,
-            });
-            if (!wr?.ok) console.warn('[admin-api] route-changed rewrite failed:', wr?.error);
-          } catch (e) {
-            console.warn('[admin-api] route-changed rewrite error:', e.message);
-          }
-        }
-      }
-      // Claude Code shim：路由/托管变化时写 ~/.claude/settings.json（与桌面 apps:update 对齐）
-      if (updated.link_method === 'shim' && updated.agent_id === 'claude-code') {
-        const routeKeys = ['route_id', 'route_ids', 'hosted'];
-        if (routeKeys.some((k) => Object.prototype.hasOwnProperty.call(patch, k))) {
-          try {
-            const { syncShimClaudeEndpointConfig, defaultGatewayOrigin } = require('../shared/shim-linker-bootstrap');
-            syncShimClaudeEndpointConfig(updated, { gatewayOrigin: defaultGatewayOrigin() });
-          } catch (e) {
-            console.warn('[admin-api] claude endpoint sync:', e.message);
-          }
-        }
-      }
-      return json(res, 200, updated);
+      const updated = await ipcBridge.call('apps:update', { ...(body || {}), id: appId });
+      return updated ? json(res, 200, updated) : json(res, 404, { error: 'not found' });
     }
-
-    if (method === 'DELETE') {
-      const cfg = readAppsCfg();
-      cfg.apps = cfg.apps.filter(a => a.id !== appId);
-      persistAppsCfg(cfg);
-      return json(res, 200, { ok: true });
-    }
-
-    if (method === 'POST' && regen) {
-      const cfg = readAppsCfg();
-      const idx = cfg.apps.findIndex(a => a.id === appId);
-      if (idx === -1) return json(res, 404, { error: 'not found' });
-      if (!(cfg.apps[idx].link_method === 'api-key' || cfg.apps[idx].link_method === 'manual')) {
-        return json(res, 400, { error: 'not-key-app' });
-      }
-      cfg.apps[idx].api_key = 'sk-local-' + rndHex(16);
-      persistAppsCfg(cfg);
-      return json(res, 200, { ok: true, api_key: cfg.apps[idx].api_key });
+    if (method === 'DELETE' && !appMatch[2]) return json(res, 200, await ipcBridge.call('apps:delete', appId));
+    if (method === 'POST' && appMatch[2]) {
+      const r = await ipcBridge.call('apps:regenKey', appId);
+      if (r?.error === 'not found') return json(res, 404, r);
+      if (r?.error === 'not-key-app') return json(res, 400, r);
+      return json(res, 200, r);
     }
   }
 

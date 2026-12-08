@@ -1,4 +1,4 @@
-// client/cli/backend-urls.js
+// client/shared/backend-urls.js
 // 自建后端从外面能用哪些地址打开管理口：随心跳报给云端，手机 App 登录账号后据此列出能连的设备。
 //  1. 环境变量 TOKENBANK_PUBLIC_URL（逗号分隔），放最前
 //  2. 别的设备实际用来打开这里的地址（请求的 Host），最近 5 个，存盘

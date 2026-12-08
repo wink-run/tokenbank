@@ -41,6 +41,38 @@ export default function Config({ embedded = false }) {
   return <Settings user={user} onLogout={handleLogout} serverUrl={serverUrl} setServerUrl={setServerUrl} embedded={embedded} />;
 }
 
+// ── 允许手机连接（桌面版）─────────────────────────────────────────────────────
+function RemoteAccessRow() {
+  const { t } = useLang();
+  const [st, setSt] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    window.electronAPI?.remoteAccess?.get?.().then(setSt).catch(() => {});
+  }, []);
+  if (!st) return null;
+  async function toggle() {
+    setBusy(true);
+    try { setSt(await window.electronAPI.remoteAccess.set(!st.enabled)); }
+    catch { /* 保持原状 */ }
+    finally { setBusy(false); }
+  }
+  let note = '';
+  if (st.enabled && st.error === 'port_in_use') note = t('settings.remoteAccessPortInUse', { port: st.port });
+  else if (st.enabled && st.error) note = st.error;
+  else if (st.enabled && !st.signed_in) note = t('settings.remoteAccessNeedLogin');
+  return (
+    <Row label={t('settings.remoteAccess')} hint={t('settings.remoteAccessHint')}>
+      <div className="flex flex-col items-end gap-1">
+        <Toggle enabled={!!st.enabled} onChange={busy ? () => {} : toggle} />
+        {note && <span className="text-[11px] text-amber-600 dark:text-amber-400 max-w-[260px] text-right">{note}</span>}
+        {st.running && !note && st.urls?.length > 0 && (
+          <span className="text-[11px] text-zinc-500 font-mono max-w-[260px] text-right break-all">{st.urls.slice(0, 2).join('  ')}</span>
+        )}
+      </div>
+    </Row>
+  );
+}
+
 // ── Toggle helper ─────────────────────────────────────────────────────────────
 function Toggle({ enabled, onChange }) {
   return (
@@ -478,6 +510,7 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
               />
             </Row>
           )}
+          {isDesktop && <RemoteAccessRow />}
           <Row label={t('settings.usdCnyRate')} hint={t('settings.usdCnyRateHint')}>
             <div className="flex items-center gap-2">
               <span className="text-xs text-zinc-500">1 USD =</span>

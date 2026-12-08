@@ -95,3 +95,21 @@ test('未开放的 channel 调不到', async () => {
   const r = await rpc('app:setHideDockIcon', true);
   assert.equal(r.status, 404);
 });
+
+test('应用纳管、设备代理、设备信息：rpc 与旧 REST 同一份', async () => {
+  const created = (await rpc('apps:create', { name: 'K', link_method: 'api-key' })).body.result;
+  assert.ok(created.id);
+  const viaRest = (await request('/api/apps')).body;
+  assert.ok(viaRest.some((a) => a.id === created.id));
+  const upd = await request(`/api/apps/${encodeURIComponent(created.id)}`, { method: 'PUT', body: { name: 'K2' } });
+  assert.equal(upd.body.name, 'K2');
+  assert.equal((await rpc('apps:update', { id: 'nope', name: 'x' })).body.result, null);
+  const regen = (await rpc('apps:regenKey', created.id)).body.result;
+  assert.match(regen.api_key, /^sk-local-/);
+  await rpc('apps:delete', created.id);
+  assert.ok(!(await rpc('apps:list')).body.result.some((a) => a.id === created.id));
+  assert.equal(typeof (await rpc('agent:status')).body.result.running, 'boolean');
+  assert.ok((await rpc('device:identity')).body.result.device_id);
+  assert.equal((await rpc('config:merge', { foo: 1 })).body.result.ok, true);
+  assert.equal((await rpc('config:read')).body.result.foo, 1);
+});

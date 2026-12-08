@@ -1,5 +1,6 @@
 // client/src/api/adapter.js
 // Abstracts window.electronAPI (Electron mode) vs HTTP admin API (CLI mode).
+import { rpc } from './rpc';
 
 /** 桌面版（Electron preload）。Docker / CLI Web 版的 bridge 带 __web 标记，不算桌面 */
 export function isElectron() {
@@ -36,30 +37,6 @@ async function adminFetch(path, options = {}) {
     throw new Error(`Admin API ${method} ${path}: expected JSON, got ${ct.split(';')[0] || 'unknown'}`);
   }
   return res.json();
-}
-
-// 统一入口：POST /api/rpc { channel, args }，与桌面版 IPC 同名（见 docs/backend-interface.md）。
-// 还没升级的后端没有 /api/rpc 或没有这个 channel：记下来，之后直接走旧的 REST 路径。
-const _noRpc = new Set();
-async function rpc(channel, args, legacy) {
-  if (!_noRpc.has(channel) && !_noRpc.has('*')) {
-    let res = null;
-    try {
-      res = await fetch(ADMIN_BASE + '/api/rpc', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-TokenBank-Bridge': '1' },
-        body: JSON.stringify({ channel, args }),
-      });
-    } catch (err) {
-      throw new Error(`Admin API ${channel}: network error — ${err.message}`);
-    }
-    const body = await res.json().catch(() => null);
-    if (res.ok && body?.ok) return body.result;
-    if (res.ok && body && body.ok === false) throw new Error(body.error || `${channel} failed`);
-    if (res.status === 404) _noRpc.add(/unknown channel/.test(body?.error || '') ? channel : '*');
-    else throw new Error(`Admin API ${channel} → ${res.status}${body?.error ? `: ${body.error}` : ''}`);
-  }
-  return legacy();
 }
 
 // ── Electron adapter ──────────────────────────────────────────────────────────
@@ -114,8 +91,7 @@ const httpAdapter = {
     getModelProviderLatency: (days) => rpc('localStats:modelLatency', [days || 7], () => adminFetch('/api/model-provider-latency?days=' + (days || 7))),
     getLog:        ()  => rpc('gateway:getLog', [], () => adminFetch('/api/gateway/log').then(r => r.log || [])),
     restart:       ()  => rpc('gateway:restart', [], () => adminFetch('/api/gateway/restart', { method: 'POST' })),
-    // 返回形状和桌面版不同（{ ok, peerModels }），调用方依赖它，仍走 REST
-    refreshPeerModels: () => adminFetch('/api/gateway/refresh-peer-models', { method: 'POST' }),
+    refreshPeerModels: () => rpc('gateway:refreshPeerModels', [], () => adminFetch('/api/gateway/refresh-peer-models', { method: 'POST' })),
     testProvider:  (p) => rpc('gateway:testProvider', [p], () => adminFetch('/api/gateway/test-provider', { method: 'POST', body: JSON.stringify(p) })),
   },
   localConfig: {
@@ -136,8 +112,8 @@ const httpAdapter = {
   },
   config: {
     read:  ()    => rpc('config:read', [], () => adminFetch('/api/config')),
-    // 网页版调用方会只传要改的字段，旧接口是合并写，保留
-    write: (cfg) => adminFetch('/api/config', { method: 'POST', body: JSON.stringify(cfg) }),
+    // 网页版调用方会只传要改的字段：合并写
+    write: (cfg) => rpc('config:merge', [cfg], () => adminFetch('/api/config', { method: 'POST', body: JSON.stringify(cfg) })),
     scan:  ()    => Promise.resolve([]), // no HTTP equivalent — server-side scan not available remotely
     importKeys: () => Promise.resolve([]), // 本机扫描仅桌面端，HTTP 模式无等价
   },
@@ -149,27 +125,30 @@ const httpAdapter = {
     openExternal: (url) => { try { window.open(url, '_blank'); } catch {} return Promise.resolve({ ok: true }); },
   },
   apps: {
-    list:           ()        => adminFetch('/api/apps'),
+    list:           ()        => rpc('apps:list', [], () => adminFetch('/api/apps')),
     // Docker：列出可用 npm 一键安装的命令行智能体（Claude Code、pi 等），装在容器内
-    supported:      ()        => adminFetch('/api/apps/supported'),
-    npmGlobalInstall:   (id)  => adminFetch('/api/apps/npm-install', { method: 'POST', body: JSON.stringify({ id }) }),
-    npmGlobalUninstall: (id)  => adminFetch('/api/apps/npm-uninstall', { method: 'POST', body: JSON.stringify({ id }) }),
-    create:         (d)       => adminFetch('/api/apps', { method: 'POST', body: JSON.stringify(d) }),
-    update:         ({ id, ...d }) => adminFetch(`/api/apps/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(d) }),
-    delete:         (id)      => adminFetch(`/api/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    regenKey:       (id)      => adminFetch(`/api/apps/${encodeURIComponent(id)}/regen-key`, { method: 'POST' }),
-    ensureShimApp:  (d)       => adminFetch('/api/apps/ensure-shim', { method: 'POST', body: JSON.stringify(d || {}) }),
-    stats:          (list)    => adminFetch('/api/apps/stats', { method: 'POST', body: JSON.stringify({ apps: list || [] }) }),
+    supported:      ()        => rpc('apps:supported', [], () => adminFetch('/api/apps/supported')),
+    npmGlobalInstall:   (id)  => rpc('apps:npmGlobalInstall', [{ id }], () => adminFetch('/api/apps/npm-install', { method: 'POST', body: JSON.stringify({ id }) })),
+    npmGlobalUninstall: (id)  => rpc('apps:npmGlobalUninstall', [{ id }], () => adminFetch('/api/apps/npm-uninstall', { method: 'POST', body: JSON.stringify({ id }) })),
+    create:         (d)       => rpc('apps:create', [d], () => adminFetch('/api/apps', { method: 'POST', body: JSON.stringify(d) })),
+    update:         (d)       => rpc('apps:update', [d], () => {
+      const { id, ...rest } = d || {};
+      return adminFetch(`/api/apps/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(rest) });
+    }),
+    delete:         (id)      => rpc('apps:delete', [id], () => adminFetch(`/api/apps/${encodeURIComponent(id)}`, { method: 'DELETE' })),
+    regenKey:       (id)      => rpc('apps:regenKey', [id], () => adminFetch(`/api/apps/${encodeURIComponent(id)}/regen-key`, { method: 'POST' })),
+    ensureShimApp:  (d)       => rpc('apps:ensureShimApp', [d || {}], () => adminFetch('/api/apps/ensure-shim', { method: 'POST', body: JSON.stringify(d || {}) })),
+    stats:          (list)    => rpc('apps:stats', [list || []], () => adminFetch('/api/apps/stats', { method: 'POST', body: JSON.stringify({ apps: list || [] }) })),
     presets:        ()        => Promise.resolve([]),
-    claudeModels:   ()        => adminFetch('/api/apps/claude-models'),
+    claudeModels:   ()        => rpc('apps:claudeModels', [], () => adminFetch('/api/apps/claude-models')),
     claudeDevModeStatus: ()   => Promise.resolve({ installed: false, dev_mode_ready: false }),
     writeEnv:       ()        => Promise.resolve({ ok: false, error: 'desktop-only' }),
-    // Docker：Pi 家族（pi / omo / prime / omp）写 models.json；其它写配置文件类应用仍仅桌面版
-    writeConfigFile:  (d)     => adminFetch('/api/apps/write-config-file', { method: 'POST', body: JSON.stringify(d || {}) }),
-    revertConfigFile: (d)     => adminFetch('/api/apps/revert-config-file', { method: 'POST', body: JSON.stringify(d || {}) }),
-    detail:         (app, days) => adminFetch('/api/apps/detail', { method: 'POST', body: JSON.stringify({ app, days }) }),
-    sessionTrace:     (agent_id, session_id) => adminFetch('/api/apps/session-trace', { method: 'POST', body: JSON.stringify({ agent_id, session_id }) }),
-    handoffTargets: ()        => adminFetch('/api/apps/handoff-targets'),
+    // Pi 家族（pi / omo / prime / omp）写 models.json；其它写配置文件类应用的做法由后端决定
+    writeConfigFile:  (d)     => rpc('apps:writeConfigFile', [d || {}], () => adminFetch('/api/apps/write-config-file', { method: 'POST', body: JSON.stringify(d || {}) })),
+    revertConfigFile: (d)     => rpc('apps:revertConfigFile', [d || {}], () => adminFetch('/api/apps/revert-config-file', { method: 'POST', body: JSON.stringify(d || {}) })),
+    detail:         (app, days) => rpc('apps:detail', [{ app, days }], () => adminFetch('/api/apps/detail', { method: 'POST', body: JSON.stringify({ app, days }) })),
+    sessionTrace:     (agent_id, session_id) => rpc('apps:sessionTrace', [{ agent_id, session_id }], () => adminFetch('/api/apps/session-trace', { method: 'POST', body: JSON.stringify({ agent_id, session_id }) })),
+    handoffTargets: ()        => rpc('apps:handoffTargets', [], () => adminFetch('/api/apps/handoff-targets')),
     onChanged:      undefined,
   },
 };

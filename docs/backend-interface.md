@@ -42,3 +42,8 @@
 ## 桌面版开放给手机
 
 设置里打开「允许手机连接」后，桌面版在 11431 启动同一个 HTTP 服务（`/api/rpc`、`/api/events`、`/api/fs`），调用的是桌面版已注册的处理函数，校验规则同上，并像 Docker 版一样随心跳上报可访问地址。
+
+- 实现：`client/electron/remote-access.js`。启动时包一层 `ipcMain.handle` 记下所有处理函数，窗口推送同时转到 `/api/events`。开关存在 `~/.llm-agent/config.json` 的 `remote_access.enabled`，渲染进程用 `remoteAccess:get` / `remoteAccess:set`。
+- 开放的 channel 与 Docker 版同几组前缀；要弹本机窗口、打开本机程序或改电脑登录账号的（`agent:pickFiles`、`resource:openPath`、`sessions:launch`、`gateway:setUserAuth` 等）不开放。
+- 比 Docker 版严一点：电脑没登录账号时，除本机外一律拒绝（局域网也不放行），因为电脑常连在别人的 Wi-Fi 上。
+- 地址上报：渲染进程心跳带 `admin_urls`（开着时是局域网地址和别的设备用过的地址，关着时报空，云端清掉旧地址）。

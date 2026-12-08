@@ -1,6 +1,7 @@
 // client/src/api/agentControl.js
 // 交易页 Agent 启停：Electron IPC 或 Docker admin-api
 import { isElectron } from './adapter';
+import { rpc } from './rpc';
 
 const ADMIN_BASE = import.meta.env?.VITE_ADMIN_BASE ?? '';
 
@@ -27,29 +28,28 @@ export async function getAgentStatus() {
   if (isElectron() && window.electronAPI?.agent) {
     return window.electronAPI.agent.getStatus();
   }
-  return adminFetch('/api/agent/status');
+  return rpc('agent:status', [], () => adminFetch('/api/agent/status'));
 }
 
 export async function startAgent() {
   if (isElectron() && window.electronAPI?.agent) {
     return window.electronAPI.agent.start();
   }
-  return adminFetch('/api/agent/start', { method: 'POST', body: '{}' });
+  return rpc('agent:start', [], () => adminFetch('/api/agent/start', { method: 'POST', body: '{}' }));
 }
 
 export async function stopAgent() {
   if (isElectron() && window.electronAPI?.agent) {
     return window.electronAPI.agent.stop();
   }
-  return adminFetch('/api/agent/stop', { method: 'POST', body: '{}' });
+  return rpc('agent:stop', [], () => adminFetch('/api/agent/stop', { method: 'POST', body: '{}' }));
 }
 
 export async function getAgentLogs() {
   if (isElectron() && window.electronAPI?.agent?.getLogs) {
     return window.electronAPI.agent.getLogs();
   }
-  const r = await adminFetch('/api/agent/logs');
-  return r.logs || [];
+  return rpc('agent:getLogs', [], async () => (await adminFetch('/api/agent/logs')).logs || []);
 }
 
 /** Electron 订阅事件；HTTP 模式返回 null（由页面轮询） */

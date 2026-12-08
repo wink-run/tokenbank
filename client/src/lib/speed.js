@@ -1,6 +1,7 @@
 // 测速展示共用：圆点颜色、tooltip 文案、拉取网关 speedMap 的 hook。
 // 数据来自网关被动测速（gateway:speedMap），按模型名 → { ttft_ms, tps, samples, bucket }。
 import { useCallback, useEffect, useState } from 'react';
+import { rpc } from '../api/rpc';
 
 // 归一化模型 key（必须与后端 electron/provider-speed.js 的 normKey 一致）：
 // 去厂商前缀 + 小写 + trim，让同一模型的不同写法命中同一条测速。
@@ -85,8 +86,7 @@ function fetchSpeedMap() {
   const ipc = window.electronAPI?.gateway?.speedMap;
   if (ipc) return ipc().catch(() => ({}));
   const base = import.meta.env?.VITE_ADMIN_BASE ?? '';
-  return fetch(`${base}/api/gateway/speed`)
-    .then(r => (r.ok ? r.json() : {}))
+  return rpc('gateway:speedMap', [], () => fetch(`${base}/api/gateway/speed`).then(r => (r.ok ? r.json() : {})))
     .catch(() => ({}));
 }
 

@@ -1,4 +1,4 @@
-// client/cli/file-serve.js
+// client/shared/file-serve.js
 // GET /api/fs/<令牌>/<绝对路径>：把后端机器上的文件原样发给前端（图片、视频、PDF、下载）。
 // 前端可能在另一台机器上，不能用 file://。令牌放在路径里，HTML 预览中的相对资源也能按同一前缀取到。
 // 只读家目录、工作目录和 Token Bank 数据目录里的文件。

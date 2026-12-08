@@ -5,6 +5,7 @@ import { getServerUrl } from '../config';
 import BillingConfigSection from '../components/BillingConfigSection';
 import { formatDeviceTitle, formatDeviceSubtitle, effectiveDeviceType } from '../lib/device-display';
 import { formatServerTime } from '../lib/datetime';
+import { rpcOr } from '../api/rpc';
 
 const TX_LABEL = {
   contribute: '贡献',
@@ -694,7 +695,7 @@ export default function Profile() {
     if (window.electronAPI?.localStats) {
       window.electronAPI.localStats.query(1).then(setGatewayStats).catch(() => {});
     } else {
-      fetch('/api/local-stats?days=1').then(r => r.json()).then(setGatewayStats).catch(() => {});
+      rpcOr('localStats:query', [1], '/api/local-stats?days=1').then(setGatewayStats).catch(() => {});
     }
   }, []);
 

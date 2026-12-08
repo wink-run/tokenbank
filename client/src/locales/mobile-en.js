@@ -158,7 +158,7 @@ export default {
   'mobile.backend.myDevices': 'My devices — tap to connect',
   'mobile.backend.online': 'Online',
   'mobile.backend.offline': 'Offline',
-  'mobile.backend.desktopOnly': "Desktop can't be reached from the phone yet",
+  'mobile.backend.desktopOnly': 'Turn on Settings → Allow phone connection on the computer',
   'mobile.backend.needUpdate': 'No address reported yet: update the backend, or open it once in a browser',
   'mobile.backend.connecting': 'Connecting…',
   'mobile.backend.inUse': 'In use',

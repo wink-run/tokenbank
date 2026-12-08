@@ -436,6 +436,24 @@ function registerCoreHandlers(ctx) {
     return { ok: true };
   });
   ipcMain.handle('config:read',  () => readAgentConfig());
+  // 只改给出的字段（网页版 / App 的设置页这样用）；providers 整组替换
+  ipcMain.handle('config:merge', (_e, patch = {}) => {
+    const merged = { ...(readAgentConfig() || {}), ...(patch || {}) };
+    if (Array.isArray(patch?.providers)) merged.providers = patch.providers;
+    writeAgentConfig(merged);
+    try { ctx.afterConfigWrite?.(merged); } catch (e) { console.warn('[config:merge]', e.message); }
+    return { ok: true };
+  });
+
+  // 本机网关的 /v1/models（前端可能在别的机器上，不能直接连 11430）
+  ipcMain.handle('gateway:v1Models', async () => {
+    const st = gateway.getStatus?.() || {};
+    if (!st.running || !st.port) return { object: 'list', data: [] };
+    const r = await nodeRequest(`http://127.0.0.1:${st.port}/v1/models`, 'GET', {}, null, { timeoutMs: 15000 });
+    try { return r.status === 200 ? JSON.parse(r.body) : { object: 'list', data: [] }; }
+    catch { return { object: 'list', data: [] }; }
+  });
+
   ipcMain.handle('config:write', (_e, cfg) => {
     writeAgentConfig(cfg);
     try { ctx.afterConfigWrite?.(cfg); } catch (e) { console.warn('[config:write]', e.message); }

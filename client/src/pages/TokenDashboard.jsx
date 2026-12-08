@@ -17,6 +17,7 @@ import SelfDeviceSettings from '../components/SelfDeviceSettings';
 import DeviceConnectionMap, { DeviceConnectionMapLoading } from '../components/DeviceConnectionMap';
 import { reconnectDevices, resetMesh, cleanupMesh, useMeshDevices } from '../api/meshDevices';
 import { isAppIcon, appIconSvg } from '../lib/appIcons';
+import { rpcOr } from '../api/rpc';
 
 /** 从云端拉取各设备聚合盘点；失败时回退本机数据，并合并订阅折算 + 按量费用 */
 export async function fetchDashboardStats(days) {
@@ -32,9 +33,7 @@ export async function fetchDashboardStats(days) {
       const local = await window.electronAPI.localStats.query(days);
       raw = { ...local, source: 'local', devices: [] };
     } else {
-      const r = await fetch(`/api/local-stats?days=${days}`);
-      if (!r.ok) throw new Error(`local-stats ${r.status}`);
-      const local = await r.json();
+      const local = await rpcOr('localStats:query', [days], `/api/local-stats?days=${days}`);
       raw = { ...local, source: 'local', devices: [] };
     }
   }
@@ -92,7 +91,7 @@ export function MultiDeviceUsage({ range = 'today', onData }) {
       } else {
         const cp = window.electronAPI?.localStats?.compression
           ? window.electronAPI.localStats.compression(days)
-          : fetch(`/api/compression-stats?days=${days}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+          : rpcOr('localStats:compression', [days], `/api/compression-stats?days=${days}`).catch(() => null);
         Promise.resolve(cp).then(s => setCompStats(s || null)).catch(() => setCompStats(null));
       }
       onData?.(data);

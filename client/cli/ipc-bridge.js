@@ -20,7 +20,7 @@ const path = require('path');
 
 const STUB_PATH = path.join(__dirname, 'electron-stub.js');
 const ALLOWED_PREFIXES = ['resource:', 'agent:', 'community:', 'guardian:', 'mcp:', 'sessions:',
-  'gateway:', 'localStats:', 'localConfig:', 'policies:', 'config:'];
+  'gateway:', 'localStats:', 'localConfig:', 'policies:', 'config:', 'apps:', 'device:'];
 const LOCAL_ONLY_CHANNELS = new Set(['llm:fetch']);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const APP_ORIGINS = new Set(['capacitor://localhost']);
@@ -48,6 +48,10 @@ function setAppsGetter(fn) { _appsGetter = typeof fn === 'function' ? fn : null;
 
 /** admin-api 注入网关、配置读写等（见 electron/ipc-handlers-core.js 的 ctx） */
 function setCoreContext(ctx) { _coreCtx = ctx && typeof ctx === 'object' ? ctx : null; }
+
+let _platformHandlers = null;
+/** admin-api 注册 Docker 版自己的同名 handler（apps:*、设备代理等） */
+function setPlatformHandlers(fn) { _platformHandlers = typeof fn === 'function' ? fn : null; }
 
 /** 让共用模块里的 require('electron') 拿到替身（只装一次，须在加载 handler 之前） */
 function installElectronStub() {
@@ -199,6 +203,7 @@ function init() {
         notify: (channel, data) => stub.BrowserWindow.getAllWindows()[0].webContents.send(channel, data),
       });
     }
+    if (_platformHandlers) _platformHandlers(stub.ipcMain);
     stub.__handlers.set('llm:fetch', llmFetch);
     // 没有系统文件对话框：选工作目录 = 校验 Web 界面填写的路径，默认 /workspace（挂载的项目目录）
     stub.__handlers.set('agent:pickWorkingDir', async (_event, opts = {}) => {
@@ -325,4 +330,4 @@ async function call(channel, ...args) {
   return fn({ sender: stub.BrowserWindow.getAllWindows()[0].webContents }, ...args);
 }
 
-module.exports = { handle, init, call, installElectronStub, setAppsGetter, setCoreContext, isAppOrigin, _internal: { channelAllowed, sameOrigin } };
+module.exports = { handle, init, call, installElectronStub, setAppsGetter, setCoreContext, setPlatformHandlers, isAppOrigin, _internal: { channelAllowed, sameOrigin } };

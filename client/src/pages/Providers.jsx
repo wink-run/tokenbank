@@ -10,6 +10,7 @@ import { loadUserAccounts, saveUserAccounts, syncProviderCatalog } from '../api/
 import { DirectSourceCard, PersonalSourceModelView, PricingTable, CollapsibleBillingPanel, buildInstancePatch, buildDirectSourcePatch, buildDirectSourceRemovePatch, TemplateEditModal, SyncDiffBanner, accountInstanceAddedOrder, inferModalityFromPricing, priceFieldsForModality, healthFromStatus, QualityBadge, fmtCooldownRemain, cooldownMeta } from '../components/PersonalSources';
 import { getServerUrl, normalizeServerBase, syncCloudConfigUrl } from '../config';
 import { getGateway, getLocalConfig, getConfig, getOauth, getApps, isElectron } from '../api/adapter';
+import { rpc, rpcOr } from '../api/rpc';
 import { speedDotClass, speedTitle, useSpeedMap, speedFor, bucketFromMs, statusDotBucket } from '../lib/speed';
 import { useLang } from '../store/lang';
 import { useAuth } from '../store/index';
@@ -264,8 +265,11 @@ async function readProviderCatalogFromYaml() {
   if (!isElectron()) {
     try {
       const base = import.meta.env?.VITE_ADMIN_BASE ?? '';
-      const res = await fetch(`${base}/api/provider-catalog`);
-      if (res.ok) return await res.json();
+      return await rpc('localConfig:getProviderCatalog', [], async () => {
+        const res = await fetch(`${base}/api/provider-catalog`);
+        if (!res.ok) throw new Error(`provider-catalog ${res.status}`);
+        return res.json();
+      });
     } catch {}
   }
   return { providers: [] };
@@ -3897,11 +3901,8 @@ export default function Providers() {
       if (cfg?.device_id) return cfg.device_id;
     } catch { /* 配置未就绪 */ }
     try {
-      const r = await fetch('/api/device-identity');
-      if (r.ok) {
-        const j = await r.json();
-        if (j.device_id) return j.device_id;
-      }
+      const j = await rpcOr('device:identity', [], '/api/device-identity');
+      if (j?.device_id) return j.device_id;
     } catch { /* CLI 未开 admin-api */ }
     return '';
   }

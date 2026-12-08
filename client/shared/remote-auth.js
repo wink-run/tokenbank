@@ -1,4 +1,4 @@
-// client/cli/remote-auth.js
+// client/shared/remote-auth.js
 // 管理口（11431）谁能调用。设计见 docs/backend-interface.md「谁能调用」。
 //
 // - 本机回环来的请求直接放行。
@@ -120,18 +120,19 @@ function verifyToken(t) {
 /**
  * 判断一个管理口请求能不能放行。
  * @param {object} req
- * @param {{ boundJwt: string, serverUrl: string, urlToken?: string, fetchUid?: Function }} ctx
- *   boundJwt：后端当前登录的账号令牌；urlToken：地址里带的短时效令牌（文件、事件流）
+ * @param {{ boundJwt: string, serverUrl: string, urlToken?: string, fetchUid?: Function, requireAccount?: boolean }} ctx
+ *   boundJwt：后端当前登录的账号令牌；urlToken：地址里带的短时效令牌（文件、事件流）；
+ *   requireAccount：没登录时局域网也不放行（桌面版：电脑常在别人的 Wi-Fi 里）
  * @returns {Promise<{ ok: boolean, status?: number, error?: string }>}
  */
-async function authorize(req, { boundJwt, serverUrl, urlToken, fetchUid } = {}) {
+async function authorize(req, { boundJwt, serverUrl, urlToken, fetchUid, requireAccount = false } = {}) {
   const ip = remoteAddr(req);
   if (isLoopbackAddr(ip)) return { ok: true };
   if (urlToken && verifyToken(urlToken)) return { ok: true };
   const expectUid = jwtSub(boundJwt);
   if (!expectUid) {
     // 还没登录：首次配置只能在局域网里做
-    return isPrivateAddr(ip) ? { ok: true } : { ok: false, status: 403, error: 'backend_not_signed_in' };
+    return isPrivateAddr(ip) && !requireAccount ? { ok: true } : { ok: false, status: 403, error: 'backend_not_signed_in' };
   }
   const token = bearerOf(req);
   if (!token) return { ok: false, status: 401, error: 'auth_required' };

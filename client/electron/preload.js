@@ -21,6 +21,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // light/dark/system → 同步 Windows 原生标题栏
     setThemeSource: (source) => ipcRenderer.invoke('app:setThemeSource', source),
   },
+  // 允许手机连接：管理口开关与状态（electron/remote-access.js）
+  remoteAccess: {
+    get: () => ipcRenderer.invoke('remoteAccess:get'),
+    set: (enabled) => ipcRenderer.invoke('remoteAccess:set', !!enabled),
+  },
   auth: {
     request: (opts) => ipcRenderer.invoke('auth:request', opts),
   },

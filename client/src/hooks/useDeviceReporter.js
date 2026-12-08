@@ -3,6 +3,7 @@
 // Runs in the renderer where the JWT (localStorage 'token') is available.
 import { useEffect, useRef } from 'react';
 import { isElectron, getGateway, getConfig } from '../api/adapter';
+import { rpcOr } from '../api/rpc';
 import { registerDevice, heartbeatDevice } from '../api/client';
 import { buildAccountsSummary } from '../lib/accountsSummary';
 import { buildAccountsConfig } from '../lib/account-config-sync';
@@ -47,15 +48,12 @@ async function _resolveDeviceId(cfg) {
 
   // Docker / CLI Web：经 admin-api 读 ~/.tokenbank/device-id
   try {
-    const r = await fetch('/api/device-identity');
-    if (r.ok) {
-      const j = await r.json();
-      if (j.device_id) {
-        if (j.device_id !== cfg?.device_id) {
-          getConfig().write({ ...(cfg || {}), device_id: j.device_id }).catch(() => {});
-        }
-        return j.device_id;
+    const j = await rpcOr('device:identity', [], '/api/device-identity');
+    if (j?.device_id) {
+      if (j.device_id !== cfg?.device_id) {
+        getConfig().write({ ...(cfg || {}), device_id: j.device_id }).catch(() => {});
       }
+      return j.device_id;
     }
   } catch {}
 
@@ -109,11 +107,8 @@ async function _collectDeviceMeta(port) {
   }
   if (!_usableDeviceName(identity?.name)) {
     try {
-      const r = await fetch('/api/device-identity');
-      if (r.ok) {
-        const j = await r.json();
-        if (_usableDeviceName(j?.name)) identity = j;
-      }
+      const j = await rpcOr('device:identity', [], '/api/device-identity');
+      if (_usableDeviceName(j?.name)) identity = j;
     } catch { /* 开发态 Vite 没有这条接口时走下面的兜底 */ }
   }
 
@@ -255,7 +250,13 @@ async function _sendHeartbeat() {
     if (meta?.name) _deviceMeta = meta;
     const inv = await _collectInventory();
     const d1 = inv['1'] || {};
+    // 桌面版开了「允许手机连接」：报出手机能连的地址；关着报空，云端清掉旧地址
+    let adminUrls;
+    if (window.electronAPI?.remoteAccess?.get) {
+      try { adminUrls = (await window.electronAPI.remoteAccess.get())?.urls || []; } catch { adminUrls = undefined; }
+    }
     await heartbeatDevice(_deviceId, {
+      ...(adminUrls ? { admin_urls: adminUrls } : {}),
       type             : _deviceMeta.type,
       version          : _deviceMeta.version,
       name             : _deviceMeta.name,

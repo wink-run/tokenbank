@@ -8,7 +8,7 @@ const path = require('path');
 
 process.env.LLM_AGENT_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-backend-urls-'));
 process.env.TOKENBANK_PUBLIC_URL = 'https://tb.example.com/';
-const urls = require('../backend-urls');
+const urls = require('../../shared/backend-urls');
 
 const req = (headers) => ({ headers });
 

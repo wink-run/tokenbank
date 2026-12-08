@@ -158,7 +158,7 @@ export default {
   'mobile.backend.myDevices': '我的设备：点一下直接连',
   'mobile.backend.online': '在线',
   'mobile.backend.offline': '离线',
-  'mobile.backend.desktopOnly': '桌面版暂不能从手机连接',
+  'mobile.backend.desktopOnly': '在电脑上打开「设置 → 允许手机连接」后可连',
   'mobile.backend.needUpdate': '还没报地址：升级后端，或在电脑浏览器打开一次',
   'mobile.backend.connecting': '正在连…',
   'mobile.backend.inUse': '在用',
