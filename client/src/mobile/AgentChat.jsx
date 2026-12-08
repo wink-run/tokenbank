@@ -6,7 +6,7 @@ import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import { useLang } from '../store/lang';
 import { useAuth } from '../store/index';
 import { getPublicCommunityAgent } from '../api/client';
-import { StreamMarkdownContent } from '../components/RichMediaContent';
+import { StreamMarkdownContent, ZoomImage, LinkifiedText } from '../components/RichMediaContent';
 import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
 import {
   useConv, isRunning, setOpenConv, setDraft, newChat, stopChat, useHistory, openHistory, deleteHistory,
@@ -521,7 +521,7 @@ export default function AgentChat() {
                 {m.author && m.author !== me && <div className="px-1 text-[11px] text-zinc-500">{m.author}</div>}
                 {m.images?.length > 0 && (
                   <div className="flex flex-wrap justify-end gap-1">
-                    {m.images.map((src, j) => <img key={j} src={src} alt="" className="w-24 h-24 rounded-xl object-cover bg-zinc-200 dark:bg-zinc-800" />)}
+                    {m.images.map((src, j) => <ZoomImage key={j} src={src} alt="" className="w-24 h-24 rounded-xl object-cover bg-zinc-200 dark:bg-zinc-800" />)}
                   </div>
                 )}
                 {m.files?.length > 0 && (
@@ -531,7 +531,7 @@ export default function AgentChat() {
                     ))}
                   </div>
                 )}
-                <div className={`rounded-2xl px-3 py-2 text-[15px] whitespace-pre-wrap break-words select-text ${m.author && m.author !== me ? 'bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100' : 'bg-blue-600 text-white'}`}>{m.content}</div>
+                <div className={`rounded-2xl px-3 py-2 text-[15px] whitespace-pre-wrap break-words select-text ${m.author && m.author !== me ? 'bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100' : 'bg-blue-600 text-white'}`}><LinkifiedText text={m.content} /></div>
                 {m.at ? <div className="px-1 text-[11px] text-zinc-400">{msgTime(t, m.at)}</div> : null}
               </div>
             ) : (

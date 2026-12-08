@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { haptic } from '../platform/haptics';
 import { resolveMediaUrl } from '../lib/mediaUrl';
 import { isMarkdownStable, softenStreamingMarkdown } from '../lib/stream-markdown';
@@ -10,6 +11,62 @@ import {
 } from '../lib/local-path';
 
 const IMG_RE = /!\[([^\]]*)\]\(([^)]+)\)/g;
+// 裸网址：结尾的标点（句号、逗号、右括号等）不算进链接
+const URL_RE = /https?:\/\/[^\s<>"'`，。；：！？、）】》]+/g;
+const IMG_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|heic)(\?[^\s]*)?$/i;
+// 行内代码里的网址或域名（`www.baidu.com`、`map.baidu.com/x`）也能点；只认常见后缀，避免把 config.json 这类文件名当成网址
+const DOMAIN_RE = /^(?:www\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|cn|net|org|io|ai|dev|app|co|me|gov|edu|info|xyz|run|tech|cloud|site|top|im|tv|cc|us|uk|jp|hk|tw)(?::\d+)?(?:\/[^\s`]*)?$/i;
+
+function codeAsUrl(text) {
+  const v = String(text || '').trim();
+  if (/^https?:\/\/[^\s`]+$/i.test(v)) return v;
+  if (DOMAIN_RE.test(v)) return `https://${v}`;
+  return '';
+}
+
+function trimUrl(u) {
+  let url = u;
+  while (/[.,;:!?)\]}'"]$/.test(url)) {
+    // 网址自己带括号（如维基百科）时保留配对的右括号
+    if (url.endsWith(')') && (url.match(/\(/g) || []).length >= (url.match(/\)/g) || []).length) break;
+    url = url.slice(0, -1);
+  }
+  return url;
+}
+
+/** 点开看大图：全屏黑底，点任意处关闭；网络图片可以再用浏览器打开 */
+export function ZoomImage({ src, alt = '', className = '', ...rest }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+  const web = /^https?:\/\//i.test(src || '');
+  return (
+    <>
+      <img src={src} alt={alt} loading="lazy" {...rest}
+        className={`cursor-zoom-in ${className}`}
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(true); }} />
+      {open && createPortal(
+        <div role="dialog" aria-modal="true" onClick={() => setOpen(false)}
+          className="fixed inset-0 z-[1000] bg-black/90 flex items-center justify-center p-3 pt-[calc(env(safe-area-inset-top)+12px)] pb-[calc(env(safe-area-inset-bottom)+12px)]">
+          <img src={src} alt={alt} className="max-w-full max-h-full object-contain select-none" />
+          <div className="absolute top-[calc(env(safe-area-inset-top)+8px)] right-3 flex gap-2">
+            {web && (
+              <a href={src} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}
+                className="rounded-full bg-white/15 px-3 py-1.5 text-[13px] text-white">↗</a>
+            )}
+            <button type="button" aria-label="close" onClick={() => setOpen(false)}
+              className="rounded-full bg-white/15 w-8 h-8 text-[18px] leading-none text-white">×</button>
+          </div>
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
 
 /**
  * 流式文本展示:延迟渲染 + 定期用最新内容重绘,修正先前不完整片段造成的错版。
@@ -150,7 +207,7 @@ function renderTextWithPaths(text, keyPrefix, pathClassName) {
 function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', codeSize = 'text-[0.9em]') {
   if (!text) return null;
   // `_` 强调要求两侧不是词字符/路径符，避免 `a_b_c.png` 这类文件名被拆成斜体
-  const re = /(\*\*[^*]+\*\*|(?<![\w/.\u4e00-\u9fff])__[^_]+__(?![\w\u4e00-\u9fff])|\*[^*\s][^*]*\*|(?<![\w/.\u4e00-\u9fff])_[^_\s][^_]*_(?![\w\u4e00-\u9fff])|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  const re = /(\*\*[^*]+\*\*|(?<![\w/.\u4e00-\u9fff])__[^_]+__(?![\w\u4e00-\u9fff])|\*[^*\s][^*]*\*|(?<![\w/.\u4e00-\u9fff])_[^_\s][^_]*_(?![\w\u4e00-\u9fff])|`[^`]+`|!\[[^\]]*\]\([^)\s]+\)|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<>"'`，。；：！？、）】》]+)/g;
   const parts = [];
   let last = 0;
   let m;
@@ -163,6 +220,18 @@ function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', code
       parts.push({ type: 'italic', value: token.slice(1, -1) });
     } else if (token.startsWith('`')) {
       parts.push({ type: 'code', value: token.slice(1, -1) });
+    } else if (token.startsWith('![')) {
+      const im = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(token);
+      parts.push(im ? { type: 'image', alt: im[1], src: im[2] } : { type: 'text', value: token });
+    } else if (/^https?:\/\//i.test(token)) {
+      const url = trimUrl(token);
+      parts.push(IMG_EXT_RE.test(url) ? { type: 'image', alt: '', src: url } : { type: 'link', label: url, href: url });
+      // 剥掉的结尾标点还给正文
+      if (url.length < token.length) {
+        last = m.index + url.length;
+        re.lastIndex = last;
+        continue;
+      }
     } else {
       const lm = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
       if (lm) parts.push({ type: 'link', label: lm[1], href: lm[2] });
@@ -200,10 +269,26 @@ function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', code
           </React.Fragment>
         );
       }
+      const codeUrl = codeAsUrl(trimmed);
+      if (codeUrl) {
+        return (
+          <a key={i} href={codeUrl} target="_blank" rel="noopener noreferrer"
+            className={`px-1 py-0.5 rounded ${codeSize} font-mono ${codeClassName} underline decoration-current/30 underline-offset-2 break-all`}>
+            {p.value}
+          </a>
+        );
+      }
       return (
         <code key={i} className={`px-1 py-0.5 rounded ${codeSize} font-mono ${codeClassName}`}>
           {p.value}
         </code>
+      );
+    }
+    if (p.type === 'image') {
+      const src = resolveMediaUrl(p.src);
+      return (
+        <ZoomImage key={i} src={src} alt={p.alt || ''}
+          className="block max-w-full max-h-80 my-1 rounded-lg border border-black/5 dark:border-white/10 object-contain bg-zinc-50 dark:bg-zinc-900/40" />
       );
     }
     if (p.type === 'link') {
@@ -567,14 +652,11 @@ export default function RichMediaContent({
         if (seg.type === 'image') {
           return (
             <div key={i} className="relative inline-block max-w-full">
-              <a href={resolveMediaUrl(seg.url)} target="_blank" rel="noopener noreferrer" className="block">
-                <img
-                  src={resolveMediaUrl(seg.url)}
-                  alt={seg.alt || 'image'}
-                  className="max-w-full max-h-80 rounded-lg border border-gray-100 dark:border-gray-700 object-contain bg-gray-50 dark:bg-gray-900/40"
-                  loading="lazy"
-                />
-              </a>
+              <ZoomImage
+                src={resolveMediaUrl(seg.url)}
+                alt={seg.alt || 'image'}
+                className="block max-w-full max-h-80 rounded-lg border border-gray-100 dark:border-gray-700 object-contain bg-gray-50 dark:bg-gray-900/40"
+              />
               {removable && onRemoveImage && (
                 <button
                   type="button"
@@ -591,4 +673,25 @@ export default function RichMediaContent({
       })}
     </div>
   );
+}
+
+/** 纯文本里的网址变成可点的链接（用户自己发的消息用；不解析 Markdown） */
+export function LinkifiedText({ text, linkClassName = 'underline underline-offset-2 break-all' }) {
+  const str = String(text || '');
+  const out = [];
+  let last = 0;
+  let m;
+  const re = new RegExp(URL_RE.source, 'g');
+  while ((m = re.exec(str)) !== null) {
+    const url = trimUrl(m[0]);
+    if (m.index > last) out.push(str.slice(last, m.index));
+    out.push(
+      <a key={m.index} href={url} target="_blank" rel="noopener noreferrer" className={linkClassName}
+        onClick={(e) => e.stopPropagation()}>{url}</a>,
+    );
+    last = m.index + url.length;
+    re.lastIndex = last;
+  }
+  if (last < str.length) out.push(str.slice(last));
+  return <>{out}</>;
 }
