@@ -123,6 +123,7 @@ export default {
   'mobile.chat.err.network': 'Network lost. This message wasn’t sent.',
   'mobile.chat.err.lost': 'This task can’t be found. The backend may have restarted.',
   'mobile.chat.err.interrupted': 'The app closed while sending. It may not have gone through.',
+  'mobile.chat.err.partial': 'Didn’t finish. Above is what came back: {msg}',
   'mobile.chat.err.other': 'No result: {msg}',
   'mobile.market.running': 'Working',
   'mobile.detail.newChat': 'New chat',

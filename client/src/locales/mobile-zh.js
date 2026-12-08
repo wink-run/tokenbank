@@ -123,6 +123,7 @@ export default {
   'mobile.chat.err.network': '网络断开了，这句没有发出去。',
   'mobile.chat.err.lost': '找不到这个任务了，可能后端重启过。',
   'mobile.chat.err.interrupted': '发送时 App 被关闭了，不确定有没有发出去。',
+  'mobile.chat.err.partial': '没有正常完成，以上是已经拿到的部分：{msg}',
   'mobile.chat.err.other': '没有拿到结果：{msg}',
   'mobile.market.running': '执行中',
   'mobile.detail.newChat': '新对话',

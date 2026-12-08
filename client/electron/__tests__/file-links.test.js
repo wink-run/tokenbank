@@ -157,3 +157,14 @@ test('cloud delivery only when the caller asks for it', () => {
   assert.equal(agentHttp.wantsCloudDelivery({}), false);
   assert.equal(agentHttp.wantsCloudDelivery({ metadata: { delivery: 'path' } }), false);
 });
+
+test('failed task with partial output: the response keeps the reason in error, first line only', () => {
+  const file = outputFile('half.png', 'h');
+  const r = agentHttp.taskToResponse({
+    id: 't3', status: 'failed', agent_id: 'codex', context: {}, error: 'Agent 异常退出 (code 1)：\n{"type":"assistant","text":"/tmp/x.png"}',
+    result: { summary: `做到一半：${file}`, artifacts: [{ name: 'half.png', path: file }] },
+  }, { origin: 'http://h' });
+  assert.equal(r.status, 'failed');
+  assert.deepEqual(r.error, { message: 'Agent 异常退出 (code 1)', type: 'task_failed' });
+  assert.ok(r.output[0].content[0].text.startsWith('做到一半：http://h/v1/agent/files/'));
+});

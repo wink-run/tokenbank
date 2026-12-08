@@ -122,10 +122,13 @@ function ToolSteps({ tools, pending }) {
 function ErrorBox({ m, isLast, onRetry, onEdit, onSignIn }) {
   const { t } = useLang();
   const kind = m.errorKind || 'other';
+  // 原始错误可能带着整段智能体输出：只说第一行；已经交了一部分就别说「没有拿到结果」
+  const msg = String(m.error || '').split('\n')[0].replace(/[：:]\s*$/, '').slice(0, 300);
+  const partial = !!(m.content || m.artifacts?.length);
   const text = {
     bridge: t('mobile.detail.ownUnavailable'),
     noMain: t('mobile.detail.noMainAgent'),
-    other: t('mobile.chat.err.other', { msg: m.error }),
+    other: t(partial ? 'mobile.chat.err.partial' : 'mobile.chat.err.other', { msg }),
     turnBusy: t('mobile.chat.err.turnBusy', { who: m.error || t('mobile.chat.someone') }),
   }[kind] || t(`mobile.chat.err.${kind}`);
   return (

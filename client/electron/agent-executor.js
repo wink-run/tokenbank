@@ -2657,9 +2657,7 @@ class AgentExecutor extends EventEmitter {
         const partial = String(error?.partial?.summary || '').trim();
         got = await this._collectDeliverables(deliveryCtx, partial);
         if (got) {
-          if (!this._isTaskCancelled(taskId)) {
-            got.summary = `${got.summary ? `${got.summary}\n\n` : ''}任务没有正常结束：${error.message}`;
-          }
+          // 失败原因在 task.error 里：手机显示错误框，接口给 error 字段，正文不再重复写
           this.setTaskResultExtra(taskId, { success: false, ...got });
         }
         if (deliveryCtx) this.setTaskResultExtra(taskId, { deliveryDone: true });

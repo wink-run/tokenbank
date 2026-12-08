@@ -74,7 +74,7 @@ async function runOnce({ delivery, confined = false, link, outcome = 'ok' } = {}
       if (outcome !== 'fail') throw e;
       seen.error = e.message;
     }
-    const row = db.prepare('SELECT status, result FROM agent_tasks WHERE id = ?').get(taskId);
+    const row = db.prepare('SELECT status, result, error FROM agent_tasks WHERE id = ?').get(taskId);
     return { row, result: JSON.parse(row.result || '{}'), seen, work };
   } finally {
     executor._getDb = saved.getDb;
@@ -130,7 +130,9 @@ test('failed task: files written before the failure are still delivered, and the
   assert.equal(result.artifacts.length, 1);
   assert.ok(fs.existsSync(result.artifacts[0].path));
   assert.ok(result.summary.includes(result.artifacts[0].path));
-  assert.match(result.summary, /任务没有正常结束：exit code 1/);
+  // 原因只在 task.error（手机错误框、接口 error 字段），正文不重复
+  assert.doesNotMatch(result.summary, /exit code 1/);
+  assert.equal(row.error, 'exit code 1');
   assert.equal(result.deliveryDone, true);
 });
 

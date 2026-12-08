@@ -269,6 +269,10 @@ function taskToResponse(task, { origin = null } = {}) {
       ? [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: String(text).slice(0, 20000) }] }]
       : [],
   };
+  // 失败时正文可能是做到一半的结果（带成品）：原因单独给，只留第一行（完整错误里常带原始输出）
+  if (task?.status === 'failed' && task?.error && String(text) !== String(task.error)) {
+    response.error = { message: String(task.error).split('\n')[0].replace(/[：:]\s*$/, '').slice(0, 300), type: 'task_failed' };
+  }
   if (created && done && done >= created) response.usage = { duration_ms: done - created };
   // 进展：本机任务数步骤；跑在别的设备上的用那台设备报的
   if (Array.isArray(task?.steps)) response.step_count = task.steps.length;
