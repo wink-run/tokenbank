@@ -91,9 +91,13 @@ def test_reissue_moves_same_key_onto_new_device_id():
     async def owner(_device_id):
         return None, None
 
+    async def no_rows(_uid):
+        return []
+
     saved = {
         "upsert": mesh_router.db.upsert_device,
         "owner": mesh_router._device_owner,
+        "rows": mesh_router.db.list_user_device_identities,
         "tables": mesh_router.ensure_tables,
         "connect": mesh_router.connect,
         "issuer": mesh_router.issuer,
@@ -103,6 +107,7 @@ def test_reissue_moves_same_key_onto_new_device_id():
     async def run():
         mesh_router.db.upsert_device = fake_upsert
         mesh_router._device_owner = owner
+        mesh_router.db.list_user_device_identities = no_rows
         mesh_router.ensure_tables = lambda: _async_none()
         mesh_router.connect = fake_connect
         mesh_router.issuer = lambda: mesh_cert.Issuer(bytes(range(32)))
@@ -116,6 +121,7 @@ def test_reissue_moves_same_key_onto_new_device_id():
         finally:
             mesh_router.db.upsert_device = saved["upsert"]
             mesh_router._device_owner = saved["owner"]
+            mesh_router.db.list_user_device_identities = saved["rows"]
             mesh_router.ensure_tables = saved["tables"]
             mesh_router.connect = saved["connect"]
             mesh_router.issuer = saved["issuer"]

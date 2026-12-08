@@ -255,7 +255,9 @@ async function ensureCloudCert({ force = false, rotated = false } = {}) {
   // 换了密钥后，正在跑的节点还握着旧钥匙，证书对不上，必须停掉再用新钥匙起来
   const issuedEp = String(certClaims(r.cert)?.endpoint_id || '');
   const keyChanged = !!(node?.key?.endpointId && issuedEp && node.key.endpointId !== issuedEp);
-  if (node && (switchedUser || keyChanged)) {
+  // 并到已有设备号时，正在跑的节点还记着旧号，要停掉再用新证书起来
+  const idChanged = !!(node?.deviceId && issuedId && node.deviceId !== issuedId);
+  if (node && (switchedUser || keyChanged || idChanged)) {
     await stop();
     await startFromConfig({});
     startCloudSync();
@@ -263,6 +265,88 @@ async function ensureCloudCert({ force = false, rotated = false } = {}) {
     node.updateCert(r.cert, r.issuer_keys);
   }
   return true;
+}
+
+const PLACEHOLDER_NAMES = new Set(['cli', '桌面设备', 'cli 设备']);
+
+function normDeviceName(name) {
+  return String(name || '').replace(/\s·\sCLI\s:\d+$/i, '').replace(/\.local$/i, '').trim().toLowerCase();
+}
+
+/** darwin / macOS 是 macos。Linux 只留架构，和云端的设备标识同一套。 */
+function platformFamily(platform) {
+  const p = String(platform || '').trim().toLowerCase();
+  if (!p) return '';
+  if (p === 'darwin' || p === 'macintel' || p === 'macppc' || p.startsWith('macos') || p.startsWith('darwin')) return 'macos';
+  if (p === 'win32' || p.startsWith('windows')) return 'windows';
+  if (p.startsWith('linux')) {
+    const arch = (p.split('·').pop() || '').trim();
+    return arch && arch !== p ? `linux:${arch}` : 'linux';
+  }
+  return p;
+}
+
+/**
+ * 地址簿按账号里的设备列，一台电脑一行。
+ * 设备网络另有一个设备号（换过 IP、换过写法）时并进这一行，不另算一台。
+ * 本机自己不列。account 拿不到时只列已经入网的。
+ */
+function buildAddressBook(accountDevices, peers, { selfId } = {}) {
+  const rows = [];
+  const byId = new Map();
+  const self = (accountDevices || []).find((d) => String(d.id || d.device_id || '') === String(selfId || ''));
+  const selfKey = self ? machineKey(self.name, self.platform, self.id || self.device_id) : '';
+
+  function machineKey(name, platform, deviceId) {
+    const n = normDeviceName(name);
+    if (!n || PLACEHOLDER_NAMES.has(n)) return `id:${deviceId || n}`;
+    return `${n}\0${platformFamily(platform)}`;
+  }
+
+  function attach(name, deviceId, platform, online) {
+    const id = String(deviceId || '');
+    const n = normDeviceName(name);
+    if (!id || id === String(selfId || '') || (selfKey && machineKey(name, platform, id) === selfKey)) return;
+    if (byId.has(id)) return;
+    const key = machineKey(name, platform, id);
+    // 没报系统时，同名只有一行就并进去（设备网络的名单常常没有系统）
+    let row = rows.find((r) => r.key === key);
+    if (!row && !platformFamily(platform) && n && !PLACEHOLDER_NAMES.has(n)) {
+      const named = rows.filter((r) => normDeviceName(r.name) === n);
+      if (named.length === 1) row = named[0];
+    }
+    if (!row) {
+      row = { key, name: String(name || '').trim(), device_id: id, online: !!online };
+      rows.push(row);
+    } else if (online && !row.online) {
+      // 卡片上是在线的那条设备号，地址簿跟它用同一个
+      row.device_id = id;
+      row.online = true;
+      if (name) row.name = String(name).trim();
+    }
+    byId.set(id, row);
+  }
+
+  for (const d of accountDevices || []) attach(d.name, d.id || d.device_id, d.platform, d.online);
+  for (const p of peers || []) attach(p.name, p.device_id, p.platform, p.online);
+  return rows.map((r) => ({ name: r.name, device_id: r.device_id }));
+}
+
+/** 入网的去拨；地址簿用账号设备。account 为 null 表示名单没拿到，别把已有的簿清掉 */
+function adoptPeers(peers, account, selfEndpoint) {
+  const selfEp = selfEndpoint || '';
+  for (const p of peers || []) {
+    rememberAddrs([p.device_id, p.endpoint_id], p.direct_addrs || []);
+    if (!node || !p.endpoint_id || p.endpoint_id === selfEp) continue;
+    node.ensurePeer({ endpoint_id: p.endpoint_id, device_id: p.device_id, relay_url: p.relay_url, direct_addrs: p.direct_addrs || [], name: p.name }, 'cloud');
+  }
+  if (account == null) {
+    if ((cloudState.addressBook || []).length) return;
+    account = [];
+  }
+  const book = buildAddressBook(account, peers, { selfId: cloud?.deviceId || node?.deviceId });
+  cloudState.addressBook = book;
+  cloudState.peers = book.length;
 }
 
 let cloudSyncing = false;
@@ -308,16 +392,11 @@ async function cloudSync() {
     try { cloudState.pending = await cloud.pending(); } catch { /* 老服务端没有这个接口 */ }
     let peers = [];
     try { peers = await cloud.peers(); } catch (e) { errors.push(`地址簿：${e.message}`); }
-    let n = 0;
-    const book = [];
-    for (const p of peers) {
-      rememberAddrs([p.device_id, p.endpoint_id], p.direct_addrs || []);
-      if (!p.endpoint_id || p.endpoint_id === a.endpoint_id) continue;
-      node.ensurePeer({ endpoint_id: p.endpoint_id, device_id: p.device_id, relay_url: p.relay_url, direct_addrs: p.direct_addrs || [], name: p.name }, 'cloud');
-      book.push({ name: String(p.name || '').trim(), device_id: String(p.device_id || '') });
-      n += 1;
-    }
-    Object.assign(cloudState, { lastSync: Date.now(), error: errors.join('；'), peers: n, addressBook: book });
+    // 账号里的设备都写进地址簿。只拿已入网的名单会把还没领证书的那台漏掉
+    let account = null;
+    try { account = await cloud.accountDevices(); } catch (e) { errors.push(`设备列表：${e.message}`); }
+    adoptPeers(peers, account, a.endpoint_id);
+    Object.assign(cloudState, { lastSync: Date.now(), error: errors.join('；') });
     if (errors.length) logLine(`[mesh] 和云端同步有一步失败：${errors.join('；')}`);
     try { require('../agent-worker').refreshMeshHireCap(); } catch { /* 没开出租 */ }
   } catch (e) {
@@ -477,18 +556,49 @@ async function refreshPeerBook({ force = false } = {}) {
   peerBookAt = now;
   try {
     const peers = await cloud.peers();
-    const selfEp = node.addrInfo().endpoint_id;
-    for (const p of peers) {
-      rememberAddrs([p.device_id, p.endpoint_id], p.direct_addrs || []);
-      if (!p.endpoint_id || p.endpoint_id === selfEp) continue;
-      node.ensurePeer({ endpoint_id: p.endpoint_id, device_id: p.device_id, relay_url: p.relay_url, direct_addrs: p.direct_addrs || [], name: p.name }, 'cloud');
-    }
+    let account = null;
+    try { account = await cloud.accountDevices(); } catch { /* 列表失败时仍拨已经入网的 */ }
+    adoptPeers(peers, account, node.addrInfo().endpoint_id);
   } catch (e) {
     logLine(`[mesh] 刷新地址簿失败：${e.message}`);
   }
 }
 
 let reconnecting = null;
+/** 换一把设备密钥，用原来的设备号重新领证书。已经入网的不用再等批准。 */
+async function resetMesh() {
+  if (!cloud?.ready) throw Object.assign(new Error('还没登录'), { status: 401 });
+  const identity = require('./identity');
+  identity.rotateDeviceSecret(meshDir());
+  const cur = readConfig() || {};
+  delete cur.cert;
+  writeConfig(cur);
+  logLine('[mesh] 已重置设备密钥，重新入网');
+  if (node) await stop();
+  await startFromConfig({});
+  if (node) startCloudSync();
+  return getSelfSettings();
+}
+
+/** 云端删掉同一台电脑的重复设备号。本机如果被并走，改用留下的号再领一次证书。 */
+async function cleanupDevices() {
+  if (!cloud?.ready) throw Object.assign(new Error('还没登录'), { status: 401 });
+  const r = await cloud.cleanup({ deviceId: cloud.deviceId });
+  const id = String(r?.device_id || '').trim();
+  if (id && id !== cloud.deviceId) {
+    cloud.deviceId = id;
+    try { require('../../shared/device-id').writeDeviceId(id, 'desktop'); } catch { /* 写不了就先用这次的号 */ }
+    logLine(`[mesh] 清理后改用设备号 ${id}`);
+    await ensureCloudCert({ force: true });
+  }
+  try {
+    const peers = await cloud.peers();
+    const account = await cloud.accountDevices();
+    adoptPeers(peers, account, node?.addrInfo()?.endpoint_id);
+  } catch { /* 名单下次同步再拉 */ }
+  return { ...(await getSelfSettings()), removed: Array.isArray(r?.removed) ? r.removed : [] };
+}
+
 /**
  * 刷新按钮，或某台设备两分钟还没握上手：重新报本机地址、拉地址簿，再拨那些没连上的。
  * 已经连上的不拆。云端慢时这一轮仍会把卡住的连接拆掉重拨。
@@ -1514,7 +1624,7 @@ module.exports = {
   parseMeshTaskId,
   startFromConfig, stop, getNode, logLine, handleHttp, handleUpgrade, noteReachedHost,
   isMeshKey, isMeshRequest, isHop, checkIncoming, mapWorkspace, prevOfflineError, pullFile, pullInputs, selfDeviceId,
-  devicesView, extraModels, extraHarnesses, reconnectNow,
+  devicesView, extraModels, extraHarnesses, reconnectNow, resetMesh, cleanupDevices,
   routeChat, routeAgentCreate, routeAgentById, resolveWorkspace, setName, setSelfName,
-  _internal: { sseRewriter, rewriteResponse, parseMeshTaskId, describeSelf },
+  _internal: { sseRewriter, rewriteResponse, parseMeshTaskId, describeSelf, buildAddressBook },
 };

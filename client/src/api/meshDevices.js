@@ -182,6 +182,16 @@ export function reconnectDevices() {
   return gatewayJson('POST', '/devices/reconnect', {});
 }
 
+/** 换一把设备密钥，用原来的设备号重新入网 */
+export function resetMesh() {
+  return gatewayJson('POST', '/devices/reset', {});
+}
+
+/** 删掉同一台电脑的重复设备号 */
+export function cleanupMesh() {
+  return gatewayJson('POST', '/devices/cleanup', {});
+}
+
 /** 批准 / 拒绝一台等入网的新设备（本机要已入网） */
 export function decidePendingDevice(deviceId, approve) {
   return gatewayJson('POST', `/devices/pending/${encodeURIComponent(deviceId)}`, { approve: !!approve }).finally(() => load(true));

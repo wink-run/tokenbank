@@ -197,13 +197,8 @@ async function init(options) {
   if (!_config.userJwt) return;
   _register().then((registeredId) => {
     if (!_config) return;
-    // 桌面版：服务端若按名字并到另一台，忽略那个 id，继续用本机文件里的。
-    // CLI / Docker：容器重建会换一个新 id，服务端指回已有的那台时要写回本机文件。
-    if (registeredId && registeredId !== localDeviceId && deviceKind !== 'cli') {
-      _config.device_id = localDeviceId;
-    } else if (registeredId) {
-      _config.device_id = registeredId;
-    }
+    // 服务端认出这台电脑已有设备号时，本机改用那个号。占位名不会被并到别的机器上。
+    if (registeredId) _config.device_id = registeredId;
     if (_config.device_id) writeDeviceId(_config.device_id, deviceKind);
     const cfg = readAgentConfig() || {};
     cfg.device_id = _config.device_id;

@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 import database as db
 import mesh_cert
 from auth import get_current_user_id
+from device_identity import is_placeholder_device_name
 from pg_compat import connect
 
 logger = logging.getLogger(__name__)
@@ -148,6 +149,10 @@ class CertRequest(BaseModel):
     name: str = ""
 
 
+class CleanupRequest(BaseModel):
+    device_id: str = ""
+
+
 @router.post("/mesh/cert")
 async def request_cert(req: CertRequest, request: Request, uid: int = Depends(get_current_user_id)):
     """登录后的设备来领证书。设备要先注册（/device/register）。换了密钥（重装）时旧的那把自动吊销"""
@@ -157,16 +162,17 @@ async def request_cert(req: CertRequest, request: Request, uid: int = Depends(ge
     owner, db_name = await _device_owner(device_id)
     # 登录后领证书可能比 /device/register 更早。还没有这条记录就补上，别报「没有注册」。
     # 连接不能也叫 db：赋值出现在函数里，Python 会把这里的 db 当成还没绑上的局部变量，直接 500。
-    if owner is None:
-        # 这台电脑已经登记过就领到原来的设备号上，不要再补一条没有系统的新记录
+    # 这台电脑已经有设备号就领到最早的那条上。同名且系统是一类才并，占位名不并。
+    if not is_placeholder_device_name(req.name):
         from device_identity import pick_existing_device_id
         same = pick_existing_device_id(await db.list_user_device_identities(uid), req.name.strip(), "")
         if same:
             device_id = same
             owner, db_name = uid, req.name.strip() or db_name
-        else:
-            await db.upsert_device(device_id, uid, "desktop", req.name.strip(), "", "", 11430)
-            owner, db_name = uid, req.name.strip() or db_name
+    if owner is None:
+        # 登录后领证书可能比 /device/register 更早。还没有这条记录就补上，别报「没有注册」。
+        await db.upsert_device(device_id, uid, "desktop", req.name.strip(), "", "", 11430)
+        owner, db_name = uid, req.name.strip() or db_name
     if owner != uid:
         raise HTTPException(404, "设备没有注册，或不属于这个账号")
     if not mesh_cert.ENDPOINT_ID_RE.match(endpoint_id):
@@ -436,6 +442,65 @@ async def revoked_endpoints(request: Request):
         async with db.execute("SELECT endpoint_id FROM mesh_revocations ORDER BY revoked_at DESC LIMIT 100000") as cur:
             rows = await cur.fetchall()
     return {"endpoints": [r[0] for r in rows], "issuer_keys": mesh_cert.issuer_keys(issuer())}
+
+
+@router.post("/mesh/cleanup")
+async def cleanup_devices(req: CleanupRequest, uid: int = Depends(get_current_user_id)):
+    """同一台电脑有多个设备号时，只留最早的那条。入网记录挪到留下的号上，其余删掉。"""
+    from device_identity import duplicate_ids
+    await ensure_tables()
+    caller = req.device_id.strip()
+    rows = await db.list_user_device_identities(uid)
+    plan = duplicate_ids(rows)
+    removed = []
+    adopt = caller
+    async with connect() as conn:
+        for keep, extras in plan.items():
+            async with conn.execute(
+                "SELECT endpoint_id FROM mesh_endpoints WHERE device_id=? AND user_id=?", (keep, uid),
+            ) as cur:
+                keep_ep = await cur.fetchone()
+            async with conn.execute(
+                "SELECT 1 FROM mesh_approvals WHERE device_id=? AND user_id=?", (keep, uid),
+            ) as cur:
+                keep_approval = await cur.fetchone()
+            for extra in extras:
+                if caller == extra:
+                    adopt = keep
+                async with conn.execute(
+                    "SELECT endpoint_id FROM mesh_endpoints WHERE device_id=? AND user_id=?", (extra, uid),
+                ) as cur:
+                    extra_ep = await cur.fetchone()
+                # 留下的号还没入网、重复号已经入网：把证书挪过去，不要把正在用的密钥吊销掉
+                if extra_ep and not keep_ep:
+                    await conn.execute(
+                        "UPDATE mesh_endpoints SET device_id=? WHERE device_id=? AND user_id=?",
+                        (keep, extra, uid),
+                    )
+                    keep_ep = extra_ep
+                elif extra_ep:
+                    await _revoke(conn, user_id=uid, device_id=extra, endpoint_id=extra_ep[0])
+                    await conn.execute(
+                        "DELETE FROM mesh_endpoints WHERE device_id=? AND user_id=?", (extra, uid),
+                    )
+                async with conn.execute(
+                    "SELECT 1 FROM mesh_approvals WHERE device_id=? AND user_id=?", (extra, uid),
+                ) as cur:
+                    extra_approval = await cur.fetchone()
+                if keep_approval:
+                    await conn.execute(
+                        "DELETE FROM mesh_approvals WHERE device_id=? AND user_id=?", (extra, uid),
+                    )
+                elif extra_approval:
+                    await conn.execute(
+                        "UPDATE mesh_approvals SET device_id=? WHERE device_id=? AND user_id=?",
+                        (keep, extra, uid),
+                    )
+                    keep_approval = True
+                await conn.execute("DELETE FROM devices WHERE id=? AND user_id=?", (extra, uid))
+                removed.append({"id": extra, "kept": keep})
+        await conn.commit()
+    return {"ok": True, "removed": removed, "device_id": adopt}
 
 
 @router.get("/mesh/peers")

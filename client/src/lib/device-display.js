@@ -47,11 +47,16 @@ function isLegacyMacPlaceholder(device) {
   return PLACEHOLDER_NAMES.has(normalizedTitle(device)) && isFrozenMacPlatform(device?.platform);
 }
 
-/** 归并用的系统。darwin 和 macOS 15 都是同一台 Mac，换 IP 不能拆成两台。 */
+/** 归并用的系统。darwin / macOS 是 macos，Windows 是 windows。Linux 只留架构，内核版本不算。 */
 function platformIdentity(platform) {
   const p = formatLegacyPlatform(platform).trim().toLowerCase();
-  if (p === 'darwin' || p === 'macintel' || p === 'macppc' || p.startsWith('macos')) return 'macos';
+  if (!p) return '';
+  if (p === 'darwin' || p === 'macintel' || p === 'macppc' || p.startsWith('macos') || p.startsWith('darwin')) return 'macos';
   if (p === 'win32' || p.startsWith('windows')) return 'windows';
+  if (p.startsWith('linux')) {
+    const arch = (p.split('·').pop() || '').trim();
+    return arch && arch !== p ? `linux:${arch}` : 'linux';
+  }
   return p;
 }
 
@@ -59,8 +64,8 @@ function platformIdentity(platform) {
 export function deviceIdentityKey(device) {
   const name = normalizedTitle(device);
   if (!name) return '';
-  // 「桌面设备 / macOS」两台 Mac 都会报到。占位名不能把它们收成一台，按设备 id 分开。
-  if (isLegacyMacPlaceholder(device)) return `id:${device?.device_id || name}`;
+  // 「桌面设备」「CLI」不是电脑名，两台机器都会报到，按设备号分开。
+  if (PLACEHOLDER_NAMES.has(name)) return `id:${device?.device_id || name}`;
   return `${name}\0${platformIdentity(device?.platform)}`;
 }
 

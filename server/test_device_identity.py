@@ -45,10 +45,24 @@ def test_existing_computer_is_reused_instead_of_a_new_id():
 
 
 def test_linux_kernel_upgrade_is_same_device():
-    """宿主机升级内核后平台说明里的版本号变了，仍是同一台"""
+    """宿主机升级内核后平台说明里的版本号变了，仍是同一台。架构不同才是两台。"""
     from device_identity import device_identity_key
     a = device_identity_key("tokenbank-gateway · CLI :11430", "Linux 6.8.0-45-generic · x64")
     b = device_identity_key("tokenbank-gateway · CLI :11430", "Linux 6.8.0-51-generic · x64")
     assert a == b
+    assert a[1] == "linux:x64"
     assert device_identity_key("box", "Linux 6.8.0 · arm64") != device_identity_key("box", "Linux 6.8.0 · x64")
-    assert device_identity_key("mac", "macOS 15.5 · Apple Silicon")[1] == "macos 15.5 · apple silicon"
+    assert device_identity_key("mac", "macOS 15.5 · Apple Silicon")[1] == "macos"
+    assert device_identity_key("mac", "darwin") == device_identity_key("mac", "macOS 15")
+
+
+def test_same_name_same_family_is_one_device_even_without_platform():
+    """领证书只有电脑名。同名的几条如果都是 Mac，沿用最早的号。"""
+    from device_identity import duplicate_ids, pick_existing_device_id
+    rows = [
+        {"id": "dev-e3c7", "name": "macmini", "platform": "darwin"},
+        {"id": "dev-cc4da", "name": "macmini", "platform": "macOS"},
+        {"id": "dev-98e9", "name": "49gateway", "platform": "Linux 6.8.0-49-generic · x64"},
+    ]
+    assert pick_existing_device_id(rows, "macmini", "") == "dev-e3c7"
+    assert duplicate_ids(rows) == {"dev-e3c7": ["dev-cc4da"]}

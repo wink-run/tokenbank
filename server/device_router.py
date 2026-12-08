@@ -52,21 +52,16 @@ async def register_device(req: RegisterRequest, uid: int = Depends(get_current_u
         device_id = reused
     if not device_id:
         device_id = "dev-" + secrets.token_hex(8)
-    # 这台电脑已经有记录就沿用，不要因为本机又生成了一个号再开一条。
-    # 占位名（桌面设备 / CLI）不在这里复用，两台机器会分不清。
-    if not owned_by_user and not db.is_placeholder_device_name(req.name):
-        from device_identity import pick_existing_device_id
-        same = pick_existing_device_id(await db.list_user_device_identities(uid), req.name, req.platform)
-        if same:
-            device_id = same
-    # 领证书时若比注册更早，会先补一条没有系统的记录。已经有同名电脑就删掉这条，不留第二个设备号。
-    if owned_by_user and device_id and sent and sent == device_id and not db.is_placeholder_device_name(req.name):
+    # 这台电脑已经有设备号就沿用最早的那条。占位名不并。
+    # 本次带来的号如果只是一条没有系统的空记录，删掉，不留第二个号。
+    if not db.is_placeholder_device_name(req.name):
         from device_identity import pick_existing_device_id
         rows = await db.list_user_device_identities(uid)
-        current = next((r for r in rows if r["id"] == device_id), None)
-        same = pick_existing_device_id([r for r in rows if r["id"] != device_id], req.name, req.platform)
-        if same and current is not None and not str(current.get("platform") or "").strip():
-            await db.delete_device(device_id, uid)
+        same = pick_existing_device_id(rows, req.name, req.platform)
+        if same and same != device_id:
+            current = next((r for r in rows if r["id"] == device_id), None)
+            if owned_by_user and current is not None and not str(current.get("platform") or "").strip():
+                await db.delete_device(device_id, uid)
             device_id = same
     row = await db.upsert_device(
         device_id=device_id,

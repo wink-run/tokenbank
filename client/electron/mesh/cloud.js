@@ -145,6 +145,17 @@ class MeshCloud {
 
   async peers() { return (await this.call('GET', '/mesh/peers')).peers || []; }
 
+  /** 账号下登记过的设备。地址簿按这个列，不限于已经领到设备网络证书的 */
+  async accountDevices() {
+    const j = await this.call('GET', '/user/devices');
+    return Array.isArray(j.devices) ? j.devices : [];
+  }
+
+  /** 删掉同一台电脑的重复设备号，入网记录挪到留下的那条 */
+  cleanup({ deviceId } = {}) {
+    return this.call('POST', '/mesh/cleanup', { device_id: deviceId || this.deviceId });
+  }
+
   async revocations() { return (await this.call('GET', '/mesh/revocations')).revoked || []; }
 
   /** 吊销列表和现在的签发公钥 */

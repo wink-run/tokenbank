@@ -14,72 +14,85 @@ def is_placeholder_device_name(name: str) -> bool:
     return raw in _PLACEHOLDER_DEVICE_NAMES
 
 
-def device_identity_key(name: str, platform: str) -> tuple[str, str] | None:
-    """与个人页合并规则一致：展示名 + 系统，忽略版本和 CLI 端口后缀。"""
-    raw = re.sub(r"\s·\sCLI\s:\d+$", "", (name or "").strip())
-    raw = re.sub(r"\.local$", "", raw, flags=re.I).strip().casefold()
-    plat = (platform or "").strip().casefold()
-    # 「Linux 6.8.0-45-generic · x64」：宿主机升级内核后版本号会变，不能当成另一台
-    plat = re.sub(r"^linux\s+\S+\s*·", "linux ·", plat)
-    if not raw:
-        return None
-    return (raw, plat)
-
-
 def _norm_name(name: str) -> str:
     raw = re.sub(r"\s·\sCLI\s:\d+$", "", (name or "").strip())
     return re.sub(r"\.local$", "", raw, flags=re.I).strip().casefold()
 
 
-def platform_family(platform: str) -> str:
-    """同一台电脑换网卡、换写法时仍算同一个系统。
+def os_family(platform: str) -> str:
+    """系统只分大类，写法不同仍是同一台。
 
-    桌面登记写「macOS」，设备网络常写 darwin。这不是两台机器。
-    Linux 的架构（x64 / arm64）不在这里合并，两台不同的机器要分开。
+    macOS、darwin、MacIntel 都是 macos。Windows / win32 都是 windows。
+    Linux 带上架构（x64 / arm64），内核版本不算。两台 Linux 架构不同就分开。
+    没报系统时是空字符串。
     """
     plat = (platform or "").strip().casefold()
+    if not plat:
+        return ""
     if plat in {"darwin", "macintel", "macppc"} or plat.startswith("macos") or plat.startswith("darwin"):
         return "macos"
-    if plat in {"win32"} or plat.startswith("windows"):
+    if plat == "win32" or plat.startswith("windows"):
         return "windows"
-    return ""
+    if plat.startswith("linux"):
+        arch = plat.split("·")[-1].strip() if "·" in plat else ""
+        return f"linux:{arch}" if arch else "linux"
+    return plat
+
+
+def device_identity_key(name: str, platform: str) -> tuple[str, str] | None:
+    """一台电脑一个键：名字 + 系统大类。占位名没有键，不能拿来认设备。"""
+    raw = _norm_name(name)
+    if not raw or is_placeholder_device_name(name):
+        return None
+    return (raw, os_family(platform))
 
 
 def pick_existing_device_id(rows, name: str, platform: str) -> str | None:
-    """这台电脑已经登记过就返回那个设备号，调用方不要再新建。
+    """这台电脑已经登记过就返回那个设备号（最早的一条），调用方不要再新建。
 
-    按展示名 + 系统认。占位名（桌面设备 / CLI）不复用，两台机器分不清。
-    领证书时常常只有电脑名、没有系统：同名只有一台才认，避免把不同系统的机器并成一台。
-    rows 按创建时间从早到晚，有多条时沿用最早的那条。
+    占位名（桌面设备 / CLI）不复用。没带系统时，只有同名而且系统大类都一样才认。
     """
     if is_placeholder_device_name(name):
         return None
     key = device_identity_key(name, platform)
     if not key:
         return None
-    same = [r for r in rows or [] if device_identity_key(r.get("name") or "", r.get("platform") or "") == key]
-    if same:
-        return same[0].get("id") or None
-    # macOS 和 darwin 是同一台换了写法，不是新设备。IP 变了也不该再开一条。
-    fam = platform_family(platform)
-    if fam:
-        named = [
-            r for r in rows or []
-            if _norm_name(r.get("name") or "") == key[0]
-            and platform_family(r.get("platform") or "") == fam
-            and not is_placeholder_device_name(r.get("name") or "")
-        ]
-        if named:
-            return named[0].get("id") or None
-    if (platform or "").strip():
+    if key[1]:
+        same = [r for r in rows or [] if device_identity_key(r.get("name") or "", r.get("platform") or "") == key]
+        if same:
+            return same[0].get("id") or None
         return None
+    # 领证书常常只有电脑名。同名的几条如果系统都是一类（或没写），仍是这一台。
     named = [
         r for r in rows or []
         if _norm_name(r.get("name") or "") == key[0] and not is_placeholder_device_name(r.get("name") or "")
     ]
     if len(named) == 1:
         return named[0].get("id") or None
+    families = {os_family(r.get("platform") or "") for r in named}
+    families.discard("")
+    if named and len(families) <= 1:
+        return named[0].get("id") or None
     return None
+
+
+def duplicate_ids(rows) -> dict:
+    """同一台电脑多出来的设备号。rows 按创建时间从早到晚。
+
+    留下最早的那条。占位名不并。返回 {留下的 id: [要删的 id, ...]}。
+    """
+    groups: dict[tuple, list] = {}
+    for r in rows or []:
+        key = device_identity_key(r.get("name") or "", r.get("platform") or "")
+        if not key or not r.get("id"):
+            continue
+        groups.setdefault(key, []).append(r.get("id"))
+    out = {}
+    for ids in groups.values():
+        if len(ids) < 2:
+            continue
+        out[ids[0]] = ids[1:]
+    return out
 
 
 def reuse_cli_device_id(owned_by_user: bool, same_cli_id: str | None, type_: str, name: str) -> str | None:

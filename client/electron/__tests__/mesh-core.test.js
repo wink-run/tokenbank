@@ -17,6 +17,18 @@ function setup() {
   return { issuer, keys, cert };
 }
 
+test('地址簿按账号里的设备列：同一台的另一个设备号并进去，还没入网的也算', () => {
+  const book = glue._internal.buildAddressBook([
+    { id: 'dev-self', name: 'macbookair', platform: 'macOS', online: 1 },
+    { id: 'dev-cc4da', name: 'macmini', platform: 'macOS', online: 1 },
+    { id: 'dev-98e9', name: '49gateway', platform: 'Linux 6.8.0-49-generic · x64', online: 1 },
+  ], [
+    { device_id: 'dev-e3c7', name: 'macmini', endpoint_id: 'abc' },
+  ], { selfId: 'dev-self' });
+  assert.deepEqual(book.map((d) => d.device_id).sort(), ['dev-98e9', 'dev-cc4da']);
+  assert.equal(book.find((d) => d.name === 'macmini').device_id, 'dev-cc4da');
+});
+
 test('identity: 吊销后换一把密钥，旧的留底，下次读到的是新的', () => {
   const fs = require('fs');
   const os = require('os');
