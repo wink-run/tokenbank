@@ -1,5 +1,5 @@
 {
-  "appId": "run.wink.tokenbank.ios",
+  "appId": "run.wink.tokenbank.app",
   "appName": "Token Bank",
   "webDir": "dist",
   "ios": {
