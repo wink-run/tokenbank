@@ -1392,6 +1392,7 @@ class AgentExecutor extends EventEmitter {
       workingDir: options.workingDir || null,
       mode: options.mode || 'direct',
       previousTaskId: options.previousTaskId || null,
+      delivery: options.delivery || '',
       response: r.response,
     });
     // 在哪台设备、哪个工作区跑：写成任务的第一步，游乐场和 Trace 里都看得到
@@ -1445,12 +1446,14 @@ class AgentExecutor extends EventEmitter {
     if (!remote.length) return;
     const workingDir = String(ctx.workingDir || '');
     const have = new Map((result.files || []).map((f) => [f.token, f]));
+    // 调用方不在这台电脑前（手机、网页、接口）：没法再点「下载到本机」，设备通道能传的都拉回来
+    const autoPull = ctx.delivery ? files.RELAY_MAX_BYTES : files.AUTO_PULL_BYTES;
     const out = [];
     const replacements = [];
     for (const entry of remote) {
       const cur = have.get(entry.token) || { token: entry.token, name: entry.name, size: entry.size, rel: entry.rel || '' };
       if (entry.rel) cur.rel = entry.rel;
-      if (!cur.path && Number(entry.size) <= files.AUTO_PULL_BYTES) {
+      if (!cur.path && Number(entry.size) <= autoPull) {
         try {
           const got = await glue.pullFile({ deviceId: parsed.deviceId, entry, destDir: files.inboxDir(taskId) });
           cur.path = got.path; delete cur.error; delete cur.pending;
@@ -1589,6 +1592,7 @@ class AgentExecutor extends EventEmitter {
         sessionInstanceId: info.sessionInstanceId || null,
         previousTaskId: info.previousTaskId || null,
         callContext: 'owner',
+        ...(info.delivery ? { delivery: info.delivery } : {}),
       }),
       now,
       now,
@@ -2607,6 +2611,11 @@ class AgentExecutor extends EventEmitter {
             startedAt: outputsStartedAt,
             workDirs: [runDir, projectDir],
           });
+          if (harvested.missing.length) {
+            result.missingArtifacts = harvested.missing;
+            harvested.text += taskOutputs.missingNote(harvested.missing);
+            result.summary = harvested.text;
+          }
           if (harvested.artifacts.length) {
             result.summary = harvested.text;
             result.artifacts = harvested.artifacts;

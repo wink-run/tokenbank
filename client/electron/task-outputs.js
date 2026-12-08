@@ -144,7 +144,7 @@ function inspect(candidate, { outputDir, trustedDirs = [] }) {
   let st;
   try { st = fs.lstatSync(candidate); } catch { return null; }
   if (st.isSymbolicLink() || !st.isFile()) return null;
-  if (st.size <= 0 || st.size > MAX_BYTES) return null;
+  if (st.size <= 0) return null;
   let real;
   try { real = fs.realpathSync(candidate); } catch { return null; }
   const inOutput = outputDir && within(outputDir, real);
@@ -155,7 +155,7 @@ function inspect(candidate, { outputDir, trustedDirs = [] }) {
     const segs = rest.split(/[\\/]/).filter(Boolean);
     if (segs.some((s) => s.startsWith('.') || s === 'node_modules')) return null;
   }
-  return { real, size: st.size, mtimeMs: st.mtimeMs, name: path.basename(real), inOutput };
+  return { real, size: st.size, mtimeMs: st.mtimeMs, name: path.basename(real), inOutput, tooBig: st.size > MAX_BYTES };
 }
 
 function listOutputDir(dir, depth = 0, out = []) {
@@ -239,8 +239,13 @@ function harvestTaskOutputs({ outputDir, text = '', startedAt = 0, workDirs = []
   const seen = new Set();
   const replacements = [];
 
+  // 本该交、却没交出去的：告诉调用方，不悄悄丢掉
+  const missing = [];
+  const miss = (name, reason) => {
+    if (missing.length < MAX_FILES) missing.push({ name, reason });
+  };
+
   const take = (candidate, { mentioned }) => {
-    if (picked.length >= MAX_FILES) return;
     const info = inspect(candidate, { outputDir: outReal, trustedDirs: trusted });
     if (!info || seen.has(info.real)) return;
     if (mentioned && !info.inOutput) {
@@ -249,6 +254,8 @@ function harvestTaskOutputs({ outputDir, text = '', startedAt = 0, workDirs = []
       if (!started || info.mtimeMs + CLOCK_SLACK_MS < started) return;
     }
     seen.add(info.real);
+    if (info.tooBig) { miss(info.name, `超过 ${MAX_BYTES / 1048576 / 1024}GB`); return; }
+    if (picked.length >= MAX_FILES) { miss(info.name, `一轮最多交 ${MAX_FILES} 个文件`); return; }
     let finalPath = info.real;
     const unreachable = !info.inOutput
       && (temps.some((t) => within(t, info.real)) || !readable.some((r) => r === info.real || within(r, info.real)));
@@ -262,7 +269,8 @@ function harvestTaskOutputs({ outputDir, text = '', startedAt = 0, workDirs = []
         seen.add(dest);
         for (const alias of pathAliases(info.real)) replacements.push([alias, dest]);
         if (candidate !== info.real) replacements.push([candidate, dest]);
-      } catch {
+      } catch (e) {
+        miss(info.name, `复制失败：${e.code || e.message}`);
         return;
       }
     }
@@ -279,7 +287,13 @@ function harvestTaskOutputs({ outputDir, text = '', startedAt = 0, workDirs = []
   if (!picked.length) {
     try { fs.rmdirSync(outReal); } catch { /* 不空或不存在 */ }
   }
-  return { artifacts: picked, text: replacePaths(body, replacements) };
+  return { artifacts: picked, missing, text: replacePaths(body, replacements) };
+}
+
+/** 没交出去的成品，写在正文末尾一句话说明。没有就返回空串 */
+function missingNote(missing) {
+  if (!Array.isArray(missing) || !missing.length) return '';
+  return `\n\n未能交付的文件：${missing.map((m) => `${m.name}（${m.reason}）`).join('、')}`;
 }
 
 /** 清掉过期的输出目录。顶层一次 readdir，开销很小，每次收取时顺手做。 */
@@ -372,6 +386,7 @@ module.exports = {
   publishForRelay,
   deliveryHint,
   harvestTaskOutputs,
+  missingNote,
   mentionedCandidates,
   cleanupOutputs,
   outputsRoot,

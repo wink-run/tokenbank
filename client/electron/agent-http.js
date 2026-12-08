@@ -157,16 +157,20 @@ function collectMeshOutputs(executor, taskId, workingDir, before) {
         const named = session.mentionedTempOutputs(text, Number(task?.started_at) || Number(task?.created_at) || 0);
         const seen = new Set(changed.map((f) => f.path));
         const all = changed.slice();
-        for (const f of named) {
-          if (seen.has(f.path)) continue;
-          seen.add(f.path);
-          all.push(f);
-        }
-        // 执行器已经收进输出目录的成品（task-outputs.js）。正文里的路径已换成输出目录，上面按 /tmp 找不到
-        for (const a of Array.isArray(task?.result?.artifacts) ? task.result.artifacts : []) {
-          if (!a?.path || seen.has(a.path)) continue;
+        // 执行器已经收进输出目录的成品（task-outputs.js）：/tmp 里的图已复制过去，正文里的路径也换了
+        const harvested = Array.isArray(task?.result?.artifacts) ? task.result.artifacts.filter((a) => a?.path) : [];
+        const copied = new Set(harvested.map((a) => `${a.name}:${Number(a.size) || 0}`));
+        for (const a of harvested) {
+          if (seen.has(a.path)) continue;
           seen.add(a.path);
           all.push({ path: a.path, name: a.name, size: a.size });
+        }
+        for (const f of named) {
+          if (seen.has(f.path)) continue;
+          // 原始输出（stdout）里还留着 /tmp 原路径：已经复制进输出目录的不再重复交
+          if (copied.has(`${f.name}:${Number(f.size) || 0}`)) continue;
+          seen.add(f.path);
+          all.push(f);
         }
         const list = [];
         for (const f of all) {

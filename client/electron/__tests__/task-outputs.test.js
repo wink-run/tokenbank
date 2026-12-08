@@ -198,3 +198,15 @@ test('relay delivery swaps local paths for download links and keeps going when a
   assert.ok(text.includes(b));
   assert.equal(lines.length, 1);
 });
+
+test('files over the per-turn limit are reported, not silently dropped', () => {
+  const dir = outputs.prepareOutputDir('task-many');
+  for (let i = 0; i < outputs.MAX_FILES + 2; i += 1) fs.writeFileSync(path.join(dir, `p${String(i).padStart(2, '0')}.png`), 'x');
+  const { artifacts, missing } = outputs.harvestTaskOutputs({ outputDir: dir, text: '', startedAt: Date.now() });
+  assert.equal(artifacts.length, outputs.MAX_FILES);
+  assert.equal(missing.length, 2);
+  assert.match(missing[0].reason, /最多/);
+  const note = outputs.missingNote(missing);
+  assert.match(note, /未能交付的文件/);
+  assert.equal(outputs.missingNote([]), '');
+});
