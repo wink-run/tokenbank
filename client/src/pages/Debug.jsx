@@ -48,6 +48,10 @@ import {
   workingDirBasename,
   hasOpenToolCalls,
   closePendingToolSteps,
+  isInboundSessionKey,
+  isUnroutedInboundEvent,
+  forgetTaskRoute,
+  hasTaskRoute,
 } from '../lib/debug-agent-store';
 import { useLang } from '../store/lang';
 import { usePinBottomScroll } from '../lib/use-pin-bottom-scroll';
@@ -1332,13 +1336,48 @@ export default function Debug() {
       historyThreadId: threadId,
       skipHistoryRecover: Date.now(),
     });
+    // 其他设备派来、还在本机跑的那一轮：接到这个标签上，后面的步骤和收尾照常实时进来
+    const live = snapshot.liveTask;
+    if (live?.id) {
+      routeTask(live.id, execKey);
+      patchSession(execKey, {
+        currentUserPrompt: live.prompt || '',
+        // inbound：不是本机这里发起的，切走时只是不再看，不停它
+        currentTask: { id: live.id, status: 'running', created_at: live.created_at || Date.now(), inbound: true },
+        taskSteps: live.steps || [],
+        executing: true,
+      });
+      pollTaskUntilTerminal(live.id, execKey, { inbound: true });
+    }
     syncSessionToState(execKey);
+  }
+
+  /**
+   * 切走、开新会话、删掉当前这场之前：本机发起的照常停下；
+   * 其他设备派来的那场只是不再看（它在本机接着跑完，结果回给派它的设备）。
+   */
+  function stopBeforeLeaving() {
+    const execKey = agentSessionKey(selectedAgent);
+    const sess = getStoreSession(execKey);
+    if (sess.currentTask?.inbound) {
+      forgetTaskRoute(sess.currentTask.id);
+      patchSession(execKey, {
+        executing: false,
+        currentTask: null,
+        currentUserPrompt: '',
+        currentUserImages: [],
+        taskSteps: [],
+        taskResult: null,
+      });
+      return Promise.resolve();
+    }
+    return cancelAgent();
   }
 
   function restoreHistorySession(snapshot) {
     const execKey = agentSessionKey(selectedAgent);
     if (executing) {
-      cancelAgent().then(() => applyHistorySnapshot(execKey, snapshot));
+      stopBeforeLeaving().then(() => applyHistorySnapshot(execKey, snapshot));
       return;
     }
     applyHistorySnapshot(execKey, snapshot);
@@ -1360,7 +1399,7 @@ export default function Debug() {
     if (sess.executing || sess.currentTask) {
       wipe();
       // 停止会把 cli 会话号写回，清完再抹一次
-      cancelAgent().finally(wipe);
+      stopBeforeLeaving().finally(wipe);
       return;
     }
     wipe();
@@ -1584,7 +1623,9 @@ export default function Debug() {
       if (!window.electronAPI?.agent?.listRecentTasks) return;
       const res = await window.electronAPI.agent.listRecentTasks({ agentId: syncKey, limit: 8 });
       if (!res.success || !res.tasks?.length) return;
-      const recent = res.tasks.find(task => task?.id && !isAgentHistoryTaskHidden(task.id));
+      // 其他设备派来的不自动铺进标签（在「历史会话」里点开）
+      const recent = res.tasks.find(task => task?.id && !isAgentHistoryTaskHidden(task.id)
+        && !isInboundSessionKey(task.context?.sessionKey));
       if (!recent) return;
       mergeTaskIntoStore(recent);
       syncSessionToStateRef.current?.(syncKey);
@@ -2042,6 +2083,7 @@ export default function Debug() {
 
     const finishTask = async (data) => {
       if (!data?.taskId) return;
+      if (isUnroutedInboundEvent(data)) return;
 
       // 收到 completed/failed 事件时，DB 可能仍为 running（写入延迟），需强制终态
       const eventTerminal = data.error ? 'failed' : 'completed';
@@ -2120,6 +2162,7 @@ export default function Debug() {
 
     const handleDispatched = ({ parentTaskId, childTaskId, agentId, prompt, parentSessionKey, parentSessionInstanceId }) => {
       if (!childTaskId || !agentId) return;
+      if (isUnroutedInboundEvent({ taskId: parentTaskId, sessionKey: parentSessionKey })) return;
 
       // 编排派发：子任务归属父窗口 session（当前标签页）
       if (parentTaskId) {
@@ -2182,6 +2225,7 @@ export default function Debug() {
 
     const handleStep = (stepData) => {
       const { taskId, parentTaskId, agentId, sessionKey, sessionInstanceId, stepType } = stepData;
+      if (isUnroutedInboundEvent(stepData)) return;
 
       if (stepType === 'delegation') {
         const hubKey = resolveTaskRoute(taskId, null, null, agentsRef.current) || '__hub__';
@@ -2281,6 +2325,7 @@ export default function Debug() {
     };
 
     const handleCancelled = (data) => {
+      if (isUnroutedInboundEvent(data)) return;
       const key = resolveTaskRoute(
         data.taskId,
         data.agentId,
@@ -2307,6 +2352,7 @@ export default function Debug() {
     /** 流式阶段尽早记住 sessionId，停止后即可 --resume */
     const handleCliSession = (data) => {
       if (!data?.taskId || !data?.cliSessionId) return;
+      if (isUnroutedInboundEvent(data)) return;
       const key = resolveTaskRoute(
         data.taskId,
         data.agentId,
@@ -2513,10 +2559,12 @@ export default function Debug() {
   }
 
   /** 轮询任务状态直到终态（IPC 事件兜底） */
-  async function pollTaskUntilTerminal(taskId, execKey) {
-    const maxAttempts = 1200; // ~10min
+  async function pollTaskUntilTerminal(taskId, execKey, { inbound = false } = {}) {
+    // 其他设备派来的可能跑很久：看着的时候一直跟（切走后路由清掉就停）
+    const maxAttempts = inbound ? 48 * 3600 * 2 : 1200; // ~10min
     for (let i = 0; i < maxAttempts; i++) {
       await new Promise(r => setTimeout(r, 500));
+      if (inbound && !hasTaskRoute(taskId)) return;
       const sess = getStoreSession(execKey);
       if (isFreshAgentSession(sess)) return;
       if (!sessionTaskInstanceMatches(sess, taskId)) return;
@@ -2880,7 +2928,11 @@ export default function Debug() {
     let cliSid = snap.cliSessionId || snap.taskResult?.cliSessionId || null;
 
     try {
-      if (window.electronAPI.agent.cancelAllActive) {
+      // 其他设备派来的那场：只停它这一轮，不动本机别的任务
+      if (snap.currentTask?.inbound && taskId) {
+        const res = await window.electronAPI.agent.cancel(taskId);
+        if (res?.cliSessionId) cliSid = res.cliSessionId;
+      } else if (window.electronAPI.agent.cancelAllActive) {
         const res = await window.electronAPI.agent.cancelAllActive();
         if (res?.cliSessionId) cliSid = res.cliSessionId;
       } else if (taskId) {
@@ -2956,7 +3008,7 @@ export default function Debug() {
       syncSessionToState(execKey);
     };
     if (executing || taskCanStop) {
-      cancelAgent().then(() => {
+      stopBeforeLeaving().then(() => {
         persistCurrentSessionHistory(execKey);
         clearSessionTaskState(execKey);
         if (keepDir) patchStoreSession(execKey, { sessionWorkingDir: keepDir });

@@ -1472,6 +1472,8 @@ export default {
   'debug.history.saved': 'Saved',
   'debug.history.turns': ' · {n} turns',
   'debug.history.dir': ' · {dir}',
+  'debug.history.fromDevice': ' · sent from {device}',
+  'debug.history.running': ' · running',
   'debug.history.delete': 'Delete',
   'debug.history.loading': 'Loading…',
   'debug.history.untitled': 'Untitled task',

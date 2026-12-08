@@ -125,6 +125,15 @@ export function routeTask(taskId, sessionKey, sessionInstanceId) {
   if (taskId && sessionInstanceId) store.taskInstances[taskId] = sessionInstanceId;
 }
 
+/** 不再把这个任务的事件放到任何标签里（其他设备派来的那场切走了） */
+export function forgetTaskRoute(taskId) {
+  if (taskId) delete store.taskRoutes[taskId];
+}
+
+export function hasTaskRoute(taskId) {
+  return !!(taskId && store.taskRoutes[taskId]);
+}
+
 export function resolveTaskInstance(taskId) {
   return store.taskInstances[taskId] || null;
 }
@@ -191,12 +200,24 @@ export function getStoreSelectedAgentId() {
   return store.selectedAgentId;
 }
 
+/** 我的其他设备派来、在本机执行的任务的会话号（electron/mesh-inbound.js） */
+export function isInboundSessionKey(key) {
+  return typeof key === 'string' && key.startsWith('mesh-in:');
+}
+
+/** 其他设备派来的任务事件：本机没在「历史会话」里点开它，就不往任何标签里放（免得占了正开着的会话） */
+export function isUnroutedInboundEvent(data) {
+  return !!data && isInboundSessionKey(data.sessionKey) && !store.taskRoutes[data.taskId];
+}
+
 /** 从任务记录推断应展示在哪个 Agent 标签页 */
 export function inferSessionKeyFromTask(status) {
   const ctx = status.context || {};
   // 社区接单不归属本机游乐场标签
   if (ctx.clientId === 'contribute') return null;
   if (typeof ctx.sessionKey === 'string' && ctx.sessionKey.startsWith('contribute:')) return null;
+  // 其他设备派来的：只在「历史会话」里点开后才归到当前标签
+  if (isInboundSessionKey(ctx.sessionKey)) return store.taskRoutes[status.id] || null;
   // 优先用显式 sessionKey（派发子任务会继承父窗口 key）
   if (ctx.sessionKey) return ctx.sessionKey;
   if (ctx.mode === 'orchestrator') return '__hub__';
@@ -397,6 +418,7 @@ export function mergeTaskIntoStore(status) {
 
   const ctx = status.context || {};
   const key = inferSessionKeyFromTask(status);
+  if (!key) return;
   if (isFreshAgentSession(getStoreSession(key))) return;
 
   routeTask(status.id, key, ctx.sessionInstanceId || null);

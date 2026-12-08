@@ -10,7 +10,8 @@ import {
   listAgentSessionSnapshots,
   saveAgentSessionSnapshot,
 } from '../lib/debug-session-history';
-import { closePendingToolSteps, stepsFromTaskStatus, workingDirBasename } from '../lib/debug-agent-store';
+import { closePendingToolSteps, isInboundSessionKey, stepsFromTaskStatus, workingDirBasename } from '../lib/debug-agent-store';
+import { groupInboundTasks, inboundSessionToSnapshot } from '../lib/inbound-sessions';
 import { useLang } from '../store/lang';
 
 function taskMatchesSessionKey(task, sessionKey) {
@@ -105,8 +106,11 @@ export default function AgentSessionHistoryPanel({
       );
 
       const orphans = [];
+      // 我的其他设备派来、在本机跑的：按会话归成一场
+      const inboundTasks = [];
       for (const task of res.tasks) {
-        if (!taskMatchesSessionKey(task, agentKey)) continue;
+        const inbound = agentKey !== '__hub__' && isInboundSessionKey(task.context?.sessionKey);
+        if (!inbound && !taskMatchesSessionKey(task, agentKey)) continue;
         if (isAgentHistoryTaskHidden(task.id) || localTaskIds.has(task.id)) continue;
 
         // 每次循环用最新本地列表，便于同会话连续并入多条 DB 任务
@@ -117,7 +121,8 @@ export default function AgentSessionHistoryPanel({
           ? locals.find(it => String(it.cliSessionId || '').trim() === cliId)
           : null;
 
-        if (mergeTarget?.conversationTurns?.length) {
+        const running = ['running', 'pending'].includes(task.status);
+        if (mergeTarget?.conversationTurns?.length && !(inbound && running)) {
           saveAgentSessionSnapshot(agentKey, {
             conversationTurns: [
               ...(mergeTarget.conversationTurns || []),
@@ -139,9 +144,10 @@ export default function AgentSessionHistoryPanel({
           continue;
         }
 
-        orphans.push(dbTaskToSessionItem(task, untitled));
+        if (inbound) inboundTasks.push(task);
+        else orphans.push(dbTaskToSessionItem(task, untitled));
       }
-      publish(requestedKey, orphans);
+      publish(requestedKey, [...orphans, ...groupInboundTasks(inboundTasks, { untitled })]);
     } catch {
       publish(requestedKey, []);
     }
@@ -172,6 +178,34 @@ export default function AgentSessionHistoryPanel({
         historyThreadId: item.sessionKey || null,
       });
       onClose?.();
+      return;
+    }
+
+    // 其他设备派来的一场：逐轮拉全量步骤；还在跑的那一轮交给游乐场接着实时更新
+    if (item.source === 'inbound') {
+      if (!window.electronAPI?.agent?.getTaskStatus) return;
+      try {
+        const results = await Promise.all((item.taskIds || []).map(id => window.electronAPI.agent.getTaskStatus(id)));
+        const statuses = results.filter(r => r?.success && r.status).map(r => r.status);
+        if (!statuses.length) return;
+        const snap = inboundSessionToSnapshot(item, statuses, {
+          aborted: t('debug.agent.aborted'),
+          noResult: t('debug.agent.noResult'),
+        });
+        // 都做完了才存成本地会话；还在跑的等它收尾时由游乐场照常存
+        if (!snap.liveTask && snap.conversationTurns.length) {
+          saveAgentSessionSnapshot(agentKey, {
+            conversationTurns: snap.conversationTurns,
+            sessionWorkingDir: snap.sessionWorkingDir,
+            cliSessionId: snap.cliSessionId,
+            historyThreadId: snap.historyThreadId,
+          });
+        }
+        onRestore?.(snap);
+        onClose?.();
+      } catch {
+        // ignore
+      }
       return;
     }
 
@@ -303,9 +337,11 @@ export default function AgentSessionHistoryPanel({
                           title={item.sessionWorkingDir || undefined}
                         >
                           {formatSessionTime(sessionLastSpokenAt(item))}
+                          {item.fromDevice ? t('debug.history.fromDevice', { device: item.fromDevice }) : ''}
                           {item.turnCount > 1
                             ? t('debug.history.turns', { n: item.turnCount })
-                            : (item.status ? ` · ${item.status}` : '')}
+                            : (item.status && !item.running ? ` · ${item.status}` : '')}
+                          {item.running ? t('debug.history.running') : ''}
                           {workingDirBasename(item.sessionWorkingDir)
                             ? t('debug.history.dir', { dir: workingDirBasename(item.sessionWorkingDir) })
                             : ''}

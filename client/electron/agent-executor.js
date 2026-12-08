@@ -1075,6 +1075,8 @@ class AgentExecutor extends EventEmitter {
         clientId: options.clientId || null,
         // local / owner = 本机，hired = 雇佣。来自请求 metadata.call_context。
         callContext: options.callContext || null,
+        // 我的其他设备派来的：哪台派的（游乐场历史会话里标出来）
+        meshFrom: options.meshFrom || null,
         previousTaskId: options.previousTaskId || null,
         // 走智能体路由的一批任务（团队）：agent-team.js
         agentRouteId: options.agentRouteId || null,
@@ -3189,9 +3191,29 @@ class AgentExecutor extends EventEmitter {
   }
 
   /** 取消所有进行中的 Agent 任务（Debug 停止按钮） */
+  /**
+   * 不是本机游乐场发起的任务：我的其他设备派来的（含它派出去的子任务）、社区接单。
+   * 本机点「停止」不该停它们，它们的结果要交回给发起的一方。
+   */
+  _isOthersTask(taskId, ctx) {
+    let c = ctx;
+    if (!c) {
+      try {
+        const row = this._getDb().prepare('SELECT context FROM agent_tasks WHERE id = ?').get(taskId);
+        c = row?.context ? JSON.parse(row.context) : {};
+      } catch { c = {}; }
+    }
+    if (!c) return false;
+    const { isInboundSessionKey } = require('./mesh-inbound');
+    const { isContributeSessionKey } = require('./contribute-session');
+    return isInboundSessionKey(c.sessionKey) || c.clientId === 'contribute' || isContributeSessionKey(c.sessionKey);
+  }
+
+  /** 游乐场「停止」：停掉本机这边发起的所有进行中任务（其他设备派来的、社区接单不动） */
   async cancelAllActive() {
     const pending = [];
     for (const [taskId, task] of this.runningTasks.entries()) {
+      if (this._isOthersTask(taskId)) continue;
       pending.push({ taskId, cliSid: normalizeCliSessionId(task?.cli_session_id) });
       if (task?.process) this._killProcess(task.process);
       this.runningTasks.delete(taskId);
@@ -3200,8 +3222,12 @@ class AgentExecutor extends EventEmitter {
 
     const db = this._getDb();
     const rows = db.prepare(`
-      SELECT id FROM agent_tasks WHERE status IN ('pending', 'running')
-    `).all();
+      SELECT id, context FROM agent_tasks WHERE status IN ('pending', 'running')
+    `).all().filter((row) => {
+      let ctx = {};
+      try { ctx = row.context ? JSON.parse(row.context) : {}; } catch { ctx = {}; }
+      return !this._isOthersTask(row.id, ctx);
+    });
     const byId = new Map(pending.map(p => [p.taskId, p.cliSid]));
     let lastSid = null;
     for (const row of rows) {

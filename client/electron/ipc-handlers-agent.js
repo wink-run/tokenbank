@@ -458,6 +458,13 @@ function registerAgentHandlers() {
 
   agentExecutor.on('task:step', (stepData) => {
     if (!shouldBroadcastToUi(stepData)) return;
+    // 派发卡片步骤记在父任务上：补上父任务的会话号，游乐场才分得清是不是其他设备派来的那场
+    if (stepData && stepData.stepType === 'delegation' && !stepData.sessionKey && stepData.taskId) {
+      try {
+        const sk = agentExecutor._taskEventMeta(stepData.taskId).sessionKey;
+        if (sk) stepData = { ...stepData, sessionKey: sk };
+      } catch { /* 查不到就原样发 */ }
+    }
     // 广播给所有窗口
     BrowserWindow.getAllWindows().forEach(win => {
       win.webContents.send('agent:task:step', stepData);

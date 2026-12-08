@@ -1477,6 +1477,8 @@ export default {
   'debug.history.saved': '已保存',
   'debug.history.turns': ' · {n} 轮',
   'debug.history.dir': ' · {dir}',
+  'debug.history.fromDevice': ' · {device} 派来',
+  'debug.history.running': ' · 执行中',
   'debug.history.delete': '删除',
   'debug.history.loading': '加载中…',
   'debug.history.untitled': '未命名任务',

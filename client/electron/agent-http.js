@@ -707,13 +707,23 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
 
     let continueSession = false;
     let cliSessionId = '';
+    let prevContext = null;
     if (body.previous_response_id) {
       try {
         const prev = await executor.getTaskStatus(body.previous_response_id);
         cliSessionId = prev?.result?.cliSessionId || '';
+        prevContext = prev?.context || null;
         continueSession = true;
       } catch { /* 找不到上一轮就当新任务 */ }
     }
+    // 其他设备派来的：在本机单独成一场会话，记下是哪台派来的（本机游乐场「历史会话」里看得到）
+    const inbound = fromMesh
+      ? require('./mesh-inbound').inboundTaskOptions({
+        fromLabel: meshGlue.meshFromLabel(req.headers),
+        previousTaskId: body.previous_response_id || undefined,
+        previousContext: prevContext,
+      })
+      : null;
 
     let resolved;
     try {
@@ -768,6 +778,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
       callContext: callContext || undefined,
       parentTaskId: parentIdFromBody(body) || undefined,
       previousTaskId: body.previous_response_id || undefined,
+      ...(inbound ? { sessionKey: inbound.sessionKey, meshFrom: inbound.meshFrom } : {}),
     });
     // 等结果之前就记住键，连接断开后同样的请求接上这一单
     rememberIdempotency(idem, raw, null, taskId);

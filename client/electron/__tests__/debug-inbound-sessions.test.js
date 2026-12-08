@@ -1,0 +1,85 @@
+'use strict';
+// 游乐场读执行端记录：其他设备派来的任务按会话归成一场，点开拿到完整轮次，执行中的那轮接着实时更新
+const test = require('node:test');
+const assert = require('node:assert');
+
+let I;
+let S;
+test.before(async () => {
+  I = await import('../../src/lib/inbound-sessions.js');
+  S = await import('../../src/lib/debug-agent-store.js');
+});
+
+const ctx = (sessionKey, extra = {}) => ({ sessionKey, workingDir: '/ws/demo', ...extra });
+
+test('按会话号归成一场：标出派来的设备、轮数、是否在跑；本机自己的任务不算', () => {
+  const tasks = [
+    { id: 't3', prompt: '本机的活', status: 'completed', created_at: 30, context: ctx('claude-code') },
+    { id: 't2', prompt: '再写一首', status: 'running', created_at: 20, context: ctx('mesh-in:a', { meshFrom: 'macbookair' }) },
+    { id: 't1', prompt: '写首诗', status: 'completed', created_at: 10, completed_at: 12,
+      context: ctx('mesh-in:a', { meshFrom: 'macbookair' }), result: { cliSessionId: 'cli-1' } },
+    { id: 'u1', prompt: 'hi', status: 'completed', created_at: 5, completed_at: 6, context: ctx('mesh-in:b', { meshFrom: '49gateway' }) },
+  ];
+  const items = I.groupInboundTasks(tasks, { untitled: '未命名' });
+  assert.strictEqual(items.length, 2);
+  const [a, b] = items;
+  assert.strictEqual(a.sessionKey, 'mesh-in:a');
+  assert.strictEqual(a.source, 'inbound');
+  assert.deepStrictEqual(a.taskIds, ['t1', 't2']);
+  assert.strictEqual(a.title, '写首诗');
+  assert.strictEqual(a.fromDevice, 'macbookair');
+  assert.strictEqual(a.turnCount, 2);
+  assert.strictEqual(a.running, true);
+  assert.strictEqual(a.cliSessionId, 'cli-1');
+  assert.deepStrictEqual(a.conversationTurns.map((t) => t.taskId), ['t1', 't2']);
+  assert.strictEqual(b.fromDevice, '49gateway');
+  assert.strictEqual(b.running, false);
+
+  // 已经进了本地历史的轮次不再列
+  const rest = I.groupInboundTasks(tasks, { skipTaskIds: new Set(['t1', 't2']) });
+  assert.deepStrictEqual(rest.map((x) => x.sessionKey), ['mesh-in:b']);
+});
+
+test('点开：做完的轮次带完整步骤（系统事件、思考、正文），最后还在跑的那轮单独交出来接着更新', () => {
+  const item = { sessionKey: 'mesh-in:a', title: '写首诗' };
+  const statuses = [
+    { id: 't2', prompt: '再写一首', status: 'running', created_at: 20, context: ctx('mesh-in:a'),
+      steps: [{ step_number: 0, step_type: 'thinking', content: '想想', created_at: 21 }] },
+    { id: 't1', prompt: '写首诗', status: 'completed', created_at: 10, completed_at: 12, context: ctx('mesh-in:a'),
+      result: { cliSessionId: 'cli-1', output: '床前明月光' },
+      steps: [
+        { step_number: -1, step_type: 'system_event', content: '在默认工作区里跑', created_at: 10 },
+        { step_number: 0, step_type: 'thinking', content: '构思', created_at: 11 },
+        { step_number: 1, step_type: 'output', content: '床前明月光', created_at: 12 },
+      ] },
+  ];
+  const snap = I.inboundSessionToSnapshot(item, statuses, { aborted: '已停止', noResult: '无结果' });
+  assert.strictEqual(snap.conversationTurns.length, 1);
+  const turn = snap.conversationTurns[0];
+  assert.strictEqual(turn.taskId, 't1');
+  assert.strictEqual(turn.user, '写首诗');
+  assert.deepStrictEqual(turn.steps.map((s) => s.stepType), ['system_event', 'thinking', 'output']);
+  assert.strictEqual(snap.liveTask.id, 't2');
+  assert.strictEqual(snap.liveTask.prompt, '再写一首');
+  assert.strictEqual(snap.liveTask.steps.length, 1);
+  assert.strictEqual(snap.cliSessionId, 'cli-1');
+  assert.strictEqual(snap.historyThreadId, 'mesh-in:a');
+  assert.strictEqual(snap.sessionWorkingDir, '/ws/demo');
+
+  const done = I.inboundSessionToSnapshot(item, [statuses[1]]);
+  assert.strictEqual(done.liveTask, null);
+});
+
+test('没点开的派来任务：事件不进任何标签，也不铺进当前会话；点开后才接上', () => {
+  const evt = { taskId: 'tx', sessionKey: 'mesh-in:z', agentId: 'claude-code' };
+  assert.strictEqual(S.isUnroutedInboundEvent(evt), true);
+  assert.strictEqual(S.isUnroutedInboundEvent({ taskId: 'ty', sessionKey: 'claude-code' }), false);
+  assert.strictEqual(S.inferSessionKeyFromTask({ id: 'tx', agent_id: 'claude-code', context: { sessionKey: 'mesh-in:z' } }), null);
+
+  S.routeTask('tx', 'claude-code');
+  assert.strictEqual(S.isUnroutedInboundEvent(evt), false);
+  assert.strictEqual(S.inferSessionKeyFromTask({ id: 'tx', agent_id: 'claude-code', context: { sessionKey: 'mesh-in:z' } }), 'claude-code');
+
+  S.forgetTaskRoute('tx');
+  assert.strictEqual(S.isUnroutedInboundEvent(evt), true);
+});
