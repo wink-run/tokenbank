@@ -20,6 +20,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setHideDockIcon: (hide) => ipcRenderer.invoke('app:setHideDockIcon', hide),
     // light/dark/system → 同步 Windows 原生标题栏
     setThemeSource: (source) => ipcRenderer.invoke('app:setThemeSource', source),
+    // 菜单栏 / 托盘点了某一页：跳过去
+    onNavigate: (cb) => {
+      const h = (_e, path) => cb(path);
+      ipcRenderer.on('app:navigate', h);
+      return () => ipcRenderer.removeListener('app:navigate', h);
+    },
   },
   // 允许手机连接：管理口开关与状态（electron/remote-access.js）
   remoteAccess: {
@@ -471,12 +477,5 @@ contextBridge.exposeInMainWorld('electronAPI', {
   tray: {
     setLang:      (lang)     => ipcRenderer.send('tray:lang', lang),
     setAuthState: (loggedIn) => ipcRenderer.send('tray:auth', loggedIn),
-  },
-  app: {
-    onNavigate: (cb) => {
-      const h = (_e, path) => cb(path);
-      ipcRenderer.on('app:navigate', h);
-      return () => ipcRenderer.removeListener('app:navigate', h);
-    },
   },
 });
