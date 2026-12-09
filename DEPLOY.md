@@ -115,7 +115,7 @@ docker compose up -d
 
 ## 设备网络（证书、地址簿、中继）
 
-用户名下的设备互相直连（`client/electron/mesh/`，WebSocket），云端只负责签设备证书、地址簿、吊销列表和雇佣记账（`server/mesh_router.py`、`server/mesh_hire.py`）。连不上时先经用户自己的某台设备中继，没有再走 TokenBank 官方中继。设备之间端到端加密，云端和中继都看不到内容。
+用户名下的设备互相直连（`client/electron/mesh/`，WebSocket），云端只负责签设备证书、地址簿、吊销列表和社区智能体调用记账（`server/mesh_router.py`、`server/mesh_hire.py`）。连不上时先经用户自己的某台设备中继，没有再走 TokenBank 官方中继。设备之间端到端加密，云端和中继都看不到内容。
 
 **开箱即用：什么都不用配。** 后端照常部署就带着官方中继（`server/mesh_relay.py`，同一个端口上的 `/mesh/ws`）：
 
@@ -149,7 +149,7 @@ PORT=8790 MESH_REVOCATIONS_URL=https://<DOMAIN>/mesh/revoked-endpoints MESH_RELA
 
 检查中继：`curl https://<DOMAIN>/mesh/relay/healthz`（内置），应该看到 `"enabled": true` 和 `"issuer_keys": 1`。
 
-雇佣社区智能体也经官方中继走设备通道（凭云端签的雇佣票跨账号转发，端到端加密）；出租方没开设备网络时照旧走云端转发。
+用社区智能体也经官方中继走设备通道（凭云端签的调用票跨账号转发，端到端加密）；出租方没开设备网络时照旧走云端转发。
 
 设备自己当中继：不另开端口，设备网络挂在网关已有端口上（`/mesh/ws`、`/mesh/ping`，默认 11430）。同一局域网的设备直接连这个端口，不经中继。有公网 IP、网关对外开着时，云端回拨验证通过后会被自动选成中继，不在同一局域网的设备来连它；也可以在 app 的「本机设置」里手动指定。
 
