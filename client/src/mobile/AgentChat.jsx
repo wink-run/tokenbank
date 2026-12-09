@@ -156,7 +156,7 @@ function Reply({ m, isLast, running, now, onRegenerate, onEdit, onSignIn, onQuot
   const { t } = useLang();
   const [copied, setCopied] = useState(false);
   const elapsed = (m.endedAt || now) - (m.startedAt || now);
-  const meta = [msgTime(t, m.startedAt), m.device, m.startedAt ? formatDuration(t, elapsed) : ''].filter(Boolean).join(' · ');
+  const meta = [msgTime(t, m.startedAt), m.device, m.startedAt ? formatDuration(t, elapsed) : '', m.credits > 0 ? t('mobile.chat.credits', { n: m.credits }) : m.credits === 0 ? t('mobile.chat.creditsFree') : ''].filter(Boolean).join(' · ');
   const showActions = !m.pending && !!m.content;
   return (
     <div className="self-start max-w-[92%] min-w-[40%]">

@@ -507,9 +507,12 @@ function followOwn(key, msgId, ctl) {
         ctl.off?.();
         const out = String(task.result?.summary || task.result?.output || '').trim();
         const artifacts = keepArtifacts(task.result?.artifacts);
+        // 社区智能体才有这个数（自己的为 0）；本机智能体没有，不显示
+        const credits = task.status === 'completed' ? creditsOf(task.result) : null;
         finishMessage(key, msgId, (m) => ({
           content: out && out.length >= String(m.content || '').trim().length * 0.5 ? out : (m.content || out),
           ...(artifacts.length ? { artifacts } : {}),
+          ...(credits != null ? { credits } : {}),
           ...(device ? { device } : {}),
           ...(task.status === 'cancelled' ? { stopped: true } : {}),
           ...(task.status === 'failed' ? { error: task.error || task.result?.error || 'failed', errorKind: classifyError(task.error || task.result?.error) } : {}),
@@ -560,6 +563,13 @@ function errorText(body, fallback) {
   return String(d?.error || d?.message || fallback);
 }
 
+/** 这次执行扣的积分：结果里带了才算（社区智能体，自己的为 0），没带返回 null */
+function creditsOf(r) {
+  const v = r?.credits_charged;
+  if (v == null || v === '' || !Number.isFinite(Number(v))) return null;
+  return Math.max(0, Number(v));
+}
+
 /** 读 SSE：started / progress / done / error。返回是否收到了结束事件 */
 async function readCloudStream(res, key, msgId, ctl) {
   const reader = res.body.getReader();
@@ -594,9 +604,12 @@ async function readCloudStream(res, key, msgId, ctl) {
         }));
       } else if (ev.event === 'done') {
         const artifacts = keepArtifacts(ev.artifacts);
+        // 社区智能体这次扣的积分（失败会退，不显示）
+        const credits = ev.ok !== false ? creditsOf(ev) : null;
         finishMessage(key, msgId, (m) => ({
           content: String(ev.output || m.content || ''), activeTool: '',
           ...(artifacts.length ? { artifacts } : {}),
+          ...(credits != null ? { credits } : {}),
         }));
         return true;
       } else if (ev.event === 'error') {
@@ -659,7 +672,7 @@ function runCloud(key, msgId, agent, prompt, payload = {}, ctx = {}) {
       const ctype = (res.headers.get('content-type') || '').toLowerCase();
       if (!res.ok || !ctype.includes('text/event-stream')) {
         const body = await res.json().catch(() => null);
-        if (res.ok) finishMessage(key, msgId, { content: String(body?.output || '') });
+        if (res.ok) finishMessage(key, msgId, { content: String(body?.output || ''), ...(creditsOf(body) != null ? { credits: creditsOf(body) } : {}) });
         else {
           const msg = errorText(body, `HTTP ${res.status}`);
           finishMessage(key, msgId, { error: msg, errorKind: classifyError(msg, res.status) });

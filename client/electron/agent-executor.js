@@ -2154,6 +2154,8 @@ class AgentExecutor extends EventEmitter {
       stepCount: progress.stepNo || 0,
       ...(progress.summary?.length ? { progress: progress.summary } : {}),
       usage: result.usage || null,
+      // 这次雇佣扣的积分（云端记的账；圈子内、免费的为 0），手机对话里显示
+      credits_charged: Number(result.credits_charged) || 0,
     };
     try {
       db.prepare(`

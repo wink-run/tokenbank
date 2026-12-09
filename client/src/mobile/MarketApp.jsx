@@ -16,6 +16,7 @@ import useEdgeSwipeBack, { usePushAnimation } from './useEdgeSwipeBack';
 import { useMeshDevices, withMeshAgents, deviceLabel } from '../api/meshDevices';
 import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
 import AgentChat from './AgentChat';
+import { CreditsLedger, inviteLink, shareInvite, useRewardHint } from './Credits';
 import { useChats, isRunning, resumePending } from './chatStore';
 
 /** 登录时取「公开 + 圈子 + 在线」，再补上公开库里的名片，和交易页同口径 */
@@ -540,6 +541,15 @@ function Me() {
   const credits = user?.credits_balance;
   const online = devList.filter((d) => d.online || d.self).length;
   const signOut = () => { if (window.confirm(t('mobile.me.signOutConfirm'))) logout(); };
+  const [inviteMsg, setInviteMsg] = useState('');
+  const rewardHint = useRewardHint(!!user);
+  const pill = (on) => `ml-2 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${on
+    ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+    : 'bg-zinc-100 text-zinc-500 dark:bg-white/10 dark:text-zinc-400'}`;
+  const invite = async () => {
+    const msg = await shareInvite({ link: inviteLink(server, user?.referral_code), code: user?.referral_code, t });
+    if (msg) { setInviteMsg(msg); setTimeout(() => setInviteMsg(''), 2000); }
+  };
   const onRefresh = () => Promise.all([refreshUser?.().catch(() => {}), !user ? null : backend ? mesh.refresh() : cloud.refresh()]);
   return (
     <TabScreen title={t('mobile.me.title')} onRefresh={onRefresh}>
@@ -560,10 +570,13 @@ function Me() {
         {/* 积分、设备都只在登录后显示：没登录时整张卡片不占位 */}
         <div className={`${card} empty:hidden`}>
           {user && (
-            <div className={row}>
-              <span>{t('mobile.me.creditsLabel')}</span>
-              <span className={value}>{credits != null ? Math.round(Number(credits) * 100) / 100 : '—'}</span>
-            </div>
+            <button type="button" onClick={() => navigate('/credits', { state: { from: '/me' } })} className={`${row} w-full`}>
+              <span className="flex items-center min-w-0">
+                <span className="shrink-0">{t('mobile.me.creditsLabel')}</span>
+                {rewardHint.text && <span className={pill(rewardHint.ready)}>{rewardHint.text}</span>}
+              </span>
+              <span className={value}>{credits != null ? Math.round(Number(credits) * 100) / 100 : '—'} ›</span>
+            </button>
           )}
           {/* 后端连接在工作台「后端」卡片里切换，这里不再放入口 */}
           {/* 设备是账号名下的：只在登录后列出 */}
@@ -586,6 +599,18 @@ function Me() {
             </div>
           )}
         </div>
+
+        {user && user.referral_code && (
+          <div className={card}>
+            <button type="button" onClick={invite} className={`${row} w-full`}>
+              <span className="flex items-center min-w-0">
+                <span className="shrink-0">{t('mobile.credits.invite')}</span>
+                <span className={pill(true)}>{t('mobile.credits.inviteHint')}</span>
+              </span>
+              <span className={value}>{inviteMsg || <span className="font-mono tracking-wider">{user.referral_code}</span>} ›</span>
+            </button>
+          </div>
+        )}
 
         <div className={card}>
           <label className={row}>
@@ -636,6 +661,12 @@ function BackendRoute() {
   );
 }
 
+function CreditsRoute() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  return <CreditsLedger onBack={() => navigate(location.state?.from || '/me', { replace: true })} />;
+}
+
 function LoginRoute() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -669,7 +700,7 @@ function Shell({ onPushed }) {
   }, [user, loading]);
   const location = useLocation();
   const swipe = useEdgeSwipeBack(location.pathname.startsWith('/market/') ? '/market'
-    : (location.pathname === '/backend' || location.pathname === '/login') ? (location.state?.from || '/me')
+    : (location.pathname === '/backend' || location.pathname === '/login' || location.pathname === '/credits') ? (location.state?.from || '/me')
       : null);
   const pageRef = useRef(null);
   usePushAnimation(pageRef, /^\/(market|me)\/?$/.test(location.pathname) ? 1 : 2);
@@ -713,6 +744,7 @@ function Shell({ onPushed }) {
         <Route path="/me" element={<Me />} />
         <Route path="/backend" element={<BackendRoute />} />
         <Route path="/login" element={<LoginRoute />} />
+        <Route path="/credits" element={<CreditsRoute />} />
         <Route path="*" element={<Navigate to="/market" replace />} />
       </Routes>
       </div>

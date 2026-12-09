@@ -1,3 +1,6 @@
+import { fileUrl, isRemoteFrontend } from '../api/files';
+import { isNativeApp } from '../platform/native';
+
 /**
  * 本地路径识别 / 应用内预览注册（与 React 组件分离，避免 Fast Refresh 失效）
  */
@@ -162,6 +165,17 @@ export function unwrapLocalPathToken(raw) {
 }
 
 /**
+ * 后端机器上的文件，经管理口下载。异步取地址前先开窗口，网页版才不会被当成弹窗拦掉；App 里交给系统打开。
+ */
+async function downloadRemote(target) {
+  const win = isNativeApp() ? null : window.open('', '_blank');
+  const url = await fileUrl(target, { download: true });
+  if (!url) { win?.close(); return; }
+  if (win) win.location.href = url;
+  else window.open(url, '_blank');
+}
+
+/**
  * 优先应用内预览：
  * - 目录 / 可预览文件 → 应用内打开
  * - 其它文件（pptx / mp4 等）→ 系统默认应用打开
@@ -188,6 +202,11 @@ export async function openLocalPath(filePath) {
     }
   }
 
+  // 手机 / 网页版：文件在后端那台机器上，「用系统打开」会开在那台电脑上。PPT、Word、表格等直接给下载链接
+  if (isRemoteFrontend()) {
+    if (looksLikeAbsoluteLocalPath(target) && !/[/\\]$/.test(target)) await downloadRemote(target);
+    return;
+  }
   const api = typeof window !== 'undefined' ? window.electronAPI?.resource?.openPath : null;
   if (!api) return;
   try {
