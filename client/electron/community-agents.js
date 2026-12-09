@@ -49,6 +49,15 @@ function isCommunityAgentId(agentId) {
   return String(agentId || '').startsWith(COMMUNITY_PREFIX);
 }
 
+/** 两个写法是不是同一个社区智能体：id 一样，都写了用户名时用户名也一样（不分大小写） */
+function sameAgent(a, b) {
+  const pa = parseCommunityAgentId(a);
+  const pb = parseCommunityAgentId(b);
+  if (!pa || !pb || pa.assistant_id !== pb.assistant_id) return false;
+  if (pa.owner && pb.owner) return pa.owner.toLowerCase() === pb.owner.toLowerCase();
+  return true;
+}
+
 /** 同一个智能体的各种写法统一成 community:<id>[@用户名] */
 function canonicalId(raw) {
   const p = parseCommunityAgentId(raw);
@@ -78,9 +87,12 @@ function cleanEntry(h) {
 function readStore() {
   const raw = readJson(storePath());
   if (raw && Array.isArray(raw.agents)) return { agents: raw.agents.map(cleanEntry).filter(Boolean) };
-  // 第一次：把旧的雇佣名单搬过来，都当作用过
+  // 第一次：把旧的雇佣名单搬过来，都当作刚用过。按雇佣时间算的话，一个月前雇的升级后就从侧栏消失了
   const legacy = readJson(legacyPath());
-  const agents = Array.isArray(legacy?.hired) ? legacy.hired.map(cleanEntry).filter(Boolean) : [];
+  const now = Date.now();
+  const agents = Array.isArray(legacy?.hired)
+    ? legacy.hired.map(cleanEntry).filter(Boolean).map((h) => ({ ...h, used_at: Math.max(h.used_at, now) }))
+    : [];
   if (agents.length) writeStore({ agents });
   return { agents };
 }
@@ -211,6 +223,7 @@ module.exports = {
   communityOwnerToken,
   isCommunityAgentId,
   canonicalId,
+  sameAgent,
   rememberOwner,
   remember,
   forget,

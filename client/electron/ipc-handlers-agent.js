@@ -581,6 +581,29 @@ function registerAgentHandlers() {
     }
   });
 
+  // 旧名字：已经装好的 iOS App（网页资源打在包里）连新版后端时还会这么叫，返回旧的样子
+  ipcMain.handle('community:listHired', () => {
+    try {
+      return { success: true, hired: require('./community-agents').listVisible() };
+    } catch (e) {
+      return { success: false, error: e.message, hired: [] };
+    }
+  });
+  ipcMain.handle('community:hire', (_e, card) => {
+    try {
+      return { success: true, hired: require('./community-agents').remember(card || {}) };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+  ipcMain.handle('community:unhire', (_e, id) => {
+    try {
+      return { success: true, removed: require('./community-agents').forget(id) };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+
   console.log('[IPC] Agent handlers registered');
 }
 

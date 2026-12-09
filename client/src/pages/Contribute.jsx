@@ -1145,6 +1145,11 @@ function parseCommunityAgent(a) {
   return { name, owner };
 }
 
+/** 名片的出租人，写法和 community:<id>@<用户名> 里的一样 */
+function cardOwner(a) {
+  return String(parseCommunityAgent(a).owner || a?.owner_nickname || '').trim().replace(/@/g, '');
+}
+
 /** @deprecated 兼容旧调用：仅返回智能体名 */
 function communityAgentTitle(a) {
   return parseCommunityAgent(a).name;
@@ -1214,8 +1219,8 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
   const location = useLocation();
   const navigate = useNavigate();
   const [agents, setAgents] = useState([]);
-  // 最近用过的（本机记住的 + 任务记录里的），按 assistant_id
-  const [recentIds, setRecentIds] = useState(new Set());
+  // 最近用过的（本机记住的 + 任务记录里的）：assistant_id + 出租人。app:claude-code 这类 id 很多人共用，只认 id 会把别人的也算进来
+  const [recentList, setRecentList] = useState([]);
   const [credits, setCredits] = useState(null);
   const [selected, setSelected] = useState(null); // { id, worker_id, display_name, runtime, description }
   const [noticeMsg, setNoticeMsg] = useState('');
@@ -1244,11 +1249,18 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
     return !!(mine && dev && mine === dev);
   }
 
+  /** 记录里没写出租人的（旧记录）只按 id 认 */
+  function isRecent(a) {
+    const who = cardOwner(a).toLowerCase();
+    return recentList.some((h) => h.aid === a?.id && (!h.owner || h.owner === who));
+  }
+
   function refreshRecent() {
     if (!window.electronAPI?.agent?.listRecentCommunity) return;
     window.electronAPI.agent.listRecentCommunity()
       .then((r) => {
-        setRecentIds(new Set((r?.agents || []).map((h) => h.assistantId).filter(Boolean)));
+        setRecentList((r?.agents || []).filter((h) => h.assistantId)
+          .map((h) => ({ aid: h.assistantId, owner: String(h.owner || '').toLowerCase() })));
       })
       .catch(() => {});
   }
@@ -1314,8 +1326,8 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
       setErr(t('contribute.hireSelf'));
       return;
     }
-    const { name: title, owner } = parseCommunityAgent(a);
-    const who = String(owner || a.owner_nickname || '').trim().replace(/@/g, '');
+    const { name: title } = parseCommunityAgent(a);
+    const who = cardOwner(a);
     let agentId = who ? `community:${a.id}@${who}` : `community:${a.id}`;
     setErr('');
     setBusy('open');
@@ -1340,7 +1352,7 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
   /** 移出「最近用过」：之后再用会回来 */
   async function forgetSelected() {
     if (!selected || busy) return;
-    const who = String(selected.owner_nickname || '').trim().replace(/@/g, '');
+    const who = cardOwner(selected);
     setErr('');
     setNoticeMsg('');
     setBusy('forget');
@@ -1356,7 +1368,7 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
     }
   }
 
-  const selectedRecent = selected && recentIds.has(selected.id);
+  const selectedRecent = !!selected && isRecent(selected);
 
   // 从圈子详情 / 社区网络跳来：定位并展开该智能体
   useEffect(() => {
@@ -1408,7 +1420,7 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
   const q = query.trim().toLowerCase();
   const scoped = agents.filter(inScope);
   const filtered = scoped.filter((a) => {
-    if (onlyRecent && !recentIds.has(a.id)) return false;
+    if (onlyRecent && !isRecent(a)) return false;
     if (!q) return true;
     const { name, owner } = parseCommunityAgent(a);
     return [name, owner, a.runtime, a.description].some(v => String(v || '').toLowerCase().includes(q));
@@ -1420,7 +1432,7 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
     ? (selected.owner_nickname ? `${selected.owner_nickname}/${selected.display_name || selected.id}` : (selected.display_name || selected.id))
     : '';
   const selectedRow = selected ? agents.find(a => a.id === selected.id && a.worker_id === selected.worker_id) : null;
-  const recentCount = agents.filter(a => recentIds.has(a.id)).length;
+  const recentCount = agents.filter(isRecent).length;
   const onlineAgents = agents.filter(a => a.online !== false);
   const idleCount = onlineAgents.filter(a => !(Number(a.active_requests) > 0)).length;
 
@@ -1565,7 +1577,7 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
               {shown.map((a) => {
                 const key = `${a.worker_id}:${a.id}`;
                 const sel = !!selected && selected.id === a.id && selected.worker_id === a.worker_id;
-                const recent = recentIds.has(a.id);
+                const recent = isRecent(a);
                 const offline = a.online === false;
                 const self = isSelfMachine(a);
                 const busyNow = Number(a.active_requests) > 0;

@@ -542,12 +542,10 @@ async function checkRoute(agentId, routeId, ctx = {}) {
   const routes = require('./agent-routes');
   const route = routes.get(routeId);
   if (!route) return;
-  let id = agentId;
-  if (String(agentId || '').startsWith('community:')) {
-    try { id = require('./community-recent').canonicalId(agentId) || agentId; } catch { /* 原样比 */ }
-  }
+  const community = String(agentId || '').startsWith('community:');
+  const { sameAgent } = require('./community-agents');
   const targets = await dispatchTargets(routeId, ctx);
-  if (!targets.some((a) => a.id === id || a.id === agentId)) {
+  if (!targets.some((a) => a.id === agentId || (community && sameAgent(a.id, agentId)))) {
     const hint = routes.scopeOf(route) === 'market' && String(agentId || '').startsWith('community:')
       ? '社区智能体要先用 tb_search_community_agents 搜到才能派' : '只能派给 tb_list_agents 列出的智能体';
     throw new Error(`「${route.name}」的名单里没有 ${agentId}，${hint}`);
@@ -738,8 +736,10 @@ async function notesTool(args, ctx) {
 function checkCommunityAccess(agentId, ctx = {}) {
   if (!String(agentId || '').startsWith('community:')) return;
   if (normalizeLevel(ctx.level) === 'full') return;
-  const id = require('./community-agents').canonicalId(agentId) || agentId;
-  if (recentCommunity().some((a) => a.id === id)) return;
+  const store = require('./community-agents');
+  // 最近 30 天用过的，或者本机记住的（以前雇过、点开过）且没被移出的：都是用户自己选过的
+  if (recentCommunity().some((a) => store.sameAgent(a.id, agentId))) return;
+  try { if (store.listVisible().some((h) => store.sameAgent(h.id, agentId))) return; } catch { /* 名单读不到 */ }
   throw new Error(`${agentId} 是没用过的社区智能体，派给它要花用户的积分。请用户先在 Token Bank 里用一次，或者给你「完全控制」权限`);
 }
 

@@ -47,7 +47,15 @@ function recentCommunityAgents({ db = null, days = 30, max = 10, now = Date.now(
   const since = now - days * DAY_MS;
   const last = new Map();
   for (const h of known) if (h.used_at >= since) last.set(h.id, h.used_at);
-  for (const u of usedIds(db, { days, max, now })) last.set(u.id, Math.max(last.get(u.id) || 0, u.lastAt));
+  for (const u of usedIds(db, { days, max, now })) {
+    // 旧任务记录 @ 后面是设备 id，归一后没有用户名：本机只记得一个同 id 的就算它，免得侧栏出现两个
+    let id = u.id;
+    if (!s.parseCommunityAgentId(id)?.owner) {
+      const same = known.filter((h) => s.sameAgent(h.id, id));
+      if (same.length === 1) id = same[0].id;
+    }
+    last.set(id, Math.max(last.get(id) || 0, u.lastAt));
+  }
   const list = [];
   for (const [id, at] of last) {
     const h = byId.get(id);

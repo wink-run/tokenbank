@@ -104,6 +104,8 @@ test('outside a route: recently used ones need dispatch rights, new ones need fu
   const blocked = await tools.callTool('tb_dispatch_agent', { agent_id: 'community:poster@yun', prompt: 'x' }, operate);
   assert.match(text(blocked), /没用过的社区智能体/);
   assert.match(text(await tools.callTool('tb_dispatch_agent', { agent_id: 'community:poster@yun', prompt: 'x' }, { level: 'full' })), /完成/);
+  // 没写用户名也认得出是用过的那个
+  assert.match(text(await tools.callTool('tb_dispatch_agent', { agent_id: 'community:ppt', prompt: 'x' }, operate)), /完成/);
 });
 
 test('the local store: old hire list moves over, opening remembers, removing hides until used again', () => {
@@ -112,10 +114,12 @@ test('the local store: old hire list moves over, opening remembers, removing hid
   fs.mkdirSync(dir, { recursive: true });
   try { fs.unlinkSync(store.storePath()); } catch { /* 没有 */ }
   fs.writeFileSync(path.join(dir, 'hired-community-agents.json'), JSON.stringify({ hired: [
-    { id: 'community:law@kai', assistant_id: 'law', owner: 'kai', display_name: '合同审阅', hired_at: new Date(Date.now() - 60_000).toISOString() },
+    { id: 'community:law@kai', assistant_id: 'law', owner: 'kai', display_name: '合同审阅', hired_at: new Date(Date.now() - 90 * DAY).toISOString() },
   ] }));
   assert.deepEqual(store.listVisible().map((h) => h.id), ['community:law@kai']);
-  store.remember({ assistant_id: 'poster', owner_nickname: 'yun', display_name: '海报设计' });
+  // 三个月前雇的，升级后还在「最近用过」里
+  assert.ok(recent.recentCommunityAgents({ db, days: 30, max: 10 }).some((a) => a.id === 'community:law@kai'));
+  store.remember({ assistant_id: 'poster', owner_nickname: 'yun', display_name: '海报设计' }, { at: Date.now() + 1000 });
   let ids = recent.recentCommunityAgents({ db, days: 30, max: 10 }).map((a) => a.id);
   assert.equal(ids[0], 'community:poster@yun');
   assert.ok(ids.includes('community:law@kai') && ids.includes('community:ppt@ada'));
@@ -130,4 +134,20 @@ test('the local store: old hire list moves over, opening remembers, removing hid
   ids = recent.recentCommunityAgents({ db, days: 30, max: 10 }).map((a) => a.id);
   assert.ok(ids.includes('community:ppt@ada'));
   assert.equal(recent.recentCommunityAgents({ db, days: 30, max: 10 }).find((a) => a.id === 'community:poster@yun').name, '海报设计');
+});
+
+test('old device-id task rows fold into the one remembered agent with that id', () => {
+  const store = require('../community-agents');
+  store.remember({ assistant_id: 'video', owner_nickname: 'lin', display_name: '剪视频' }, { at: Date.now() - 5 * DAY });
+  const ids = recent.recentCommunityAgents({ db, days: 30, max: 10 }).map((a) => a.id);
+  assert.ok(ids.includes('community:video@lin'));
+  assert.ok(!ids.includes('community:video'), ids.join(','));
+});
+
+test('owner-blind matching: same id, owners compared only when both are given', () => {
+  const { sameAgent } = require('../community-agents');
+  assert.ok(sameAgent('community:ppt@ada', 'community:ppt'));
+  assert.ok(sameAgent('community:ppt@Ada', 'community:ppt@ada'));
+  assert.ok(!sameAgent('community:ppt@ada', 'community:ppt@bob'));
+  assert.ok(!sameAgent('community:ppt@ada', 'community:pptx@ada'));
 });
