@@ -30,7 +30,7 @@ import { getServerUrl } from '../config';
 import { copyText } from '../lib/resource-enable';
 import { isNativeApp } from '../platform/native';
 
-// iOS App 里「租用」就是智能体栏，交易页只留出租和收支
+// iOS App 里「市场」就是智能体栏，交易页只留出租和收支
 const NATIVE = isNativeApp();
 const DEFAULT_TRADE_TAB = NATIVE ? 'supply' : 'hire';
 function multiplierToStars(m) {
@@ -1433,8 +1433,6 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
     : '';
   const selectedRow = selected ? agents.find(a => a.id === selected.id && a.worker_id === selected.worker_id) : null;
   const recentCount = agents.filter(isRecent).length;
-  const onlineAgents = agents.filter(a => a.online !== false);
-  const idleCount = onlineAgents.filter(a => !(Number(a.active_requests) > 0)).length;
 
   const scopeOptions = [
     { id: 'all', label: t('contribute.scope.all') },
@@ -1456,35 +1454,6 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
 
   return (
     <div className="space-y-3">
-      {/* 市场头：在线概况 + 搜索 */}
-      <div className="relative overflow-hidden rounded-2xl border border-zinc-200/70 dark:border-white/[0.07] bg-gradient-to-br from-violet-50/80 via-white/70 to-blue-50/60 dark:from-violet-950/30 dark:via-zinc-900/40 dark:to-blue-950/20 px-5 py-4">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-3 min-w-0 basis-full md:basis-auto md:flex-1">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-violet-500 to-blue-500 text-white flex items-center justify-center text-lg shadow-md shadow-violet-500/25 shrink-0" aria-hidden>✦</div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[15px] font-semibold text-zinc-900 dark:text-zinc-50">{t('contribute.marketTitle')}</div>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="inline-flex items-center gap-1 whitespace-nowrap"><span className="w-1.5 h-1.5 rounded-full bg-green-500" aria-hidden />{t('contribute.marketOnline', { n: onlineAgents.length, idle: idleCount })}</span>
-                <span className="text-zinc-300 dark:text-zinc-600">·</span>
-                {recentCount > 0 && <span className="whitespace-nowrap">{t('contribute.marketHired', { n: recentCount })}</span>}
-                {credits != null && (<><span className="text-zinc-300 dark:text-zinc-600">·</span><span className="whitespace-nowrap">{t('contribute.agentTaskCost', { n: credits })}</span></>)}
-              </p>
-            </div>
-          </div>
-          {agents.length > 0 && <div className="relative w-full md:w-72">
-            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" aria-hidden>
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="w-3.5 h-3.5"><circle cx="9" cy="9" r="5.5" /><path d="M13.5 13.5 17 17" strokeLinecap="round" /></svg>
-            </span>
-            <input
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder={t('contribute.searchAgents')}
-              className="w-full text-xs pl-8 pr-3 py-2 rounded-xl bg-white/90 dark:bg-zinc-900/70 border border-zinc-200/80 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-500/15"
-            />
-          </div>}
-        </div>
-      </div>
-
       {/* 筛选：范围（圈子即交易范围）· 最近用过 · 排序；市场空的时候整行不显示，刷新放进空状态 */}
       <div className={agents.length > 0 || recentCount > 0 ? 'flex flex-wrap items-center gap-1.5' : 'hidden'}>
         {agents.length > 0 && (circles.length > 0 ? scopeOptions : scopeOptions.slice(0, 1)).map(o => (
@@ -1503,6 +1472,17 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
         </button>
         </>)}
         <div className="ml-auto flex items-center gap-1">
+          {agents.length > 0 && <div className="relative w-full sm:w-56">
+            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" aria-hidden>
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="w-3.5 h-3.5"><circle cx="9" cy="9" r="5.5" /><path d="M13.5 13.5 17 17" strokeLinecap="round" /></svg>
+            </span>
+            <input
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder={t('contribute.searchAgents')}
+              className="w-full text-xs pl-8 pr-3 py-1.5 rounded-lg bg-white/90 dark:bg-zinc-900/70 border border-zinc-200/80 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-500/15"
+            />
+          </div>}
           {agents.length > 0 && <FilterMenu
             label={t('contribute.sortLabel')}
             value={sortBy}
