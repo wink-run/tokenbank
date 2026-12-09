@@ -109,9 +109,26 @@ async def lifespan(app: FastAPI):
     from agent_artifacts import cleanup_agent_media
     cleanup_agent_media()
     task = asyncio.create_task(run_settler())
+    stats_task = asyncio.create_task(_refresh_agent_call_stats())
     yield
     task.cancel()
+    stats_task.cancel()
     await db.close_pool()
+
+
+AGENT_STATS_REFRESH_SEC = 60
+
+
+async def _refresh_agent_call_stats() -> None:
+    """市场名片上的调用次数、成功率：每分钟从扣分记录重算一次"""
+    while True:
+        try:
+            pool.set_agent_call_stats(await db.agent_call_stats())
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("agent call stats refresh failed")
+        await asyncio.sleep(AGENT_STATS_REFRESH_SEC)
 
 
 # 产品截图，需长期保留（首页「统一管理」功能轮播按 img_cache/{key}.webp 引用）
@@ -1213,12 +1230,11 @@ class AgentHireBody(BaseModel):
 
 @app.post("/api/agents/hire")
 async def api_agent_hire(body: AgentHireBody, uid: int = Depends(auth_api_key_or_jwt)):
-    """雇佣上报：真实被雇次数 +1（展示层另加 10–50 偏移）。"""
+    """已经没有「雇佣」：旧客户端还会上报，收下不记。调用次数按实际扣分的调用统计。"""
     aid = (body.assistant_id or "").strip()
     if not aid:
         raise HTTPException(400, "missing assistant_id")
-    count = pool.bump_agent_hire(aid)
-    return {"ok": True, "assistant_id": aid, "hire_count": count}
+    return {"ok": True, "assistant_id": aid, "hire_count": pool.agent_call_fields(aid)["call_count"]}
 
 
 class AgentTaskBody(BaseModel):

@@ -344,7 +344,7 @@ function textOfFiles(files) {
  * 智能管家关着也照审：这是安全边界，不随「智能管家」开关关闭。
  */
 function screenTask({ prompt, files, consumer, workingDir, name, agent, taskId } = {}) {
-  if (consumer && refused()[consumer]) return { ok: false, message: REJECT_MESSAGE, hits: [{ id: 'refused', label: '已拒接这个雇佣者' }], silent: true };
+  if (consumer && refused()[consumer]) return { ok: false, message: REJECT_MESSAGE, hits: [{ id: 'refused', label: '已拒接这个调用方' }], silent: true };
   const rules = loadRules();
   if (!rules) {
     noteBroken();
@@ -418,10 +418,10 @@ function noteBroken() {
   try {
     guardian().record({
       category: 'install', kind: 'hire-rules-broken', status: 'info', needsUser: true, noMute: true,
-      title: '雇佣任务的审查规则文件坏了',
-      say: `雇佣任务的安全审查规则文件被改坏了（${skillFile()}）。修好之前，我会拒绝所有雇佣任务。`,
+      title: '别人派来的任务的审查规则文件坏了',
+      say: `别人派来的任务的安全审查规则文件被改坏了（${skillFile()}）。修好之前，我会拒绝所有别人派来的任务。`,
       signature: 'hire-rules-broken',
-      actions: [{ label: '恢复默认规则', run: { type: 'resetHireRules', data: {} }, doneText: '恢复成默认规则了，雇佣任务可以照常审查。' }],
+      actions: [{ label: '恢复默认规则', run: { type: 'resetHireRules', data: {} }, doneText: '恢复成默认规则了，别人派来的任务可以照常审查。' }],
     });
   } catch { /* ignore */ }
 }

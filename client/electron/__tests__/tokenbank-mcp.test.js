@@ -51,7 +51,7 @@ test('只读：只列看的工具；调派活被拒', async () => {
   assert.match(call.json.result.content[0].text, /没有权限/);
 });
 
-test('派活：多了派任务和调模型；不能派给自己；雇佣要完全控制', async () => {
+test('派活：多了派任务和调模型；不能派给自己；没有雇佣工具', async () => {
   ext.setMcpLevel('external:grok-bot', 'operate');
   const names = (await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).json.result.tools.map((t) => t.name);
   assert.ok(names.includes('tb_dispatch_agent') && names.includes('tb_chat'));
@@ -60,7 +60,7 @@ test('派活：多了派任务和调模型；不能派给自己；雇佣要完�
   assert.match(self.json.result.content[0].text, /不能把任务派给你自己/);
   ext.setMcpLevel('external:grok-bot', 'full');
   const all = (await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' })).json.result.tools.map((t) => t.name);
-  assert.ok(all.includes('tb_hire_community_agent') && all.includes('tb_call_mcp'));
+  assert.ok(!all.includes('tb_hire_community_agent') && all.includes('tb_call_mcp'));
   assert.equal(new Set(all).size, all.length, '同名工具只留一个');
 });
 

@@ -398,18 +398,43 @@ async def _migrate_agent_task_charges() -> None:
                 created_at   TIMESTAMPTZ DEFAULT NOW()
             )
         """)
+        # 出租方：调用次数、成功率按「谁的哪个智能体」统计（不同人的同名应用分开算）
+        await db.execute("ALTER TABLE agent_task_charges ADD COLUMN IF NOT EXISTS owner_user INTEGER")
         await db.commit()
 
 
-async def record_agent_task_charge(task_id: str, user_id: int, assistant_id: str, credits: float) -> None:
+async def record_agent_task_charge(task_id: str, user_id: int, assistant_id: str, credits: float,
+                                   owner_user: int | None = None) -> None:
     async with connect() as db:
         await db.execute(
-            """INSERT INTO agent_task_charges(task_id, user_id, assistant_id, credits, status)
-               VALUES(?,?,?,?, 'running')
+            """INSERT INTO agent_task_charges(task_id, user_id, assistant_id, credits, status, owner_user)
+               VALUES(?,?,?,?, 'running', ?)
                ON CONFLICT(task_id) DO NOTHING""",
-            (task_id, int(user_id), assistant_id or "", float(credits)),
+            (task_id, int(user_id), assistant_id or "", float(credits),
+             int(owner_user) if owner_user is not None else None),
         )
         await db.commit()
+
+
+async def agent_call_stats(days: int = 90) -> list:
+    """市场名片上的调用次数和成功率：近 days 天按次扣过积分的调用。
+    completed 算成功，refunded（失败、超时、取消）算没成，还在跑的只算次数。"""
+    days = max(1, min(int(days), 3650))
+    async with connect() as db:
+        async with db.execute(
+            f"""SELECT assistant_id, owner_user, COUNT(*),
+                      SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END),
+                      SUM(CASE WHEN status='refunded' THEN 1 ELSE 0 END)
+               FROM agent_task_charges
+               WHERE created_at >= NOW() - INTERVAL '{days} days'
+               GROUP BY assistant_id, owner_user""",
+        ) as cur:
+            rows = await cur.fetchall()
+    return [
+        {"assistant_id": r[0], "owner_user": r[1], "calls": int(r[2] or 0),
+         "completed": int(r[3] or 0), "refunded": int(r[4] or 0)}
+        for r in rows
+    ]
 
 
 async def claim_agent_task_refund(task_id: str) -> str:

@@ -685,7 +685,8 @@ async def _prepare_agent_task(
             }
         worker.pending_agents[task_id]["charged"] = True
         try:
-            await db.record_agent_task_charge(task_id, consumer_user_id, aid, AGENT_TASK_CREDITS)
+            await db.record_agent_task_charge(task_id, consumer_user_id, aid, AGENT_TASK_CREDITS,
+                                             owner_user=worker_owner_id(worker))
         except Exception:
             logger.exception("[agent_task] record charge failed task_id=%s", task_id)
     _idem_store(slot, idempotency_digest or "", task_id)

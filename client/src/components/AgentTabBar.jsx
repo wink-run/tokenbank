@@ -126,8 +126,10 @@ export default function AgentTabBar({
   loggingInCursorCli,
   /** 游乐场「和谁说话」：最上面一项直接和模型说话 { active, onSelect } */
   modelChat = null,
-  /** 列表底部「去交易里再雇一个」 */
+  /** 列表底部「去市场找一个」 */
   onHireMore = null,
+  /** 社区智能体：移出「最近用过」 */
+  onForgetCommunity = null,
   /** 我有多台设备时传入设备列表：每项标上所在设备 */
   meshDevices = null,
 }) {
@@ -226,7 +228,7 @@ export default function AgentTabBar({
 
   const mainAgent = agents.find(a => a.id === mainAgentId && !a.custom && a.type !== 'assistant' && a.installed !== false);
   const hubActive = !selectedAgent && !modelChat?.active;
-  // 分组：通用（应用本身）、投射的智能体、雇来的。组内保持原顺序
+  // 分组：通用（应用本身）、投射的智能体、最近用过的社区智能体。组内保持原顺序
   const isExternal = (a) => a.type === 'external' || String(a.id || '').startsWith('external:');
   const groupOf = (a) => ((a.type === 'community' || a.community) ? 'hired' : isExternal(a) ? 'external' : (a.custom || a.type === 'assistant') ? 'projected' : 'general');
   const GROUP_ORDER = { general: 0, projected: 1, external: 2, hired: 3 };
@@ -452,6 +454,23 @@ export default function AgentTabBar({
                   className={`ml-7 -mt-0.5 mb-1 text-[11px] text-amber-600 dark:text-amber-400 hover:underline disabled:opacity-60 ${pressCls}`}
                 >
                   {loggingIn ? t('debug.tabs.loggingInCli') : t('debug.tabs.loginCli')}
+                </button>
+              )}
+              {isCommunity && onForgetCommunity && (
+                <button
+                  type="button"
+                  title={t('debug.tabs.forgetCommunity', { name: agent.name })}
+                  aria-label={t('debug.tabs.forgetCommunity', { name: agent.name })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onForgetCommunity(agent);
+                  }}
+                  className={`absolute top-1.5 right-1.5 w-5 h-5 text-[12px] leading-none rounded-md
+                    bg-zinc-50 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-700
+                    text-zinc-400 hover:text-red-500 hover:border-red-300
+                    opacity-0 group-hover:opacity-100 focus:opacity-100 ${pressCls}`}
+                >
+                  ×
                 </button>
               )}
               {!isMain && !isCustom && !isCommunity && !missing && !cursorNeedLogin && onSetMainAgent && (

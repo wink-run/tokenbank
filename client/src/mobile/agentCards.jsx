@@ -81,7 +81,7 @@ export function AgentAvatar({ agent, name, size = 44, online }) {
   );
 }
 
-/** 列表第三行：自己的写在哪台设备上，已雇和市场上的写作者和扣积分 */
+/** 列表第三行：自己的写在哪台设备上，最近用过的和市场上的写作者和扣积分 */
 export function agentMeta(t, a, owner) {
   if (a.kind === 'route') return t('mobile.market.routeMeta');
   if (a.ownPublished) return t('mobile.market.ownCloud');
@@ -93,6 +93,7 @@ export function agentMeta(t, a, owner) {
   }
   const by = owner ? `${t('mobile.detail.by', { owner })} · ` : '';
   if (a.hired) return `${by}${t('mobile.market.hiredTag')} · ${t('mobile.market.paid')}`;
-  return `${by}${t('mobile.market.hired', { n: a.hire_count || 0 })} · ${t('mobile.market.paid')}`;
+  const calls = Number(a.call_count ?? a.hire_count) || 0;
+  return calls ? `${by}${t('mobile.market.hired', { n: calls })} · ${t('mobile.market.paid')}` : `${by}${t('mobile.market.paid')}`;
 }
 

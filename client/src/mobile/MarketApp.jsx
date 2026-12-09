@@ -1,5 +1,5 @@
 // iOS App 的「智能体」和「我的」两栏（底部标签由 NativeShell 统一画）。
-// 智能体：没连后端只有官方市场上出租的；连了后端再加上游乐场里的智能体（本机、自己其他设备、已雇的）。
+// 智能体：没连后端只有官方市场上出租的；连了后端再加上游乐场里的智能体（本机、自己其他设备、最近用过的社区智能体）。
 // 详情里直接对话：市场上的经云端交给对方设备执行，游乐场里的经自己的后端执行。
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MemoryRouter, Routes, Route, Navigate, useNavigate, useLocation, useParams } from 'react-router-dom';
@@ -126,12 +126,12 @@ function FollowOuterTab({ onPushed }) {
   return null;
 }
 
-// ── 游乐场的智能体（连了后端：本机、自己其他设备上的、已雇的社区智能体）──────────
+// ── 游乐场的智能体（连了后端：本机、自己其他设备上的、最近用过的社区智能体）──────────
 
 const isGuardianEntry = (a) => !!a && (a.guardian || a.id === 'assistant:tb-guardian');
 const isHired = (a) => a?.type === 'community' || a?.community === true || String(a?.id || '').startsWith('community:');
 
-/** 和工作台的分类一致：通用（命令行应用）/ 专业 / 外部；雇来的单独算 */
+/** 和工作台的分类一致：通用（命令行应用）/ 专业 / 外部；社区智能体单独算 */
 function kindOf(a) {
   if (isHired(a)) return 'hired';
   if (a?.type === 'external' || String(a?.id || '').startsWith('external:')) return 'external';
@@ -181,7 +181,7 @@ function usePlaygroundAgents() {
           name: a.name || a.id,
           description: a.description || '',
           runtime: a.runtimeAgentId || '',
-          // 经自己的后端执行；已雇的在对方设备上跑、按次扣积分，其余是自己的、不花积分
+          // 经自己的后端执行；社区智能体在对方设备上跑、按次扣积分，其余是自己的、不花积分
           playground: true,
           kind,
           hired,
@@ -322,7 +322,7 @@ function Market() {
 
   // 平铺分组，按「谁的」分：路由 + 我的（自己设备上的，不花积分）/ 圈子 / 公开（别人共享的，按次扣积分）。
   // 筛选条只挑范围，不换页；在线可叠加。
-  // 已雇的就是别人的智能体，按它原来的可见范围放进圈子或公开，市场里同一个不再重复出现
+  // 最近用过的社区智能体就是别人的智能体，按它原来的可见范围放进圈子或公开，市场里同一个不再重复出现
   const scopeOf = (a) => (a.visibility === 'circle' ? 'circle' : 'public');
   const sections = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -374,7 +374,7 @@ function Market() {
     };
     const sort = (list) => [...list].sort((a, b) => (usedAt(b) - usedAt(a))
       || (Number(!!b.online) - Number(!!a.online))
-      || ((b.hire_count || 0) - (a.hire_count || 0)));
+      || ((Number(b.call_count ?? b.hire_count) || 0) - (Number(a.call_count ?? a.hire_count) || 0)));
     const own = [...mine.filter((a) => !a.hired && a.kind !== 'route'), ...published];
     // 「全部」里自己发布的只出现在「我的」；单独筛圈子或公开时也列出来，看得到自己往哪里发了什么
     const selfShared = scope === 'circle' || scope === 'public'

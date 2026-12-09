@@ -128,21 +128,6 @@ function parseSize(name) {
   return null;
 }
 
-/**
- * 展示用被雇人数 = 真实 hire_count + [10,50] 稳定偏移（同一聚合键刷新不变）。
- */
-function displayHiredCount(realCount, seedKey) {
-  const real = Math.max(0, Number(realCount) || 0);
-  const seed = String(seedKey || '');
-  let h = 0;
-  for (let i = 0; i < seed.length; i += 1) {
-    h = ((h << 5) - h) + seed.charCodeAt(i);
-    h |= 0;
-  }
-  const boost = 10 + (Math.abs(h) % 41); // 10..50
-  return real + boost;
-}
-
 /** 拆分智能体名称与所有者（去掉「昵称的」历史前缀） */
 function parseAgentDisplay(a) {
   let owner = String(a?.owner_nickname || '').trim();
@@ -178,20 +163,20 @@ function aggregateAgentsByName(list) {
         name,
         owners: new Set(),
         providerKeys: new Set(),
-        hire_count: 0,
+        call_count: 0,
       };
       map.set(name, g);
     }
     if (owner) g.owners.add(owner);
     // 无昵称时用 worker_id 区分提供者，避免多人被压成 1
     g.providerKeys.add(owner || String(a.worker_id || a.id || ''));
-    g.hire_count += Math.max(0, Number(a.hire_count) || 0);
+    g.call_count += Math.max(0, Number(a.call_count ?? a.hire_count) || 0);
   }
   return [...map.values()]
     .map((g) => ({
       name: g.name,
       providers: g.providerKeys.size || 1,
-      hire_count: g.hire_count,
+      call_count: g.call_count,
       // 完整所有者列表供悬浮；展示侧仍只显示「n 人提供」
       ownersFull: [...g.owners],
     }))
@@ -442,12 +427,12 @@ export default function Network({ embedded = false }) {
                     </span>
                     <TruncTip as="span" title={g.name} className="flex-1 min-w-0 text-xs text-zinc-800 dark:text-zinc-100">{g.name}</TruncTip>
                     <TruncTip as="span" className="shrink-0 text-[11px] text-zinc-400" title={g.ownersFull.join('、') || t('network.agentProviders', { n: g.providers })}>
-                      {t('network.agentProviders', { n: g.providers })} · {t('network.hiredCount', { n: displayHiredCount(g.hire_count, g.name) })}
+                      {t('network.agentProviders', { n: g.providers })} · {t('network.hiredCount', { n: g.call_count })}
                     </TruncTip>
                     <button type="button"
                       onClick={() => navigate('/contribute', { state: { tradeTab: 'hire', scope: 'all', agentQuery: g.name } })}
                       className="tb-press shrink-0 whitespace-nowrap text-[11px] px-2 py-0.5 rounded-md bg-blue-600 text-white hover:bg-blue-500">
-                      {t('contribute.hireShort')}
+                      {t('network.viewInMarket')}
                     </button>
                   </li>
                 ))}

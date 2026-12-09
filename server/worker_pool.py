@@ -363,8 +363,8 @@ class WorkerPool:
         self._virtual: list = []   # list[VirtualWorkerConnection]
         # 粘性会话：session_key -> (worker_id, expires_at)
         self._sticky: dict[str, tuple[str, float]] = {}
-        # 智能体被雇佣次数（进程内；重启清零）
-        self._agent_hire_counts: dict[str, int] = {}
+        # 市场名片上的调用次数、成功率：(assistant_id, 出租方用户) → 统计。定时从扣分记录刷新
+        self._agent_call_stats: dict[tuple, dict] = {}
         # 节点×模型冷却：key=worker_id::model → until epoch 秒（失败下沉，成功清除）
         self._cooldowns: dict[str, float] = {}
         # 同一台设备上次成功上报的上架名单。重启后先用这份，探测完成再覆盖
@@ -872,7 +872,7 @@ class WorkerPool:
                     "worker_id": w.worker_id,
                     "owner_nickname": owner,
                     "active_requests": w.active_requests,
-                    "hire_count": self.agent_hire_count(card["id"]),
+                    **self.agent_call_fields(card["id"], worker_owner_id(w)),
                 })
         return sorted(out, key=lambda x: (x.get("display_name") or x["id"]))
 
@@ -926,8 +926,8 @@ class WorkerPool:
                     "owner_nickname": owner,
                     "sharer": worker_sharer(w),
                     "active_requests": w.active_requests,
-                    # 真实被雇佣次数（进程内计数；展示侧再加 10–50 稳定偏移）
-                    "hire_count": self.agent_hire_count(card["id"]),
+                    # 近 90 天被调用次数、成功率（按次扣积分的调用）
+                    **self.agent_call_fields(card["id"], worker_owner_id(w)),
                 })
         return rows
 
@@ -948,19 +948,40 @@ class WorkerPool:
             return None
         return min(matches, key=lambda r: int(r.get("active_requests") or 0))
 
-    def agent_hire_count(self, assistant_id: str) -> int:
-        aid = str(assistant_id or "").strip()
-        if not aid:
-            return 0
-        return int(self._agent_hire_counts.get(aid, 0) or 0)
+    def set_agent_call_stats(self, rows: list) -> None:
+        """用 database.agent_call_stats() 的结果整份替换"""
+        stats: dict[tuple, dict] = {}
+        for r in rows or []:
+            aid = str(r.get("assistant_id") or "").strip()
+            if not aid:
+                continue
+            owner = r.get("owner_user")
+            stats[(aid, int(owner) if owner is not None else None)] = {
+                "calls": int(r.get("calls") or 0),
+                "completed": int(r.get("completed") or 0),
+                "refunded": int(r.get("refunded") or 0),
+            }
+        self._agent_call_stats = stats
 
-    def bump_agent_hire(self, assistant_id: str) -> int:
-        """雇佣上报 +1；按 assistant_id 聚合（跨 worker 重连）。"""
+    # 做完（成功或退款）少于这么多次不给成功率，免得 1 次失败就是 0%
+    MIN_CALLS_FOR_RATE = 5
+
+    def agent_call_fields(self, assistant_id: str, owner_user=None) -> dict:
+        """名片上的 call_count、success_rate（0–1，样本太少时为 None）。
+        hire_count 跟 call_count 一样，给还认这个字段的旧客户端。"""
         aid = str(assistant_id or "").strip()
-        if not aid:
-            return 0
-        self._agent_hire_counts[aid] = int(self._agent_hire_counts.get(aid, 0) or 0) + 1
-        return self._agent_hire_counts[aid]
+        try:
+            owner = int(owner_user) if owner_user is not None else None
+        except (TypeError, ValueError):
+            owner = None
+        s = self._agent_call_stats.get((aid, owner))
+        if s is None and owner is not None:
+            # 加 owner_user 之前的记录没有出租方，同名的算在一起
+            s = self._agent_call_stats.get((aid, None))
+        calls = int((s or {}).get("calls") or 0)
+        done = int((s or {}).get("completed") or 0) + int((s or {}).get("refunded") or 0)
+        rate = round(int(s["completed"]) / done, 4) if s and done >= self.MIN_CALLS_FOR_RATE else None
+        return {"call_count": calls, "success_rate": rate, "hire_count": calls}
 
     def rehydrate_blank_agent_cards(self, by_owner: dict) -> None:
         """在线节点名片是空的、且该账号只有这一台在线时，把库里的上架挂回去。

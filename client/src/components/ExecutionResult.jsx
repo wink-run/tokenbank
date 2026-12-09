@@ -71,7 +71,7 @@ function LocalArtifact({ file }) {
   );
 }
 
-/** 经云端中转或 data URL 回来的成品（雇佣的、社区的）：图片直接看，其余提供下载。 */
+/** 经云端中转或 data URL 回来的成品（社区智能体的）：图片直接看，其余提供下载。 */
 function RelayedArtifact({ file }) {
   const href = artifactHref(file);
   const kind = artifactKind(file);

@@ -133,7 +133,8 @@ async def hire_ticket(req: TicketRequest, uid: int = Depends(get_current_user_id
             raise HTTPException(402, {"code": "insufficient_credits", "message": "Insufficient credits",
                                       "balance": bal, "credits_required": AGENT_TASK_CREDITS})
         try:
-            await db.record_agent_task_charge(task_id, uid, aid, AGENT_TASK_CREDITS)
+            await db.record_agent_task_charge(task_id, uid, aid, AGENT_TASK_CREDITS,
+                                             owner_user=worker_owner_id(worker))
         except Exception:
             logger.exception("[mesh_hire] record charge failed task_id=%s", task_id)
             await db.award_credits(user_id=uid, delta=AGENT_TASK_CREDITS, type_="refund", model_name=f"agent:{aid}",

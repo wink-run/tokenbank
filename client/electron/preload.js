@@ -99,11 +99,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     loginCursorCli: () => ipcRenderer.invoke('agent:loginCursorCli'),
     listCursorModels: () => ipcRenderer.invoke('agent:listCursorModels'),
     setCursorModel: (payload) => ipcRenderer.invoke('agent:setCursorModel', payload || {}),
-    // 社区武将雇佣
-    listHiredCommunity: () => ipcRenderer.invoke('community:listHired'),
-    hireCommunity: (card) => ipcRenderer.invoke('community:hire', card),
+    // 社区智能体：最近用过的、从市场点开、移出
+    listRecentCommunity: () => ipcRenderer.invoke('community:listRecent'),
+    openCommunity: (card) => ipcRenderer.invoke('community:open', card),
     httpKey: () => ipcRenderer.invoke('agent:httpKey'),
-    unhireCommunity: (id) => ipcRenderer.invoke('community:unhire', id),
+    forgetCommunity: (id) => ipcRenderer.invoke('community:forget', id),
     onStep: (cb) => {
       const handler = (_e, data) => cb(data);
       ipcRenderer.on('agent:task:step', handler);

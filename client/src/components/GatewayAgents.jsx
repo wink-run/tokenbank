@@ -297,7 +297,7 @@ function TaskFiles({ taskId, files, device, t }) {
   );
 }
 
-/** 雇来的任务：对方报的进度摘要（做了哪些步骤），不是对方的完整执行记录 */
+/** 社区智能体的任务：对方报的进度摘要（做了哪些步骤），不是对方的完整执行记录 */
 function TaskProgress({ items, t }) {
   return (
     <div>
@@ -1413,7 +1413,7 @@ function RouteEditor({ route, agents, onSave, onCancel, t }) {
     return () => { alive = false; };
   }, []);
   const [whenNone, setWhenNone] = useState(route.whenNone || 'self');
-  // 验收：命令 或 审查智能体（二选一），不过最多返工几次；预算：最多派几次、雇几次（0 = 不限）
+  // 验收：命令 或 审查智能体（二选一），不过最多返工几次；预算：最多派几次、调用几次社区智能体（0 = 不限）
   const [verifyKind, setVerifyKind] = useState(route.verify?.command ? 'command' : (route.verify?.reviewer ? 'reviewer' : 'none'));
   const [verifyCmd, setVerifyCmd] = useState(route.verify?.command || '');
   const [reviewer, setReviewer] = useState(route.verify?.reviewer || '');

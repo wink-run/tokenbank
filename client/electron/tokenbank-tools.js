@@ -10,6 +10,8 @@ const os = require('os');
 const path = require('path');
 
 const LEVELS = ['off', 'read', 'operate', 'full'];
+// 已经去掉的「雇佣」工具：不再列出，旧客户端调用时按派活处理
+const LEGACY_HIRE = 'tb_hire_community_agent';
 const GUARDIAN_CLIENT_ID = 'guardian-chat';
 
 /** 连上时给模型看一次的用法说明（以前每次 tb_list_agents 都附一段规则，现在只说这一次） */
@@ -20,7 +22,7 @@ const INSTRUCTIONS = [
   '- 不确定能做什么：先 tb_capabilities。',
   '- 用户说「用某某智能体 / 技能 / 提示词」：tb_list_resources 找到，tb_get_resource 取正文，在当前对话里照着做。',
   '- 要用模型：tb_list_models；技能里写死的模型可能不存在，用 preferred 检查并换成能用的。',
-  '- 交给别的智能体做：tb_list_agents → tb_dispatch_agent。本机智能体优先，其次雇来的社区智能体，最后命令行工具；只从名单里选，选描述最贴合这件事的。互不依赖的子任务用 background=true 一起派出去，再 tb_task_status(wait="any") 逐个收。',
+  '- 交给别的智能体做：tb_list_agents → tb_dispatch_agent。本机智能体优先，其次名单里的社区智能体（在对方设备上做，按次扣积分），最后命令行工具；只从名单里选，选描述最贴合这件事的。互不依赖的子任务用 background=true 一起派出去，再 tb_task_status(wait="any") 逐个收。',
   '- 要用第三方服务（搜索、GitHub、Slack 等）、HTTP API 或本地命令，但你的工具列表里没有：tb_list_resources(type=mcp) 看接入了哪些、参数叫什么，再 tb_call_mcp。这类事不要派给智能体。',
   '- 不要臆造资产内容。安装、投射、改设置请用户在 Token Bank 里操作。',
   '能用哪些工具由用户在 Token Bank 给你的权限决定。',
@@ -79,7 +81,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        agent_id: { type: 'string', description: 'tb_list_agents 里的 id。我其他设备上的写 mine:<智能体>@<设备>（不写 @设备 自动挑）' },
+        agent_id: { type: 'string', description: 'tb_list_agents 里的 id。我其他设备上的写 mine:<智能体>@<设备>（不写 @设备 自动挑）；社区智能体写 community:<id>@<作者>，在对方设备上做，每次扣积分' },
         prompt: { type: 'string', description: '要做的事：目标、背景、约束、交付什么（路径或格式），别丢用户给的关键细节' },
         background: { type: 'boolean', description: 'true：不等结果，马上返回任务号' },
         previous_task_id: { type: 'string', description: '接着之前某个子任务的对话继续，比如按反馈再改一版' },
@@ -142,20 +144,6 @@ const TOOLS = [
         limit: { type: 'integer', description: '最多要几个候选，不超过路由设的上限' },
       },
       required: ['query'],
-    },
-  },
-  {
-    name: 'tb_hire_community_agent',
-    level: 'full',
-    description: '雇一个社区智能体（花积分），任务在对方设备上执行。雇好后用 tb_dispatch_agent 派活；带 prompt 就雇完马上做一次。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        assistant_id: { type: 'string', description: '社区智能体 id（Token Bank「交易」页能看到）' },
-        owner: { type: 'string', description: '出租方用户名' },
-        prompt: { type: 'string', description: '可选：雇完马上做的事' },
-      },
-      required: ['assistant_id'],
     },
   },
   {
@@ -515,7 +503,7 @@ function foundKey(ctx = {}) {
   return d.parentTaskId ? `task:${d.parentTaskId}` : (ctx.clientId ? `client:${ctx.clientId}` : '');
 }
 
-/** 最近用过的社区智能体（本机任务记录 + 雇佣名单） */
+/** 最近用过的社区智能体（本机任务记录 + 本机记住的） */
 function recentCommunity() {
   const routes = require('./agent-routes');
   let db = null;
@@ -580,7 +568,7 @@ async function searchCommunityAgents(args, ctx) {
   try {
     const client = require('./community-agent-client');
     const { agents, credits_per_task: price } = await client.listOnlineCommunityAgents();
-    const { makeCommunityAgentId } = require('./hired-community-agents');
+    const { makeCommunityAgentId } = require('./community-agents');
     const hits = routes.searchMarket(route, agents, { query, limit: args.limit, makeId: makeCommunityAgentId });
     if (!hits.length) return textResult(`市场里没搜到符合「${route.name}」条件的在线智能体（关键词：${query}）。换个关键词，或按路由规则自己完成`);
     const entries = hits.map((h) => ({
@@ -659,7 +647,9 @@ async function dispatchAgent(args, ctx) {
   if (!agentId || !prompt) return textResult('缺少 agent_id 或 prompt', true);
   if (ctx.selfAgentId && agentId === ctx.selfAgentId) return textResult('不能把任务派给你自己', true);
   try {
-    await checkRoute(agentId, (ctx.dispatch || {}).agentRouteId, ctx);
+    const routeId = (ctx.dispatch || {}).agentRouteId;
+    if (routeId) await checkRoute(agentId, routeId, ctx);
+    else checkCommunityAccess(agentId, ctx);
     // 走智能体路由的一批任务：查预算、给子任务补一句协作区、派出后记进计划
     const team = require('./agent-team');
     const teamId = team.teamOf((ctx.dispatch || {}).parentTaskId);
@@ -741,37 +731,27 @@ async function notesTool(args, ctx) {
   return textResult(`${sent}协作区（团队 ${teamId}）：\n${list.length ? list.map(fmt).join('\n') : '（还没有留言）'}`);
 }
 
-async function hireCommunityAgent(args, ctx) {
+/**
+ * 不走路由时派给社区智能体：最近用过的「派活」权限就行；没用过的要花用户的积分去试新的，要「完全控制」
+ * （以前要先 tb_hire_community_agent，那一步也要完全控制）
+ */
+function checkCommunityAccess(agentId, ctx = {}) {
+  if (!String(agentId || '').startsWith('community:')) return;
+  if (normalizeLevel(ctx.level) === 'full') return;
+  const id = require('./community-agents').canonicalId(agentId) || agentId;
+  if (recentCommunity().some((a) => a.id === id)) return;
+  throw new Error(`${agentId} 是没用过的社区智能体，派给它要花用户的积分。请用户先在 Token Bank 里用一次，或者给你「完全控制」权限`);
+}
+
+/** 旧工具名：以前要先雇再派，现在直接派。带 prompt 就派一次，不带就告诉它直接用 tb_dispatch_agent */
+async function legacyHire(args, ctx) {
   const assistantId = String(args.assistant_id || '').trim();
   if (!assistantId) return textResult('缺少 assistant_id', true);
-  try {
-    // 走路由时先核对名单再雇：雇了就算「最近用过」，不能靠雇来绕过路由的范围
-    const routeId = (ctx.dispatch || {}).agentRouteId;
-    if (routeId) {
-      const h = require('./hired-community-agents');
-      await checkRoute(h.makeCommunityAgentId(assistantId, args.owner), routeId, ctx);
-    }
-    const entry = require('./hired-community-agents').hire({
-      assistant_id: assistantId,
-      owner: args.owner,
-      display_name: args.display_name,
-      runtime: args.runtime,
-      description: args.description,
-    });
-    const prompt = String(args.prompt || '').trim();
-    if (!prompt) return textResult(`已雇佣：${entry.id}（${entry.display_name}）。用 tb_dispatch_agent 派活。`);
-    await checkRoute(entry.id, (ctx.dispatch || {}).agentRouteId, ctx);
-    const team = require('./agent-team');
-    const teamId = team.teamOf((ctx.dispatch || {}).parentTaskId);
-    if (teamId) { team.checkBudget(teamId, entry.id); team.noteDispatch(teamId, { taskId: null, agentId: entry.id }); }
-    const status = await executor().dispatchAndWait(entry.id, prompt, dispatchOpts(ctx));
-    if (status.status === 'completed') {
-      return textResult(`已雇佣并完成 [${entry.id}]:\n${status.result?.summary || status.result?.output || '(无输出)'}`);
-    }
-    return textResult(`已雇佣，但任务没做成 [${entry.id}]：${status.error || status.status}`, true);
-  } catch (e) {
-    return textResult(`雇佣失败：${e.message}`, true);
-  }
+  if (ctx.selfAgentId && assistantId === ctx.selfAgentId) return textResult('不能把任务派给你自己', true);
+  const id = require('./community-agents').makeCommunityAgentId(assistantId, args.owner);
+  const prompt = String(args.prompt || '').trim();
+  if (!prompt) return textResult(`社区智能体不用雇佣，直接用 tb_dispatch_agent(agent_id="${id}", prompt=...) 派活，每次扣积分。`);
+  return dispatchAgent({ agent_id: id, prompt }, ctx);
 }
 
 // ── 模型 ────────────────────────────────────────────────────────────────────
@@ -1375,6 +1355,11 @@ async function callTool(name, args, ctx = {}) {
       return textResult(`接口调用失败：${e.message}`, true);
     }
   }
+  if (name === LEGACY_HIRE) {
+    // 旧客户端还在调：只给原来就有这个权限的（完全控制）
+    if (normalizeLevel(ctx.level) !== 'full') return textResult(`没有权限用 ${name}：请改用 tb_dispatch_agent`, true);
+    return withInbox(await legacyHire(a, ctx), ctx);
+  }
   if (!TOOLS.some((t) => t.name === name)) return textResult(`没有这个工具：${name}`, true);
   if (!allowedNames(ctx.level).has(name)) {
     return textResult(`没有权限用 ${name}：请用户在 Token Bank「资产 → 工具 → TokenBank 内置」里给你更高的权限`, true);
@@ -1410,9 +1395,6 @@ async function runTool(name, a, ctx) {
     case 'tb_plan': return planTool(a, ctx);
     case 'tb_notes': return notesTool(a, ctx);
     case 'tb_search_community_agents': return searchCommunityAgents(a, ctx);
-    case 'tb_hire_community_agent':
-      if (ctx.selfAgentId && String(a.assistant_id || '') === ctx.selfAgentId) return textResult('不能雇你自己', true);
-      return hireCommunityAgent(a, ctx);
     case 'tb_list_models': return listModels(a, ctx);
     case 'tb_chat': return chat(a, ctx);
     case 'tb_list_devices': return listDevices();

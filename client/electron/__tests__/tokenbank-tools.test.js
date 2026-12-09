@@ -74,16 +74,16 @@ async function withMocks({ rm = mockRm(), relayed = [], plain = [] } = {}, fn) {
 const call = (name, args, ctx = {}) => tools.callTool(name, args, { level: 'full', ...ctx });
 const text = (r) => r.content.map((c) => c.text).join('\n');
 
-test('十四个工具，名字不重复；按权限逐级放开', () => {
+test('十三个工具，名字不重复；按权限逐级放开', () => {
   const names = tools.TOOLS.map((t) => t.name);
-  assert.equal(names.length, 14);
-  assert.equal(new Set(names).size, 14);
+  assert.equal(names.length, 13);
+  assert.equal(new Set(names).size, 13);
   const at = (level) => tools.listTools({ level }).map((t) => t.name);
   assert.deepEqual(at('off'), []);
   assert.ok(at('read').includes('tb_list_resources') && !at('read').includes('tb_dispatch_agent'));
   assert.ok(at('operate').includes('tb_dispatch_agent') && at('operate').includes('tb_chat') && !at('operate').includes('tb_call_mcp'));
   assert.ok(at('operate').includes('tb_search_community_agents'));
-  assert.equal(at('full').length, 14);
+  assert.equal(at('full').length, 13);
   assert.ok(tools.listTools({ level: 'full' }).every((t) => !('level' in t)), '列表里不带内部的 level 字段');
 });
 
@@ -216,10 +216,13 @@ test('tb_list_models：按类型列；给 preferred 时检查并换成同类能�
   assert.equal(tools.inferModelTypeFromName('dall-e-3'), 'image');
 });
 
-test('不能把任务派给、雇佣自己', async () => {
+test('不能把任务派给自己；旧的雇佣工具按派活处理', async () => {
   const ctx = { selfAgentId: 'external:grok-bot' };
   assert.match(text(await call('tb_dispatch_agent', { agent_id: 'external:grok-bot', prompt: 'x' }, ctx)), /不能把任务派给你自己/);
-  assert.match(text(await call('tb_hire_community_agent', { assistant_id: 'external:grok-bot' }, ctx)), /不能雇你自己/);
+  const full = { ...ctx, level: 'full' };
+  assert.match(text(await call('tb_hire_community_agent', { assistant_id: 'external:grok-bot' }, full)), /不能把任务派给你自己/);
+  assert.match(text(await call('tb_hire_community_agent', { assistant_id: 'pi', owner: 'ada' }, full)), /不用雇佣.*community:pi@ada/);
+  assert.match(text(await call('tb_hire_community_agent', { assistant_id: 'pi' }, { level: 'operate' })), /没有权限/);
 });
 
 test('改资产的工具只给智能管家；智能管家看的是资产库全表', async () => {

@@ -213,7 +213,7 @@ const LOOK_OPS = {
   check: '重新检查资产',
   records: '看处理记录',
   command: '试了一条操作',
-  hire: '看雇佣任务',
+  hire: '看别人派来的任务',
 };
 
 function clipLook(s, n = 110) {

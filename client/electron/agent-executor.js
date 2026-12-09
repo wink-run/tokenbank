@@ -711,14 +711,14 @@ class AgentExecutor extends EventEmitter {
 
     const {
       isCommunityAgentId,
-      getHired,
+      getKnown,
       makeCommunityAgentId,
       parseCommunityAgentId,
-    } = require('./hired-community-agents');
+    } = require('./community-agents');
 
-    // 社区雇佣武将：community:<assistant_id>[@用户名]，不带设备 id
+    // 社区智能体：community:<assistant_id>[@用户名]，不带设备 id。不用先记住，直接能派
     if (isCommunityAgentId(raw)) {
-      const hired = getHired(raw);
+      const hired = getKnown(raw);
       if (hired?.id) return makeCommunityAgentId(hired.assistant_id, hired.owner || hired.owner_nickname);
       const parsed = parseCommunityAgentId(raw);
       if (parsed?.assistant_id) {
@@ -741,7 +741,7 @@ class AgentExecutor extends EventEmitter {
       }
     }
 
-    // 按显示名匹配已雇佣社区武将
+    // 按显示名匹配最近用过的社区智能体
     const community = agents.filter(a => a.type === 'community');
     for (const a of community) {
       if (a.name?.toLowerCase() === lower) return a.id;
@@ -759,6 +759,15 @@ class AgentExecutor extends EventEmitter {
     throw new Error(`未知 Agent: ${agentId}（请用 tb_list_agents 查看可用 id）`);
   }
 
+  /** 侧栏和派发名单里的社区智能体：最近 30 天用过的，最多 20 个 */
+  _recentCommunityEntries() {
+    let db = null;
+    try { db = this._getDb(); } catch { /* 任务库没打开 */ }
+    try {
+      return require('./community-recent').recentCommunityAgents({ db, days: 30, max: 20 });
+    } catch { return []; }
+  }
+
   /**
    * 获取可用的 Agent 列表
    * CLI 四件套（Claude Code / Codex / Cursor / Kimi Code）始终返回；
@@ -767,7 +776,8 @@ class AgentExecutor extends EventEmitter {
    */
   async listAvailableAgents(options = {}) {
     const now = Date.now();
-    const hiredEntries = () => require('./hired-community-agents').toAgentListEntries();
+    // 社区智能体只列最近用过的（本机记住的 + 任务记录里的），没有「雇佣」这一步
+    const hiredEntries = () => this._recentCommunityEntries();
     if (!options.force && AGENT_LIST_CACHE.agents
       && (now - AGENT_LIST_CACHE.at) < AGENT_LIST_CACHE.ttlMs) {
       // 旧缓存无 installed 字段 → 视为过期，重新探测
@@ -775,7 +785,7 @@ class AgentExecutor extends EventEmitter {
         (a) => a.type === 'cli' && typeof a.installed !== 'boolean',
       );
       if (!stale) {
-        // 雇佣名单、外部智能体可能刚变：缓存里刷新这两段
+        // 最近用过的社区智能体、外部智能体可能刚变：缓存里刷新这两段
         const base = AGENT_LIST_CACHE.agents.filter((a) => a.type !== 'community' && a.type !== 'external');
         let externals = [];
         try { externals = require('./external-agents').listForAgents(); } catch { /* 外部智能体不可用 */ }
@@ -857,8 +867,8 @@ class AgentExecutor extends EventEmitter {
       // 智能管家：排在各应用（运行时）下面、自定义智能体前面
       ...(guardianEntry ? [guardianEntry] : []),
       ...this._listCustomAssistants(launchableCliIds),
-      // 已雇佣的社区武将（远程执行，无正文）
-      ...require('./hired-community-agents').toAgentListEntries(),
+      // 最近用过的社区智能体（远程执行，无正文）
+      ...this._recentCommunityEntries(),
       // 外部智能体（Muse、GrokBot 等）：自己注册进来、用户允许过的，来网关取任务
       ...(() => { try { return require('./external-agents').listForAgents(); } catch { return []; } })(),
     ];
@@ -1137,7 +1147,7 @@ class AgentExecutor extends EventEmitter {
    * 派发子任务并阻塞等待完成（供 MCP tb_dispatch_agent 使用）
    */
   async dispatchAndWait(agentId, prompt, options = {}) {
-    const { isCommunityAgentId } = require('./hired-community-agents');
+    const { isCommunityAgentId } = require('./community-agents');
     if (!isMeshTarget(agentId)) {
       const canonicalId = await this.resolveAgentId(agentId);
       // 社区雇佣武将：远程派发（对方本机执行，不下载正文）
@@ -1831,9 +1841,9 @@ class AgentExecutor extends EventEmitter {
    * 社区雇佣武将：经云端 /api/agent-tasks 在对方设备执行，只回结果
    */
   async _dispatchCommunityAndWait(canonicalId, prompt, options = {}) {
-    const { getHired, parseCommunityAgentId } = require('./hired-community-agents');
+    const { getKnown, parseCommunityAgentId } = require('./community-agents');
     const { runCommunityAgentTask } = require('./community-agent-client');
-    const hired = getHired(canonicalId);
+    const hired = getKnown(canonicalId);
     const parsed = parseCommunityAgentId(canonicalId) || {};
     const assistantId = hired?.assistant_id || parsed.assistant_id;
     // @用户名交给云端，在该出租者当前在线的设备里自动选，不钉设备
@@ -2060,9 +2070,9 @@ class AgentExecutor extends EventEmitter {
    */
   async _runCommunityTaskForExecute(taskId, agentId, prompt, options = {}) {
     const db = this._getDb();
-    const { getHired, parseCommunityAgentId, makeCommunityAgentId } = require('./hired-community-agents');
+    const { getKnown, parseCommunityAgentId, makeCommunityAgentId } = require('./community-agents');
     const { runCommunityAgentTask, resolveCommunityOwner } = require('./community-agent-client');
-    const hired = getHired(agentId);
+    const hired = getKnown(agentId);
     const parsed = parseCommunityAgentId(agentId) || {};
     const assistantId = hired?.assistant_id || parsed.assistant_id;
     if (!assistantId) throw new Error(`无效社区智能体 id: ${agentId}`);
@@ -2384,7 +2394,7 @@ class AgentExecutor extends EventEmitter {
 
     try {
       // 已雇佣社区智能体：远程派发，勿走本地 CLI
-      const { isCommunityAgentId } = require('./hired-community-agents');
+      const { isCommunityAgentId } = require('./community-agents');
       if (isCommunityAgentId(agentId)) {
         await this._runCommunityTaskForExecute(taskId, agentId, prompt, options);
         return;

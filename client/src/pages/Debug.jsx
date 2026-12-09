@@ -862,7 +862,7 @@ function isCommunityPlaygroundAgent(agent) {
     || String(agent.id || '').startsWith('community:');
 }
 
-/** 不在本机跑的智能体（雇来的社区智能体、外部智能体）：不需要本机工作目录 */
+/** 不在本机跑的智能体（社区智能体、外部智能体）：不需要本机工作目录 */
 function isRemotePlaygroundAgent(agent) {
   if (!agent) return false;
   return isCommunityPlaygroundAgent(agent) || agent.type === 'external' || String(agent.id || '').startsWith('external:');
@@ -1740,7 +1740,7 @@ export default function Debug() {
     const terminal = patch.currentTask?.status;
     if (resolvedKey && terminal && ['completed', 'failed', 'cancelled'].includes(terminal)) {
       let rawSteps = preferRicherSteps(patch.taskSteps || [], sess.taskSteps || []);
-      // 社区雇佣：流式步骤里仍是出租方路径，收尾时换成中转地址
+      // 社区智能体：流式步骤里仍是出租方路径，收尾时换成中转地址
       if (String(resolvedKey).startsWith('community:')) {
         const remoteResult = patch.taskResult || sess.taskResult || null;
         const arts = remoteResult?.artifacts;
@@ -2769,7 +2769,7 @@ export default function Debug() {
           sessionInstanceId: instanceId,
           continueSession,
           cliSessionId: resumeCliSessionId,
-          // 远程雇佣和本机 Claude 都按这条对话分目录，不跟同一项目里的其他会话混用
+          // 社区智能体和本机 Claude 都按这条对话分目录，不跟同一项目里的其他会话混用
           historyThreadId: stickyThread || undefined,
           images: attachPayload.length ? attachPayload : undefined,
           files: filePayload.length ? filePayload : undefined,
@@ -3673,6 +3673,10 @@ export default function Debug() {
             onSelect={(agent) => { if (mode !== 'agent') setMode('agent'); switchAgent(agent); }}
             modelChat={{ active: mode === 'llm', onSelect: () => setMode('llm') }}
             onHireMore={() => navigate('/contribute', { state: { tradeTab: 'hire' } })}
+            onForgetCommunity={async (agent) => {
+              try { await window.electronAPI?.agent?.forgetCommunity?.(agent.id); } catch { /* 移不掉就留着 */ }
+              loadAgents();
+            }}
             loading={loadingAgents && agents.length === 0}
             runningKeys={runningAgentKeys}
             meshDevices={showDev ? mesh.devices : null}
@@ -4281,7 +4285,9 @@ export default function Debug() {
                     ? t('debug.agent.needAgent')
                     : (isHubMode
                       ? t('debug.agent.hubPlaceholder', { name: mainAgent?.name || '' })
-                      : t('debug.agent.directPlaceholder', { name: selectedAgent.name }))
+                      : t('debug.agent.directPlaceholder', { name: selectedAgent.name })
+                        // 社区智能体：发之前就知道要花积分
+                        + (isCommunityPlaygroundAgent(selectedAgent) ? t('debug.agent.communityCostHint') : ''))
                       + (SEND_KEY ? t('debug.sendKeyHint', { key: SEND_KEY }) : '')
                 }
                 rows={2}

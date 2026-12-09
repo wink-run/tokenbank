@@ -332,7 +332,7 @@ async function runCommunityAgentTask({ assistantId, prompt, owner, timeoutMs, im
         onProgress: wantStream ? (m) => onProgress?.(meshProgressEvent(m)) : undefined,
       });
       if (who) {
-        try { require('./hired-community-agents').rememberOwner(aid, who); } catch { /* 名单只是缓存 */ }
+        try { require('./community-agents').rememberOwner(aid, who); } catch { /* 名单只是缓存 */ }
       }
       return viaMesh;
     } catch (e) {
@@ -351,7 +351,7 @@ async function runCommunityAgentTask({ assistantId, prompt, owner, timeoutMs, im
     ? await postAgentTask(base, { token, timeoutMs: waitMs, onProgress, body: taskBody })
     : (await httpJson('POST', `${base}/api/agent-tasks`, { token, timeoutMs: waitMs, body: taskBody })).data;
   if (who) {
-    try { require('./hired-community-agents').rememberOwner(aid, who); } catch { /* 名单只是缓存 */ }
+    try { require('./community-agents').rememberOwner(aid, who); } catch { /* 名单只是缓存 */ }
   }
   return data;
 }
@@ -367,32 +367,10 @@ function meshProgressEvent(m) {
   return { event: 'progress', task_id: m?.task_id, text: '', tool: m?.tool, progress_event: m?.event, parts, via: 'mesh' };
 }
 
-/** 雇佣上报：服务端真实被雇次数 +1（失败不影响本机雇佣） */
-async function reportCommunityAgentHire({ assistantId, workerId } = {}) {
-  const { base, token } = resolveCloudAuth();
-  if (!base || !token) return null;
-  const aid = String(assistantId || '').trim();
-  if (!aid) return null;
-  try {
-    const r = await httpJson('POST', `${base}/api/agents/hire`, {
-      token,
-      timeoutMs: 8_000,
-      body: {
-        assistant_id: aid,
-        worker_id: workerId || undefined,
-      },
-    });
-    return r.data;
-  } catch {
-    return null;
-  }
-}
-
 module.exports = {
   resolveCloudAuth,
   listOnlineCommunityAgents,
   runCommunityAgentTask,
   resolveCommunityOwner,
-  reportCommunityAgentHire,
   wsToHttpBase,
 };

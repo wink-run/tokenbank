@@ -1,5 +1,5 @@
 'use strict';
-// 智能体路由里的社区智能体：默认只派最近用过的；打开市场检索后先搜到才能派；走路由时不能靠「雇」绕过范围
+// 社区智能体：没有雇佣，最近用过的直接能用；路由默认只派最近用过的，打开市场检索后先搜到才能派
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -91,9 +91,43 @@ test('market route: search first, then only what was found in this batch can be 
   assert.match(text(other), /名单里没有/);
 });
 
-test('hiring inside a route cannot widen the route', async () => {
+test('the old hire tool inside a route cannot widen the route', async () => {
   const r = routes.save({ name: 'recent-only', communityScope: 'recent' });
-  const res = await tools.callTool('tb_hire_community_agent', { assistant_id: 'poster', owner: 'yun' }, ctxFor(r.id, 'p5'));
+  const res = await tools.callTool('tb_hire_community_agent', { assistant_id: 'poster', owner: 'yun', prompt: 'x' }, ctxFor(r.id, 'p5'));
   assert.match(text(res), /名单里没有/);
-  assert.ok(!require('../hired-community-agents').listHired().some((h) => h.assistant_id === 'poster'));
+  assert.ok(!dispatched.includes('community:poster@yun'));
+});
+
+test('outside a route: recently used ones need dispatch rights, new ones need full control', async () => {
+  const operate = { level: 'operate' };
+  assert.match(text(await tools.callTool('tb_dispatch_agent', { agent_id: 'community:ppt@ada', prompt: 'x' }, operate)), /完成/);
+  const blocked = await tools.callTool('tb_dispatch_agent', { agent_id: 'community:poster@yun', prompt: 'x' }, operate);
+  assert.match(text(blocked), /没用过的社区智能体/);
+  assert.match(text(await tools.callTool('tb_dispatch_agent', { agent_id: 'community:poster@yun', prompt: 'x' }, { level: 'full' })), /完成/);
+});
+
+test('the local store: old hire list moves over, opening remembers, removing hides until used again', () => {
+  const store = require('../community-agents');
+  const dir = path.join(HOME, '.llm-agent');
+  fs.mkdirSync(dir, { recursive: true });
+  try { fs.unlinkSync(store.storePath()); } catch { /* 没有 */ }
+  fs.writeFileSync(path.join(dir, 'hired-community-agents.json'), JSON.stringify({ hired: [
+    { id: 'community:law@kai', assistant_id: 'law', owner: 'kai', display_name: '合同审阅', hired_at: new Date(Date.now() - 60_000).toISOString() },
+  ] }));
+  assert.deepEqual(store.listVisible().map((h) => h.id), ['community:law@kai']);
+  store.remember({ assistant_id: 'poster', owner_nickname: 'yun', display_name: '海报设计' });
+  let ids = recent.recentCommunityAgents({ db, days: 30, max: 10 }).map((a) => a.id);
+  assert.equal(ids[0], 'community:poster@yun');
+  assert.ok(ids.includes('community:law@kai') && ids.includes('community:ppt@ada'));
+  // 移出：只在任务记录里的也能移出
+  store.forget('community:ppt@ada');
+  store.forget('community:law@kai');
+  ids = recent.recentCommunityAgents({ db, days: 30, max: 10 }).map((a) => a.id);
+  assert.ok(!ids.includes('community:ppt@ada') && !ids.includes('community:law@kai'));
+  // 之后又用了：回来
+  used('t9', 'community:ppt@ada', 0);
+  db.prepare('UPDATE agent_tasks SET created_at = ? WHERE id = ?').run(Date.now() + 1000, 't9');
+  ids = recent.recentCommunityAgents({ db, days: 30, max: 10 }).map((a) => a.id);
+  assert.ok(ids.includes('community:ppt@ada'));
+  assert.equal(recent.recentCommunityAgents({ db, days: 30, max: 10 }).find((a) => a.id === 'community:poster@yun').name, '海报设计');
 });

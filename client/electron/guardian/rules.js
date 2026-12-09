@@ -43,8 +43,8 @@ const EVENTS = {
     actions: ['ignore'],
   },
   'hire-task': {
-    label: '别人下发的雇佣任务到达',
-    facts: { consumer: '雇佣者', text: '任务文字', hits: '命中的审查规则 id，逗号分隔（没命中为空）' },
+    label: '别人派来的任务到达',
+    facts: { consumer: '调用方', text: '任务文字', hits: '命中的审查规则 id，逗号分隔（没命中为空）' },
     actions: ['block', 'refuse', 'allow'],
   },
 };
@@ -56,7 +56,7 @@ const ACTIONS = {
   repair: { label: '重新投射', needs: [] },
   demote: { label: '把这个来源排到后面', needs: [] },
   block: { label: '拦截这个任务', needs: [] },
-  refuse: { label: '拒接这个雇佣者', needs: [] },
+  refuse: { label: '拒接这个调用方', needs: [] },
   allow: { label: '放行（不拦）', needs: [], lowers: true },
   ignore: { label: '不处理', needs: [] },
 };
@@ -108,7 +108,7 @@ function lowersProtection(rule) {
 const FACT_WORD = {
   resourceId: '资产', name: '技能名', source: '来源', agentId: '应用', from: '旧版本', to: '新版本', reason: '原因',
   provider: '来源', model: '模型', streak: '连续失败次数', hour: '时间（几点）', status: '状态码', kind: '原因类型',
-  consumer: '雇佣者', text: '任务内容', hits: '命中的审查项',
+  consumer: '调用方', text: '任务内容', hits: '命中的审查项',
 };
 const OP_WORD = { eq: '是', ne: '不是', in: '是其中之一：', notIn: '不在其中：', match: '含有', gt: '大于', lt: '小于' };
 

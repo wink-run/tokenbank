@@ -552,38 +552,30 @@ function registerAgentHandlers() {
     });
   });
 
-  // ── 社区武将雇佣（名片本地名单，无正文）────────────────────────────────
-  ipcMain.handle('community:listHired', () => {
+  // ── 社区智能体：没有雇佣，点开就能用；本机只记住最近用过的名片（无正文）──────
+  ipcMain.handle('community:listRecent', () => {
     try {
-      const { listHired } = require('./hired-community-agents');
-      return { success: true, hired: listHired() };
+      return { success: true, agents: agentExecutor._recentCommunityEntries() };
     } catch (e) {
-      return { success: false, error: e.message, hired: [] };
+      return { success: false, error: e.message, agents: [] };
     }
   });
 
-  ipcMain.handle('community:hire', async (_e, card) => {
+  // 从市场点开一个社区智能体：记住名片，侧栏「最近用过」里马上有它，返回游乐场用的条目
+  ipcMain.handle('community:open', (_e, card) => {
     try {
-      const { hire } = require('./hired-community-agents');
-      const entry = hire(card || {});
-      // 异步上报真实被雇次数，不阻塞本机雇佣结果
-      try {
-        const { reportCommunityAgentHire } = require('./community-agent-client');
-        reportCommunityAgentHire({
-          assistantId: entry.assistant_id,
-          workerId: entry.worker_id,
-        }).catch(() => {});
-      } catch { /* ignore */ }
-      return { success: true, hired: entry };
+      const store = require('./community-agents');
+      const entry = store.remember(card || {});
+      return { success: true, agent: store.toAgentEntry(entry, { lastUsedAt: entry.used_at }) };
     } catch (e) {
       return { success: false, error: e.message };
     }
   });
 
-  ipcMain.handle('community:unhire', (_e, id) => {
+  // 移出「最近用过」：之后再用会回来
+  ipcMain.handle('community:forget', (_e, id) => {
     try {
-      const { unhire } = require('./hired-community-agents');
-      return { success: true, removed: unhire(id) };
+      return { success: true, removed: require('./community-agents').forget(id) };
     } catch (e) {
       return { success: false, error: e.message };
     }
