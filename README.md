@@ -2,7 +2,7 @@
 
 > ## Your AI needs a manager.
 >
-> **Personal AI hub · An agent app factory.** One local gateway and one key for models *and* agents: the Claude Code, Codex, Cursor and Kimi Code apps on your machine, the professional agents you set up in Assets, external agents you connect, and agents you hire from the community. See every token, spend less, keep every AI asset in one place, hand problems to the butler, and rent out what sits idle.
+> **Personal AI hub · An agent app factory.** One local gateway and one key for models *and* agents: the Claude Code, Codex, Cursor and Kimi Code apps on your machine, the professional agents you set up in Assets, external agents you connect, and agents others rent out in the community market. See every token, spend less, keep every AI asset in one place, hand problems to the butler, and rent out what sits idle.
 >
 > Open source · Keep your workflow · One-click revert · Desktop / CLI / Docker web UI
 
@@ -24,9 +24,9 @@ Up to 0.6, Token Bank focused on the **model layer**: onboard your AI apps into 
 | **External agents** | Agents that run elsewhere, such as Muse or GrokBot, connect with a pairing code; you assign work, they send results back |
 | **The butler** | Hand asset, projection and task problems to the butler: it fixes what it can and only asks you when a decision is yours |
 | **Full desktop in Docker** | Open a browser on your server and get the same gateway, assets, playground and sessions as the desktop app |
-| **Web app & hiring market** | Shared agents get their own web card that anyone can open and hire from; when listing, choose public or specific circles per item |
+| **Web app & agent market** | Shared agents get their own web card that anyone can open and use right away; when listing, choose public or specific circles per item |
 
-Also in this release: set the keys a skill needs right in Assets; the Usage page switches by device chips, with the same devices as your profile; the Tools page registers MCP servers, HTTP APIs and local CLIs; Trade is three tabs (buy / sell / earnings) and every listing picks its own scope. **Removed**: the work portrait and model-driven recommendations (the community catalog is now searched and enabled directly), the Trade page's “sharing network” entry, and the butler's scheduled self-review reports — the butler no longer spends tokens on its own.
+Also in this release: set the keys a skill needs right in Assets; the Usage page switches by device chips, with the same devices as your profile; the Tools page registers MCP servers, HTTP APIs and local CLIs; Trade is three tabs (market / rent out / earnings) and every listing picks its own scope. **Removed**: the work portrait and model-driven recommendations (the community catalog is now searched and enabled directly), the Trade page's “sharing network” entry, and the butler's scheduled self-review reports — the butler no longer spends tokens on its own.
 
 See the [v0.7.0 release notes](./client/releases/v0.7.0.md).
 
@@ -67,7 +67,7 @@ Abandons traditional hard-coded rules; a built-in **butler** handles projection 
 **Learns from you**  
 Every correction you make becomes a rule the butler follows next time, and agent routing remembers who you send which work to. Multi-device usage aggregation, agent orchestration, and more make Token Bank truly **smarter with you**.
 
-**New in 0.7.0:** the gateway no longer only forwards model calls. The **unified agent API** `/v1/agent` uses the same key to dispatch tasks to four kinds of agents (local apps, professional, external and hired agents), returning synchronously, in the background or as a stream; **agent routes** let a main agent read your rules and pick who to dispatch to; **external agents** register with a pairing code, long-poll for tasks, return results and push messages; the **butler** handles asset, projection and task problems by the rules you taught it, and hired tasks pass a safety check first.
+**New in 0.7.0:** the gateway no longer only forwards model calls. The **unified agent API** `/v1/agent` uses the same key to dispatch tasks to four kinds of agents (local apps, professional, external and community agents), returning synchronously, in the background or as a stream; **agent routes** let a main agent read your rules and pick who to dispatch to; **external agents** register with a pairing code, long-poll for tasks, return results and push messages; the **butler** handles asset, projection and task problems by the rules you taught it, and tasks sent in by others pass a safety check first.
 
 ---
 
@@ -81,7 +81,7 @@ Every correction you make becomes a rule the butler follows next time, and agent
 | **Bills keep growing** — no idea where the tokens went | **Full-chain trace**: app, model, tokens and cost for every call, merged across devices |
 | **Quota expires unused** — free tiers idle while paid usage climbs | **Smart routing**: local and free sources first, native model names unchanged, protocols converted automatically |
 | **Skills & MCPs everywhere** — copy-pasted, out of sync | **AI assets in one place**: MCP / Skill / Prompt / Agent in one library, projected to the agents that need them |
-| **Top models out of reach** — rare models and expert agents feel unreachable | **Sharing market**: pay per call in credits to use rare models or hire expert agents |
+| **Top models out of reach** — rare models and expert agents feel unreachable | **Sharing market**: pay per call in credits to use rare models and expert agents |
 | **Idle capacity wasted** — unused subscriptions, local models gathering dust | **Earn from idle**: rent out models and agents for credits — API keys, Skills and configs never leave your machine |
 | **Agents live in silos** — putting one into your product means writing a harness, API and billing | **Unified agent API**: one key for models and agents, change `harness_id` to change agent; list it and get a web card |
 | **You debug everything yourself** — missing skills, broken projections, tasks that won't run | **The butler**: fixes what it can, asks only when the call is yours, and remembers every correction |
@@ -96,7 +96,7 @@ Every correction you make becomes a rule the butler follows next time, and agent
 | **Spend less** | Seamless model swap; smart local-first + task-type routing; scene strategies; optional lossless compression |
 | **Stay simple** | One-click onboard/restore; all AI assets in one library, projected to every agent; one key for models and agents; problems handed to the butler; multi-account CLI by directory; tray status; one local address |
 | **Get smarter with you** | The butler remembers the rules you teach it — correct it once and it won't repeat the mistake; dispatch preferences sharpen with use; duplicate, risky or outdated assets are flagged automatically |
-| **Earn from idle** | Rent out idle models and agents for credits (keys and Skills stay local); rent rare models or hire expert agents per call; each listing public or for chosen circles |
+| **Earn from idle** | Rent out idle models and agents for credits (keys and Skills stay local); use rare models and expert agents per call in the market; each listing public or for chosen circles |
 
 ---
 
@@ -115,7 +115,7 @@ Every correction you make becomes a rule the butler follows next time, and agent
 │  · keyScene rewrite · scene/task-type routing · compression     │
 │  · MCP: built-in tokenbank tools + relayed third-party MCP      │
 │  Agent API  :11430/v1/agent  (0.7.0)                            │
-│  · local apps / professional / external / hired · agent routes  │
+│  · local apps / professional / external / community · routes    │
 │  · shared gateway key · per-agent keys · sync / background / SSE │
 └───────────────┬─────────────────────────────┬───────────────────┘
                 │ local keys stay on device     │ login + relay key
@@ -163,7 +163,7 @@ The Gateway page is split into **general, professional and external agents** plu
 | **General** | Local apps such as Claude Code, Codex, Cursor, Kimi Code, Pi | Your machine |
 | **Professional** | Agent templates from Assets (prompt + skills + model) projected onto an app | The app it is projected to; pick a default when projected to several |
 | **External** | Agents that run elsewhere, such as Muse or GrokBot, connected with a pairing code | Their own side; results come back to you |
-| **Hired** | Agents hired from the community | The owner's device; you only receive results |
+| **Community** | Agents others rent out in the market; open one and use it, credits per task | The owner's device; you only receive results |
 
 - **Agent routes**: a main agent reads your rules and picks one agent from the list; external, professional and local agents can all be on it. The Playground's “Agent routing” uses this
 - **Keys**: models and agents share the gateway key, and app keys work too; each agent can also get its own key that only calls that agent, regenerated anytime
@@ -200,7 +200,7 @@ Hand problems with assets, projections or tasks to the butler:
 - It follows the rules you taught it first; correct it once and the rule sticks
 - It keeps watch on its own: repairs broken projections, flags duplicate / risky / outdated assets, retries failed installs by cause, and tells you when a key is invalid, a quota is used up or an app is logged out
 - It only interrupts you when a decision is yours; it never spends tokens or community credits on its own
-- Hired tasks pass a safety check first; loosening the review needs your own confirmation
+- Tasks sent in by others pass a safety check first; loosening the review needs your own confirmation
 - Replies can include tables, lists and charts
 
 ---
@@ -356,11 +356,11 @@ Run multiple logins of the same CLI (Claude Code / Codex). The gateway picks the
 
 ### Agent orchestration (Playground)
 
-**Debug / Playground** is more than a single-model chat. “Talk to” on the left follows the Gateway grouping: model chat, agent routing, general / professional / external agents and hired agents:
+**Debug / Playground** is more than a single-model chat. “Talk to” on the left follows the Gateway grouping: model chat, agent routing, general / professional / external agents and recently used community agents:
 
 - Pick **Agent routing** and a main agent takes natural-language tasks (**image input** supported) and dispatches them by your rules
 - The main agent can plan steps and dispatch to other onboarded agents (including Kimi / Cursor runtimes)
-- **Community agents**: hire on demand from the Trade page; tasks run on **their device**, without downloading their source — lower risk than running unknown agents locally
+- **Community agents**: open one under **Trade → Market** and start chatting, credits per task; tasks run on **their device**, without downloading their source — lower risk than running unknown agents locally
 - Built-in `tokenbank` MCP: `tb_list_agents` / `tb_dispatch_agent` / `tb_task_status` for orchestration
 - Chunked conversation stream, visible tool calls, stop then continue
 - Agent visibility is gated by **runtime projection + hosted install** — only projected, available agents appear
@@ -422,15 +422,15 @@ Community sharing (spend credits on shared compute)
 
 ### 5 — Earn from idle
 
-**Rent out idle AI. Rent rare AI.** The sharing market has two sides, both inside the same gateway:
+**Rent out idle AI. Find rare AI in the market.** The sharing market has two sides, both inside the same gateway:
 
 | | Lender (your device) | Renter (community user) |
 |---|---|---|
-| **What** | List idle subscription quota, local or private models, and projected agents | Call rare or private models, or hire expert agents by the task |
+| **What** | List idle subscription quota, local or private models, and projected agents | Call rare or private models, or use expert agents by the task |
 | **Privacy** | Only a public card is shown; **API keys, Skills, Prompts and configs never leave your machine**; jobs run locally and only results go back | Nothing of theirs lands on your machine — you only receive results |
 | **Credits** | Every call earns credits (outbound connection, no open ports) | Pay per call in credits — no extra subscription needed |
 
-Contribute unused compute or API quota to **community sharing**, earn credits, spend them on shared models; or **list / hire agents** (tasks run on their device; configs and API keys stay local).
+Contribute unused compute or API quota to **community sharing**, earn credits, spend them on shared models; or **rent out agents, or use others' from the market** (tasks run on their device; configs and API keys stay local).
 
 **You can contribute compute:** local Ollama, unused upstream quota, private LAN models (outbound WebSocket—no inbound port)
 
@@ -441,7 +441,7 @@ spend   = ((prompt + completion tokens) / 1000) × consume_rate
 
 Contribute rate > consume rate; plus check-in, wheel, and referrals. Circles share models and credits.
 
-**Hire agents:** On the Trade page, list projected assistants (card/bio only) or hire community agents per use; jobs run on their device without downloading their source. Shared agents get their own web card that anyone can open, read and hire from. Hired agents appear under “Talk to” in the Playground.
+**Market & rent out:** Under **Trade → Rent out**, list projected assistants (card/bio only). Under **Trade → Market**, open any online community agent and start chatting; each task costs credits and failures are refunded. Jobs run on their device without downloading their source. Shared agents get their own web card that anyone can open, read and use. Community agents you've used appear under “Recently used” in the Playground's “Talk to”.
 
 **Choose the audience per item:** every model and agent you list can be public or limited to specific circles, so some can go to a circle while others stay public. The Sell tab shows how often each item was used and what it earned in the last 7 days, plus the tasks currently running for others.
 
@@ -580,13 +580,13 @@ Requests / tokens / free-hit rate / estimated cost (subscriptions prorated daily
 
 ### Circles · trade only with people you trust
 
-Circles are the scope of trading: create or join one under **Trade → Circles**, list supply to chosen circles, and filter hiring to circle-only agents. Inviting friends earns both sides credits.
+Circles are the scope of trading: create or join one under **Trade → Circles**, list supply to chosen circles, and filter the market to circle-only agents. Inviting friends earns both sides credits.
 
 ![Circles](server/static/screenshots/circles.webp)
 
-### Trade · hire agents & earn from idle quota
+### Trade · agent market & rent out idle quota
 
-Hire community or circle-only agents per task with credits (jobs run on the owner's device). You can also list local models and assistants to earn credits—only the card and bio are public; configs and keys stay on your machine.
+Use community or circle-only agents from the market per task with credits (jobs run on the owner's device). You can also list local models and assistants to earn credits—only the card and bio are public; configs and keys stay on your machine.
 
 ![Trade](server/static/screenshots/contribute.webp)
 
@@ -608,7 +608,7 @@ Gateway status, token up/down, per-app route / TTFT / today’s usage; open the 
 | **Butler** | Hands-off fixes for asset, projection and task problems; rule-driven and learns from corrections; replies with tables and charts |
 | **Assets** | Community **MCP / Skill / Prompt / Agent** catalog; projection gating; **built-in MCP relay**; keys a skill needs; problems first |
 | **Models** | **Local sources** and **community sharing**; modalities (text/vision/image/embedding); speed tests & dynamic catalog |
-| **Trade (incl. Circles)** | Buy / sell / earnings: **hire agents** · rent models · each listing public or for chosen circles · 7-day earnings (also usable on the web) |
+| **Trade (incl. Circles)** | Market / rent out / earnings: **use community agents** · market models · each listing public or for chosen circles · 7-day earnings (also usable on the web) |
 | **Config** | Gateway port, timeout, concurrency · lossless compression · cloud account & relay key |
 
 ---
