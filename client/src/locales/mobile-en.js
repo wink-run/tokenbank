@@ -15,6 +15,7 @@ export default {
   'mobile.work.desc.resources': 'Skills, prompts, MCP and agent templates',
   'mobile.work.desc.contribute': 'Market, rent out, earnings',
   'mobile.work.desc.dashboard': 'Usage and spend',
+  'mobile.work.desc.guardian': 'Tell it when assets, projections or tasks go wrong',
   'mobile.work.guideTitle': 'Connect your own backend to open the workbench',
   'mobile.work.guideDesc': 'The workbench is the web app of your own backend: model gateway, assets, trades and reports. Sign in, then tap one of your account’s devices below to connect.',
   'mobile.work.signedOutTitle': 'Your workbench, on your phone',

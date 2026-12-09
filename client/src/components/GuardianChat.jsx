@@ -119,7 +119,7 @@ export default function GuardianChat() {
   return (
     <div className="flex flex-col h-full w-full max-w-[720px] mx-auto px-4 py-4">
       <header className="flex items-center gap-2 pb-3">
-        <h1 className="text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('guardian.chat.title')}</h1>
+        <h1 className="tb-page-title text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('guardian.chat.title')}</h1>
         <button type="button" onClick={changeRuntime}
           className="ml-auto text-xs text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 px-1 py-2">
           {cur ? t('guardian.chat.poweredBy', { name: cur.label }) : t('guardian.chat.noRuntime')} · <span className="text-blue-600 dark:text-blue-400">{t('guardian.chat.change')}</span>

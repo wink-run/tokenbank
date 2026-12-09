@@ -15,6 +15,7 @@ export default {
   'mobile.work.desc.resources': '技能、提示词、MCP 和智能体模板',
   'mobile.work.desc.contribute': '市场、出租和收支',
   'mobile.work.desc.dashboard': '用量和花费',
+  'mobile.work.desc.guardian': '资产、投射和任务出了问题，跟它说一声',
   'mobile.work.guideTitle': '绑定你自己的后端，打开工作台',
   'mobile.work.guideDesc': '工作台就是你部署的后端网页版：模型网关、资产、交易和盘点都在这里。登录后在下面点一下账号下的设备就能连上。',
   'mobile.work.signedOutTitle': '在手机上用你的工作台',

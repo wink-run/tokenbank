@@ -1,5 +1,5 @@
 // iOS App 的工作台：不用 Docker 网页版的左侧抽屉。
-// 首页是分组列表（网关状态 + 模型 / 资产 / 交易 / 盘点），点进去全屏，顶上一条返回栏。
+// 首页是分组列表（网关状态 + 模型 / 资产 / 交易 / 盘点 / 智能管家），点进去全屏，顶上一条返回栏。
 // 游乐场不在这里：对话统一走「智能体」栏。
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -14,6 +14,7 @@ export const WORK_PAGES = [
   { to: '/resources', labelKey: 'nav.resources', descKey: 'mobile.work.desc.resources', color: 'bg-amber-500', glyph: 'M6 3h9l3 3v15H6zM9 11h6M9 15h6' },
   { to: '/contribute', labelKey: 'nav.contribute', descKey: 'mobile.work.desc.contribute', color: 'bg-green-500', glyph: 'M12 3v18M16.5 6H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7' },
   { to: '/dashboard', labelKey: 'nav.dashboard', descKey: 'mobile.work.desc.dashboard', color: 'bg-rose-500', glyph: 'M5 20V12M12 20V5M19 20v-9' },
+  { to: '/guardian', labelKey: 'guardian.title', descKey: 'mobile.work.desc.guardian', color: 'bg-indigo-500', glyph: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z' },
 ];
 
 /** 当前页在工作台里叫什么：返回栏的标题 */
