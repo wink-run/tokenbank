@@ -1202,13 +1202,10 @@ function callScore(a) {
   return Math.log10(1 + callCount(a)) * (Number.isFinite(rate) ? rate : 0.9);
 }
 
-/** 「调用 120 次 · 成功 96%」 */
-function statsLine(a, t) {
+/** 「成功 96%」：调用够多才有成功率，没有就空 */
+function rateText(a, t) {
   const rate = Number(a?.success_rate);
-  const calls = t('contribute.hiresN', { n: callCount(a) });
-  return Number.isFinite(rate) && a?.success_rate != null
-    ? `${calls} · ${t('contribute.successRate', { n: Math.round(rate * 100) })}`
-    : calls;
+  return a?.success_rate != null && Number.isFinite(rate) ? t('contribute.successRate', { n: Math.round(rate * 100) }) : '';
 }
 
 /** 社区智能体市场：浏览在线名片 → 点开就在游乐场里对话，按次扣积分。没有「雇佣」这一步 */
@@ -1623,7 +1620,12 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
                     </div>
                     <div className="hidden md:block text-[11px] tabular-nums text-zinc-600 dark:text-zinc-300">
                       {calls > 0
-                        ? <span>{statsLine(a, t)}</span>
+                        ? (
+                          <div className="leading-tight">
+                            <div className="whitespace-nowrap">{t('contribute.hiresN', { n: calls })}</div>
+                            {rateText(a, t) && <div className="whitespace-nowrap text-[10px] text-zinc-400">{rateText(a, t)}</div>}
+                          </div>
+                        )
                         : <span className="text-[10px] px-1.5 py-px rounded bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300">{t('contribute.newListing')}</span>}
                     </div>
                     <div className="hidden md:flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
@@ -1656,6 +1658,9 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
                 {selectedRecent && (
                   <span className="text-[10px] px-1.5 py-px rounded font-medium bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300">{t('contribute.hiredBadge')}</span>
                 )}
+                {selectedRow && rateText(selectedRow, t) && (
+                  <span className="text-[10px] px-1.5 py-px rounded font-medium bg-green-50 dark:bg-green-950/40 text-green-700 dark:text-green-300">{rateText(selectedRow, t)}</span>
+                )}
                 {selectedRow && (selectedRow.visibility || 'public') !== 'public' && (
                   <span className="text-[10px] px-1.5 py-px rounded font-medium bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300">
                     ◎ {(selectedRow.circle_ids || []).map(circleName).filter(Boolean).join('、') || t('contribute.scope.circleTag')}
@@ -1667,7 +1672,7 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
             stats={[
               [t('contribute.col.runtime'), selected.runtime ? runtimeLabel(selected.runtime) : '—'],
               [t('contribute.col.cost'), credits != null ? t('contribute.creditsN', { n: credits }) : '—'],
-              [t('contribute.col.popularity'), selectedRow && callCount(selectedRow) > 0 ? statsLine(selectedRow, t) : t('contribute.newListing')],
+              [t('contribute.col.popularity'), selectedRow && callCount(selectedRow) > 0 ? t('contribute.hiresN', { n: callCount(selectedRow) }) : t('contribute.newListing')],
             ]}
             onClose={() => setSelected(null)}
             closeLabel={t('circles.inviteClose')}
