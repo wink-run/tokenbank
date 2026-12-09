@@ -170,6 +170,7 @@ const agent = {
   teamView: (id) => invoke('agent:teamView', id),
   routesSave: (route) => invoke('agent:routesSave', route),
   routesRemove: (id) => invoke('agent:routesRemove', id),
+  routesRecentCommunity: call0('agent:routesRecentCommunity'),
   harnesses: call0('agent:harnesses'),
   externalList: call0('agent:externalList'),
   externalPair: call0('agent:externalPair'),

@@ -66,13 +66,13 @@ test('协作区留言、子任务提示里带上团队号', () => {
   assert.match(team.childPromptSuffix('root1'), /tb_notes\(team="root1"\)/);
 });
 
-test('预算：派到上限就拒绝，雇佣单独计数', () => {
-  routes.save({ id: 'agent-router-t2', name: 't2', budget: { maxDispatches: 2, maxHires: 1 } });
+test('预算：派到上限就拒绝，社区智能体单独计数', () => {
+  routes.save({ id: 'agent-router-t2', name: 't2', budget: { maxDispatches: 2, maxCommunityCalls: 1 } });
   addTask('root2', {});
   team.onRouteTask(fakeExecutor(), 'root2', { prompt: 'p', options: { agentRouteId: 'agent-router-t2' } });
   team.checkBudget('root2', 'community:a@x');
   team.noteDispatch('root2', { taskId: 'h1', agentId: 'community:a@x' });
-  assert.throws(() => team.checkBudget('root2', 'community:b@y'), /雇了 1 次/);
+  assert.throws(() => team.checkBudget('root2', 'community:b@y'), /调用了 1 次社区智能体.*停下来/);
   team.checkBudget('root2', 'codex');
   team.noteDispatch('root2', { taskId: 'd2', agentId: 'codex' });
   assert.throws(() => team.checkBudget('root2', 'codex'), /派了 2 次/);

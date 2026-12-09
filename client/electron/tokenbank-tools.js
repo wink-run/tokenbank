@@ -69,7 +69,7 @@ const TOOLS = [
   {
     name: 'tb_list_agents',
     level: 'read',
-    description: '用户问有哪些智能体能用、能把活交给谁时用这个：列出能接任务的智能体，本机的、我其他设备上的、雇来的社区智能体，和本机命令行工具（Claude Code、Codex 等）。',
+    description: '用户问有哪些智能体能用、能把活交给谁时用这个：列出能接任务的智能体，本机的、我其他设备上的、最近用过的社区智能体，和本机命令行工具（Claude Code、Codex 等）。',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -129,6 +129,19 @@ const TOOLS = [
         detail: { type: 'boolean', description: 'true 给完整结果；默认只给摘要和产出清单' },
       },
       required: ['ids'],
+    },
+  },
+  {
+    name: 'tb_search_community_agents',
+    level: 'operate',
+    description: '智能体路由打开了「市场检索」时用：名单里没有合适的，按任务要点在社区市场里搜在线的智能体（按路由设的成功率、范围、排除作者筛）。只能派给这批任务里搜到的，每次调用扣积分。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '任务要点，几个关键词，比如「PPT 汇报」「合同 审阅」' },
+        limit: { type: 'integer', description: '最多要几个候选，不超过路由设的上限' },
+      },
+      required: ['query'],
     },
   },
   {
@@ -492,23 +505,108 @@ function executor() {
   return require('./agent-executor');
 }
 
-/** 能派的目标：本机智能体 + 我其他设备上的；走智能体路由时只留这条路由允许的 */
-async function dispatchTargets(routeId = '') {
+/** 市场检索搜到的记在哪：这批路由任务（团队），没有团队就记在派活方的任务上 */
+function foundKey(ctx = {}) {
+  const d = ctx.dispatch || {};
+  try {
+    const teamId = require('./agent-team').teamOf(d.parentTaskId);
+    if (teamId) return `team:${teamId}`;
+  } catch { /* 没有任务库 */ }
+  return d.parentTaskId ? `task:${d.parentTaskId}` : (ctx.clientId ? `client:${ctx.clientId}` : '');
+}
+
+/** 最近用过的社区智能体（本机任务记录 + 雇佣名单） */
+function recentCommunity() {
+  const routes = require('./agent-routes');
+  let db = null;
+  try { db = executor()._getDb(); } catch { /* 任务库没打开 */ }
+  try {
+    return require('./community-recent').recentCommunityAgents({ db, days: routes.RECENT_DAYS, max: routes.RECENT_MAX });
+  } catch { return []; }
+}
+
+/**
+ * 能派的目标：本机智能体 + 我其他设备上的；走智能体路由时只留这条路由允许的。
+ * 路由里的社区智能体：默认最近用过的；打开市场检索时再加本批搜到的
+ */
+async function dispatchTargets(routeId = '', ctx = {}) {
   const ex = executor();
   const all = await (typeof ex.listDispatchTargets === 'function' ? ex.listDispatchTargets() : ex.listAvailableAgents());
   if (!routeId) return all;
   const routes = require('./agent-routes');
   const route = routes.get(routeId);
-  return route ? routes.filterAgents(route, all) : all;
+  if (!route) return all;
+  const own = (all || []).filter((a) => !routes.isCommunity(a));
+  if (routes.scopeOf(route) === 'mine') return routes.filterAgents(route, own);
+  const recent = recentCommunity();
+  const found = routes.scopeOf(route) === 'market' ? routes.foundEntries(foundKey(ctx)) : [];
+  const community = [...recent];
+  for (const e of found) if (!community.some((x) => x.id === e.id)) community.push(e);
+  return routes.filterAgents(route, [...own, ...community], {
+    recent: new Set(recent.map((a) => a.id)),
+    found: new Set(found.map((a) => a.id)),
+  });
 }
 
-/** 路由名单之外的不派（尤其是没打开开关的雇来的社区智能体，会扣积分） */
-async function checkRoute(agentId, routeId) {
+/** 路由名单之外的不派（社区智能体会扣积分：没用过的、没搜到的都不行） */
+async function checkRoute(agentId, routeId, ctx = {}) {
   if (!routeId) return;
   const routes = require('./agent-routes');
   const route = routes.get(routeId);
-  if (route && !routes.canDispatchTo(route, agentId, await dispatchTargets())) {
-    throw new Error(`「${route.name}」的名单里没有 ${agentId}，只能派给 tb_list_agents 列出的智能体`);
+  if (!route) return;
+  let id = agentId;
+  if (String(agentId || '').startsWith('community:')) {
+    try { id = require('./community-recent').canonicalId(agentId) || agentId; } catch { /* 原样比 */ }
+  }
+  const targets = await dispatchTargets(routeId, ctx);
+  if (!targets.some((a) => a.id === id || a.id === agentId)) {
+    const hint = routes.scopeOf(route) === 'market' && String(agentId || '').startsWith('community:')
+      ? '社区智能体要先用 tb_search_community_agents 搜到才能派' : '只能派给 tb_list_agents 列出的智能体';
+    throw new Error(`「${route.name}」的名单里没有 ${agentId}，${hint}`);
+  }
+}
+
+/** 路由打开市场检索时：按任务要点搜社区智能体，搜到的记进这批任务，之后才能派 */
+async function searchCommunityAgents(args, ctx) {
+  const routeId = (ctx.dispatch || {}).agentRouteId || '';
+  const routes = require('./agent-routes');
+  const route = routeId ? routes.get(routeId) : null;
+  if (!route) return textResult('只有走智能体路由派活时才能在市场里搜社区智能体', true);
+  if (routes.scopeOf(route) !== 'market') {
+    return textResult(`「${route.name}」没有打开市场检索，只能派给 tb_list_agents 列出的智能体。需要的话请用户在路由设置里打开`, true);
+  }
+  const query = String(args.query || '').trim();
+  if (!query) return textResult('缺少 query', true);
+  try {
+    const client = require('./community-agent-client');
+    const { agents, credits_per_task: price } = await client.listOnlineCommunityAgents();
+    const { makeCommunityAgentId } = require('./hired-community-agents');
+    const hits = routes.searchMarket(route, agents, { query, limit: args.limit, makeId: makeCommunityAgentId });
+    if (!hits.length) return textResult(`市场里没搜到符合「${route.name}」条件的在线智能体（关键词：${query}）。换个关键词，或按路由规则自己完成`);
+    const entries = hits.map((h) => ({
+      id: h.id,
+      name: h.card.display_name || h.card.name || h.card.id,
+      type: 'community',
+      custom: true,
+      community: true,
+      assistantId: h.card.id,
+      owner: h.owner || null,
+      runtimeName: 'remote',
+      description: String(h.card.description || '').slice(0, 200),
+      capabilities: ['chat', 'community'],
+      status: 'active',
+    }));
+    routes.rememberFound(foundKey(ctx), entries);
+    const each = Number(price) > 0 ? `${price} 积分` : '按次扣积分';
+    const lines = hits.map((h, i) => {
+      const e = entries[i];
+      const rate = Number(h.card.success_rate);
+      const stat = Number.isFinite(rate) ? ` · 成功率 ${Math.round(rate <= 1 ? rate * 100 : rate)}%` : '';
+      return `- ${e.id}: ${e.name}${h.owner ? `（@${h.owner}）` : ''}${stat}${e.description ? ` — ${e.description}` : ''}`;
+    });
+    return textResult(`搜到 ${hits.length} 个在线的社区智能体（在对方设备上做，每次 ${each}，失败退回）：\n${lines.join('\n')}\n挑最对口的一个用 tb_dispatch_agent 派活；都不合适就别派。`);
+  } catch (e) {
+    return textResult(`市场检索失败：${e.message}`, true);
   }
 }
 
@@ -529,7 +627,7 @@ const KIND_TEXT = { assistant: '本机智能体', community: '社区智能体（
 
 async function listAgents(ctx) {
   const routeId = (ctx.dispatch || {}).agentRouteId || '';
-  const agents = await dispatchTargets(routeId);
+  const agents = await dispatchTargets(routeId, ctx);
   const rank = (t) => (t === 'assistant' ? 0 : t === 'community' ? 1 : t === 'mine' ? 2 : 3);
   // 智能管家只在游乐场回答 Token Bank 自己的问题，不接派发的子任务
   const sorted = [...(agents || [])].filter((a) => a && a.id && !a.guardian).sort((a, b) =>
@@ -561,7 +659,7 @@ async function dispatchAgent(args, ctx) {
   if (!agentId || !prompt) return textResult('缺少 agent_id 或 prompt', true);
   if (ctx.selfAgentId && agentId === ctx.selfAgentId) return textResult('不能把任务派给你自己', true);
   try {
-    await checkRoute(agentId, (ctx.dispatch || {}).agentRouteId);
+    await checkRoute(agentId, (ctx.dispatch || {}).agentRouteId, ctx);
     // 走智能体路由的一批任务：查预算、给子任务补一句协作区、派出后记进计划
     const team = require('./agent-team');
     const teamId = team.teamOf((ctx.dispatch || {}).parentTaskId);
@@ -647,6 +745,12 @@ async function hireCommunityAgent(args, ctx) {
   const assistantId = String(args.assistant_id || '').trim();
   if (!assistantId) return textResult('缺少 assistant_id', true);
   try {
+    // 走路由时先核对名单再雇：雇了就算「最近用过」，不能靠雇来绕过路由的范围
+    const routeId = (ctx.dispatch || {}).agentRouteId;
+    if (routeId) {
+      const h = require('./hired-community-agents');
+      await checkRoute(h.makeCommunityAgentId(assistantId, args.owner), routeId, ctx);
+    }
     const entry = require('./hired-community-agents').hire({
       assistant_id: assistantId,
       owner: args.owner,
@@ -656,7 +760,7 @@ async function hireCommunityAgent(args, ctx) {
     });
     const prompt = String(args.prompt || '').trim();
     if (!prompt) return textResult(`已雇佣：${entry.id}（${entry.display_name}）。用 tb_dispatch_agent 派活。`);
-    await checkRoute(entry.id, (ctx.dispatch || {}).agentRouteId);
+    await checkRoute(entry.id, (ctx.dispatch || {}).agentRouteId, ctx);
     const team = require('./agent-team');
     const teamId = team.teamOf((ctx.dispatch || {}).parentTaskId);
     if (teamId) { team.checkBudget(teamId, entry.id); team.noteDispatch(teamId, { taskId: null, agentId: entry.id }); }
@@ -1305,6 +1409,7 @@ async function runTool(name, a, ctx) {
     case 'tb_task_status': return taskStatus(a);
     case 'tb_plan': return planTool(a, ctx);
     case 'tb_notes': return notesTool(a, ctx);
+    case 'tb_search_community_agents': return searchCommunityAgents(a, ctx);
     case 'tb_hire_community_agent':
       if (ctx.selfAgentId && String(a.assistant_id || '') === ctx.selfAgentId) return textResult('不能雇你自己', true);
       return hireCommunityAgent(a, ctx);

@@ -310,8 +310,13 @@ function checkBudget(teamId, agentId) {
   if (b.maxDispatches > 0 && (team.counts?.dispatch || 0) >= b.maxDispatches) {
     throw new Error(`这批任务已经派了 ${team.counts.dispatch} 次，到了路由设的上限 ${b.maxDispatches}：剩下的请自己完成或收尾汇总`);
   }
-  if (hire && b.maxHires > 0 && (team.counts?.hire || 0) >= b.maxHires) {
-    throw new Error(`这批任务已经雇了 ${team.counts.hire} 次社区智能体，到了路由设的上限 ${b.maxHires}`);
+  // 旧路由存的是 maxHires
+  const maxCommunity = b.maxCommunityCalls ?? b.maxHires ?? 0;
+  if (hire && maxCommunity > 0 && (team.counts?.hire || 0) >= maxCommunity) {
+    const head = `这批任务已经调用了 ${team.counts.hire} 次社区智能体，到了路由设的上限 ${maxCommunity}`;
+    throw new Error(b.onCommunityLimit === 'self'
+      ? `${head}：剩下的请派给自己的智能体或自己完成，不要再用社区智能体`
+      : `${head}：先停下来，把已经做完的部分和还需要多少次告诉用户，等用户决定要不要继续花积分`);
   }
 }
 

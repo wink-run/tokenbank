@@ -250,6 +250,16 @@ function registerAgentHandlers() {
     try { return { success: true, route: require('./agent-routes').save(route) }; }
     catch (error) { return { success: false, error: error.message }; }
   });
+  // 路由「可以派给」里显示的最近用过的社区智能体（本机任务记录 + 雇佣名单）
+  ipcMain.handle('agent:routesRecentCommunity', async () => {
+    try {
+      const routes = require('./agent-routes');
+      let db = null;
+      try { db = agentExecutor._getDb(); } catch { /* 任务库没打开 */ }
+      const list = require('./community-recent').recentCommunityAgents({ db, days: routes.RECENT_DAYS, max: routes.RECENT_MAX });
+      return { success: true, agents: list.map((a) => ({ id: a.id, name: a.name, owner: a.owner || null, lastUsedAt: a.lastUsedAt || 0 })) };
+    } catch (error) { return { success: false, error: error.message, agents: [] }; }
+  });
   ipcMain.handle('agent:routesRemove', async (_event, id) => {
     try { return { success: true, removed: require('./agent-routes').remove(String(id || '')) }; }
     catch (error) { return { success: false, error: error.message }; }

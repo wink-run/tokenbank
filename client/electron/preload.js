@@ -84,6 +84,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     teamView: (id) => ipcRenderer.invoke('agent:teamView', id),
     routesSave: (route) => ipcRenderer.invoke('agent:routesSave', route),
     routesRemove: (id) => ipcRenderer.invoke('agent:routesRemove', id),
+    routesRecentCommunity: () => ipcRenderer.invoke('agent:routesRecentCommunity'),
     harnesses: () => ipcRenderer.invoke('agent:harnesses'),
     externalList: () => ipcRenderer.invoke('agent:externalList'),
     externalPair: () => ipcRenderer.invoke('agent:externalPair'),

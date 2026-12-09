@@ -1399,7 +1399,19 @@ function RouteEditor({ route, agents, onSave, onCancel, t }) {
   const [draft, setDraft] = useState('');
   const [all, setAll] = useState(!Array.isArray(route.candidates));
   const [picked, setPicked] = useState(new Set(route.candidates || []));
-  const [allowHired, setAllowHired] = useState(!!route.allowHired);
+  // 社区智能体（按次扣积分）：mine 不派 / recent 最近用过的（默认）/ market 再加市场检索
+  const [scope, setScope] = useState(route.communityScope || (route.allowHired === false ? 'mine' : 'recent'));
+  const [exclude, setExclude] = useState(new Set(route.communityExclude || []));
+  const [recent, setRecent] = useState([]);
+  const [minRate, setMinRate] = useState(route.market?.minSuccessRate ?? 90);
+  const [circlesOnly, setCirclesOnly] = useState(!!route.market?.circlesOnly);
+  const [maxResults, setMaxResults] = useState(route.market?.maxResults || 3);
+  const [excludeOwners, setExcludeOwners] = useState((route.market?.excludeOwners || []).map(o => `@${o}`).join(', '));
+  useEffect(() => {
+    let alive = true;
+    agentApi().routesRecentCommunity?.().then((r) => { if (alive && r?.success) setRecent(r.agents || []); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
   const [whenNone, setWhenNone] = useState(route.whenNone || 'self');
   // 验收：命令 或 审查智能体（二选一），不过最多返工几次；预算：最多派几次、雇几次（0 = 不限）
   const [verifyKind, setVerifyKind] = useState(route.verify?.command ? 'command' : (route.verify?.reviewer ? 'reviewer' : 'none'));
@@ -1407,7 +1419,8 @@ function RouteEditor({ route, agents, onSave, onCancel, t }) {
   const [reviewer, setReviewer] = useState(route.verify?.reviewer || '');
   const [maxRework, setMaxRework] = useState(route.verify?.maxRework ?? 1);
   const [maxDispatches, setMaxDispatches] = useState(route.budget?.maxDispatches || 0);
-  const [maxHires, setMaxHires] = useState(route.budget?.maxHires || 0);
+  const [maxCommunity, setMaxCommunity] = useState(route.budget?.maxCommunityCalls ?? route.budget?.maxHires ?? 5);
+  const [onLimit, setOnLimit] = useState(route.budget?.onCommunityLimit || 'ask');
   const [saving, setSaving] = useState(false);
   const pickable = agents.filter(a => a && !a.guardian && a.id !== 'assistant:tb-guardian' && a.type !== 'community' && !(a.type === 'cli' && a.installed === false));
   const kindOf = (a) => (a.type === 'assistant' ? t('gw2.kind.pro') : a.type === 'external' ? t('gw2.kind.ext') : t('gw2.kind.app'));
@@ -1416,13 +1429,16 @@ function RouteEditor({ route, agents, onSave, onCancel, t }) {
     setSaving(true);
     try {
       await onSave({
-        ...route, name: name.trim() || route.name, mainAgentId, rules, candidates: all ? null : [...picked], allowHired, whenNone,
+        ...route, name: name.trim() || route.name, mainAgentId, rules, candidates: all ? null : [...picked], whenNone,
+        communityScope: scope,
+        communityExclude: [...exclude],
+        market: { minSuccessRate: Number(minRate) || 0, circlesOnly, maxResults: Number(maxResults) || 3, excludeOwners },
         verify: {
           command: verifyKind === 'command' ? verifyCmd.trim() : '',
           reviewer: verifyKind === 'reviewer' ? reviewer : '',
           maxRework: Number(maxRework) || 0,
         },
-        budget: { maxDispatches: Number(maxDispatches) || 0, maxHires: Number(maxHires) || 0 },
+        budget: { maxDispatches: Number(maxDispatches) || 0, maxCommunityCalls: Number(maxCommunity) || 0, onCommunityLimit: onLimit },
       });
     } finally { setSaving(false); }
   };
@@ -1483,10 +1499,55 @@ function RouteEditor({ route, agents, onSave, onCancel, t }) {
             })}
           </div>
         )}
-        <label className="flex items-center gap-2 min-h-[44px] md:min-h-[28px]">
-          <input type="checkbox" className="w-[18px] h-[18px] md:w-4 md:h-4" checked={allowHired} onChange={e => setAllowHired(e.target.checked)} />
-          {t('gw2.route.hired')} <span className="text-amber-700 dark:text-amber-400">{t('gw2.route.hiredCost')}</span>
-        </label>
+        <div className="space-y-1.5 pt-1">
+          <span className="text-zinc-500">{t('gw2.route.community')} <span className="text-amber-700 dark:text-amber-400">{t('gw2.route.hiredCost')}</span></span>
+          {['mine', 'recent', 'market'].map(k => (
+            <label key={k} className={`flex items-start gap-2 min-h-[44px] md:min-h-[28px] px-2.5 py-2 rounded-lg border ${scope === k ? 'border-blue-300 bg-blue-50 dark:border-blue-800 dark:bg-blue-950/30' : 'border-zinc-200 dark:border-zinc-700'}`}>
+              <input type="radio" className="mt-0.5 w-[18px] h-[18px] md:w-4 md:h-4" checked={scope === k} onChange={() => setScope(k)} />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-zinc-800 dark:text-zinc-100">{t(`gw2.route.scope_${k}`)}</span>
+                <span className="text-zinc-500">{t(`gw2.route.scope_${k}Hint`)}</span>
+              </span>
+            </label>
+          ))}
+          {scope !== 'mine' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-zinc-500">{t('gw2.route.recentList')}</span>
+              {recent.length ? recent.map(a => {
+                const off = exclude.has(a.id);
+                return (
+                  <button key={a.id} type="button" title={a.id}
+                    aria-pressed={!off}
+                    onClick={() => { const n = new Set(exclude); if (off) n.delete(a.id); else n.add(a.id); setExclude(n); }}
+                    className={`inline-flex items-center gap-1 min-h-[44px] md:min-h-[28px] px-2.5 rounded-full border ${off ? 'border-zinc-200 dark:border-zinc-700 text-zinc-400 line-through' : 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-200'}`}>
+                    {a.name}{a.owner ? ` @${a.owner}` : ''}
+                  </button>
+                );
+              }) : <span className="text-zinc-400">{t('gw2.route.recentNone')}</span>}
+            </div>
+          )}
+          {scope === 'market' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 p-2.5 rounded-lg border border-blue-100 dark:border-blue-900/40">
+              <label className="flex flex-col gap-1 text-zinc-500">{t('gw2.route.minRate')}
+                <select value={minRate} onChange={e => setMinRate(Number(e.target.value))} className="min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm md:text-xs text-zinc-900 dark:text-zinc-100">
+                  {[90, 80, 0].map(v => <option key={v} value={v}>{v ? `${v}%` : t('gw2.route.noLimit')}</option>)}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-zinc-500">{t('gw2.route.searchIn')}
+                <select value={circlesOnly ? 'circles' : 'all'} onChange={e => setCirclesOnly(e.target.value === 'circles')} className="min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm md:text-xs text-zinc-900 dark:text-zinc-100">
+                  <option value="all">{t('gw2.route.searchAll')}</option>
+                  <option value="circles">{t('gw2.route.searchCircles')}</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-zinc-500">{t('gw2.route.maxResults')}
+                <input type="number" min={1} max={5} value={maxResults} onChange={e => setMaxResults(e.target.value)} className="w-24 min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm md:text-xs text-zinc-900 dark:text-zinc-100" />
+              </label>
+              <label className="flex flex-col gap-1 text-zinc-500">{t('gw2.route.excludeOwners')}
+                <input value={excludeOwners} onChange={e => setExcludeOwners(e.target.value)} placeholder="@ada, @leo" className="min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm md:text-xs text-zinc-900 dark:text-zinc-100" />
+              </label>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-col md:flex-row md:items-center gap-1 md:gap-3 text-zinc-700 dark:text-zinc-200">
@@ -1527,8 +1588,14 @@ function RouteEditor({ route, agents, onSave, onCancel, t }) {
           <label className="flex items-center gap-2">{t('gw2.route.maxDispatches')}
             <input type="number" min={0} max={500} value={maxDispatches} onChange={e => setMaxDispatches(e.target.value)} className="w-20 min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm md:text-xs text-zinc-900 dark:text-zinc-100" />
           </label>
-          <label className="flex items-center gap-2">{t('gw2.route.maxHires')}
-            <input type="number" min={0} max={500} value={maxHires} onChange={e => setMaxHires(e.target.value)} className="w-20 min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm md:text-xs text-zinc-900 dark:text-zinc-100" />
+          <label className="flex items-center gap-2">{t('gw2.route.maxCommunity')}
+            <input type="number" min={0} max={500} value={maxCommunity} onChange={e => setMaxCommunity(e.target.value)} className="w-20 min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm md:text-xs text-zinc-900 dark:text-zinc-100" />
+          </label>
+          <label className="flex items-center gap-2">{t('gw2.route.onLimit')}
+            <select value={onLimit} onChange={e => setOnLimit(e.target.value)} className="min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm md:text-xs text-zinc-900 dark:text-zinc-100">
+              <option value="ask">{t('gw2.route.onLimitAsk')}</option>
+              <option value="self">{t('gw2.route.onLimitSelf')}</option>
+            </select>
           </label>
         </div>
       </div>
@@ -1734,7 +1801,8 @@ export function AgentRoutesPanel() {
   const describe = (r) => {
     const main = r.mainAgentId ? nameOf(r.mainAgentId) : t('gw2.route.mainAutoShort');
     const can = Array.isArray(r.candidates) ? (r.candidates.length ? r.candidates.map(nameOf).join('、') : t('gw2.route.nobody')) : t('gw2.route.allShort');
-    return t('gw2.route.desc', { main, n: r.rules.length, can }) + (r.allowHired ? t('gw2.route.descHired') : '');
+    const scope = r.communityScope || (r.allowHired ? 'recent' : 'mine');
+    return t('gw2.route.desc', { main, n: r.rules.length, can }) + (scope === 'mine' ? '' : t(`gw2.route.desc_${scope}`));
   };
   return (
     <section className="px-2.5 py-3 min-w-0 space-y-3">
@@ -1742,7 +1810,7 @@ export function AgentRoutesPanel() {
         hint={t('gw2.route.hint')} />
       {err && <p className="px-1 text-xs text-red-600 dark:text-red-400">{err}</p>}
       {editing === 'new' && (
-        <RouteEditor route={{ id: '', name: '', rules: [], candidates: null, allowHired: false, whenNone: 'self', mainAgentId: '' }}
+        <RouteEditor route={{ id: '', name: '', rules: [], candidates: null, communityScope: 'recent', whenNone: 'self', mainAgentId: '' }}
           agents={agents} t={t} onSave={save} onCancel={() => setEditing(null)} />
       )}
       {/* 和模型路由同一种卡片：箭头 · 图标 · 状态点 · 名字 · 路由 id + 复制 ……… 右侧操作；点整行展开编辑 */}
