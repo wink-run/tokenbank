@@ -30,18 +30,20 @@ function isAllowed(method, rawPath) {
   return ALLOWED.some(([m, re]) => m === String(method).toUpperCase() && re.test(p));
 }
 
-/** 接收端转给本机网关时用的请求头：外来的鉴权和 x-tb-mesh-* 一律去掉，换成本机设备网络 Key */
-function inboundHeaders(headers, { meshKey, fromDeviceId }) {
+/** 接收端转给本机网关时用的请求头：外来的鉴权和 x-tb-mesh-*、x-tb-hire* 一律去掉，换成本机设备网络 Key */
+function inboundHeaders(headers, { meshKey, fromDeviceId, hireKey }) {
   const out = {};
   for (const [k, v] of Object.entries(headers || {})) {
     const key = k.toLowerCase();
     if (HOP_BY_HOP.has(key) || key === 'host' || key === 'content-length') continue;
-    if (key === 'authorization' || key === 'x-api-key' || key.startsWith('x-tb-mesh-')) continue;
+    if (key === 'authorization' || key === 'x-api-key' || key.startsWith('x-tb-mesh-') || key.startsWith('x-tb-hire')) continue;
     out[key] = v;
   }
   out.authorization = `Bearer ${meshKey}`;
   out['x-tb-mesh-from'] = String(fromDeviceId);
   out['x-tb-mesh-hop'] = '1';
+  // 雇来的：带上本机给这张票发的凭证（只在本进程里，对端看不到也伪造不了），网关据此按雇佣的规矩办
+  if (hireKey) out['x-tb-hire'] = String(hireKey);
   return out;
 }
 
@@ -80,6 +82,83 @@ async function pipeTo(resp, res, transform) {
   } finally {
     res.end();
   }
+}
+
+/**
+ * 经设备通道发一次 HTTP 请求，等对端回 http_head，响应体逐块到达。
+ * 本人设备之间（node.proxy）和雇佣（hire.proxy）用的是同一套：区别只在消息怎么封装、发给谁。
+ * @param {Map} pending req_id → 等响应的条目（收到响应消息时交给 deliverResponse）
+ * @param {{ peer: string, reqId: string, send: (obj) => Promise, req: { method, path, headers, body }, timeoutMs: number, label: string }} p
+ * @returns {Promise<{ status, headers, chunks: AsyncIterable<Buffer> }>}
+ */
+function openRequest(pending, { peer, reqId, send, req, timeoutMs, label }) {
+  const queue = [];
+  let wake = null;
+  let ended = false;
+  let failure = null;
+  const notify = () => { const w = wake; wake = null; w?.(); };
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(reqId); reject(Object.assign(new Error(`${label} 没有响应`), { status: 504 })); }, timeoutMs);
+    timer.unref?.();
+    const entry = {
+      device: peer,
+      head: (status, headers) => {
+        clearTimeout(timer);
+        resolve({
+          status, headers,
+          chunks: (async function* gen() {
+            for (;;) {
+              if (queue.length) { yield queue.shift(); continue; }
+              if (failure) throw failure;
+              if (ended) return;
+              await new Promise((r) => { wake = r; });
+            }
+          }()),
+        });
+      },
+      push: (buf) => { queue.push(buf); notify(); },
+      end: () => { ended = true; pending.delete(reqId); notify(); },
+      fail: (e) => { failure = e; pending.delete(reqId); clearTimeout(timer); reject(e); notify(); },
+    };
+    pending.set(reqId, entry);
+    const body = req.body ? Buffer.from(req.body) : Buffer.alloc(0);
+    Promise.resolve(send({
+      type: 'http_request', req_id: reqId, method: req.method, path: req.path, headers: req.headers || {}, body: body.toString('base64url'),
+    })).catch((e) => entry.fail(e));
+  });
+}
+
+/**
+ * 对端回来的响应消息（http_head / chunk / done / error）交给等着的请求。
+ * @returns {boolean} 是响应消息
+ */
+function deliverResponse(pending, peer, m) {
+  if (!['http_head', 'chunk', 'done', 'error'].includes(m?.type)) return false;
+  const p = pending.get(m.req_id);
+  if (!p || p.device !== peer) return true;
+  if (m.type === 'http_head') p.head(m.status, m.headers || {});
+  else if (m.type === 'chunk') p.push(Buffer.from(String(m.d || ''), 'base64url'));
+  else if (m.type === 'done') p.end();
+  else p.fail(Object.assign(new Error(m.message || '对端出错'), { status: 502 }));
+  return true;
+}
+
+/**
+ * 接收端：对端的一次请求交给本机网关，响应按同样的消息逐块发回去。
+ * @param {Map} serving `${peer}:${req_id}` → 正在处理的请求（对端取消时用）
+ * @param {{ peer, m, send: (obj) => Promise, ctx: object }} p ctx 见 serveLocal
+ */
+function serveRequest(serving, { peer, m, send, ctx }) {
+  const key = `${peer}:${m.req_id}`;
+  const reply = (obj) => send({ ...obj, req_id: m.req_id });
+  const handle = serveLocal({ method: m.method, path: m.path, headers: m.headers, body: Buffer.from(String(m.body || ''), 'base64url') }, ctx, {
+    head: (status, headers) => { reply({ type: 'http_head', status, headers }).catch(() => handle.cancel()); },
+    chunk: (buf) => reply({ type: 'chunk', d: Buffer.from(buf).toString('base64url') }),
+    done: () => { serving.delete(key); reply({ type: 'done' }).catch(() => {}); },
+    error: (message) => { serving.delete(key); reply({ type: 'error', message }).catch(() => {}); },
+  });
+  serving.set(key, handle);
+  return handle;
 }
 
 // ── 接收端 ───────────────────────────────────────────────────────────────────
@@ -133,4 +212,4 @@ function serveLocal(req, ctx, out) {
   return { cancel() { try { r.destroy(); } catch { /* 已结束 */ } } };
 }
 
-module.exports = { readAll, pipeTo, serveLocal, isAllowed, inboundHeaders, responseHeaders, ALLOWED, MAX_REQUEST_BODY };
+module.exports = { readAll, pipeTo, serveLocal, openRequest, deliverResponse, serveRequest, isAllowed, inboundHeaders, responseHeaders, ALLOWED, MAX_REQUEST_BODY };

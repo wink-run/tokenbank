@@ -1,25 +1,45 @@
 // client/electron/mesh/hire.js
-// 雇佣走设备通道：和本人设备之间是同一条通道、同一套握手和加密，只是多一张云端签的雇佣票。
+// 雇佣走设备通道：和本人设备之间是同一条通道、同一套握手和加密、同一套接口，只是多一张云端签的雇佣票。
 //
 //   雇佣方  ──官方中继（凭票跨账号放行）──▶  出租方
 //   hello {sid, cert, eph, sig, ticket}      出租方核对：票是云端签的、写的是本机、对方证书就是票上的那台设备
 //   hello_ack {sid, cert, eph, sig}          雇佣方核对：对方证书就是票上的出租方设备
-//   box: agent_task                       → 出租方用原来的出租逻辑执行（安全审查、脱敏、按调用方隔离目录都在本机）
-//   box: agent_task_progress / _output_manifest / _artifacts / _result ←
-//   box: agent_task_cancel                →
+//   box: http_request / cancel            → 和本人设备之间一样（mesh/tunnel.js），转给出租方本机网关
+//   box: http_head / chunk / done / error ←
 //
-// 和以前 /ws/worker 的消息词汇一样，区别是内容端到端加密，云端只签票、记账，看不到提示词和结果。
-// 权限只看连接身份：任务号、智能体、调用方隔离键、调用关系都从票里取，消息里写的不算。
+// 接口和本人设备完全一样（POST /v1/agent/responses、GET 查进度、/cancel、GET /v1/mesh/files/<凭证>），
+// 区别只在权限：雇来的连接只能建票上这一单、查它、停它、拉它的成品；别的路径一律 403。
+// 本机网关看到请求带着这张票的凭证（x-tb-hire），就按雇佣的规矩办（hire-order.js）：只跑出租的智能体、
+// 隔离目录、安全审查、脱敏、先结算再交结果。云端只签票、记账，看不到提示词和结果。
 'use strict';
 
 const crypto = require('crypto');
 const EventEmitter = require('events');
 const identity = require('./identity');
 const keys = require('./keys');
+const tunnel = require('./tunnel');
 
 const HANDSHAKE_TIMEOUT_MS = 10000;
+const HEAD_TIMEOUT_MS = 120000;
 
 function rid() { return crypto.randomBytes(16).toString('hex'); }
+
+/**
+ * 雇来的连接上允许的请求：只有票上这一单。
+ * @returns {boolean}
+ */
+function hireAllowed(method, rawPath, tid) {
+  const m = String(method || '').toUpperCase();
+  const p = String(rawPath || '').split('?')[0];
+  if (p.includes('..') || p.includes('//')) return false;
+  const id = encodeURIComponent(String(tid || ''));
+  if (m === 'POST' && p === '/v1/agent/responses') return true;
+  if (m === 'GET' && p === `/v1/agent/responses/${id}`) return true;
+  if (m === 'POST' && p === `/v1/agent/responses/${id}/cancel`) return true;
+  // 成品凭证本身是随机的；网关另外核对它属于这一单
+  if (m === 'GET' && /^\/v1\/mesh\/files\/[A-Za-z0-9_-]{8,64}$/.test(p)) return true;
+  return false;
+}
 
 class HireChannel extends EventEmitter {
   /** @param {import('./node').MeshNode} node */
@@ -27,8 +47,9 @@ class HireChannel extends EventEmitter {
     super();
     this.node = node;
     this.sessions = new Map();   // `${user}:${device}` → 会话
-    this.byTask = new Map();     // 雇佣方：tid → { resolve, reject, onEvent, key }
-    this.served = new Set();     // 出租方：已经接过的 tid（一张票只做一单）
+    this.pending = new Map();    // 雇佣方：req_id → 等出租方响应
+    this.serving = new Map();    // 出租方：`${会话}:${req_id}` → 正在处理
+    this.grants = new Map();     // 出租方：本机发给这张票的凭证 → { claims, hirerName }
   }
 
   get log() { return this.node.log; }
@@ -44,51 +65,40 @@ class HireChannel extends EventEmitter {
     return l.send(device, data, { to_user: user, ...(ticket ? { ticket } : {}) });
   }
 
-  _sendBox(key, obj) {
+  async _sendBox(key, obj) {
     const s = this.sessions.get(key);
-    if (!s || !s.ready) return false;
+    if (!s || !s.ready) throw Object.assign(new Error('雇佣连接断了'), { code: 'unreachable' });
     s.n += 1;
-    return this._sendRaw(s.user, s.device, { t: 'box', sid: s.sid, ...keys.seal(s.send, s.n, obj) }, s.ticket);
+    if (!this._sendRaw(s.user, s.device, { t: 'box', sid: s.sid, ...keys.seal(s.send, s.n, obj) }, s.ticket)) {
+      throw Object.assign(new Error('连不上官方中继'), { code: 'unreachable' });
+    }
   }
 
   // ── 雇佣方 ────────────────────────────────────────────────────────────────
 
   /**
-   * 凭票把一单交给出租方的设备。
-   * @param {{ ticket: string, task: object, onEvent?: (msg) => void, timeoutMs?: number }} p
-   * @returns {Promise<object>} agent_task_result
+   * 凭票连上出租方的设备（握手）。
+   * @returns {Promise<{ key: string, claims: object }>} key 交给 proxy
    */
-  async run({ ticket, task, onEvent, timeoutMs }) {
+  async connect(ticket) {
     const v = identity.verifyHireTicket(ticket, this.node.opts.issuerKeys);
     if (!v.ok) throw new Error(`雇佣票无效：${v.reason}`);
     const c = v.claims;
     if (String(c.hd) !== this.node.deviceId || String(c.he) !== this.node.key.endpointId) throw new Error('雇佣票不是签给这台设备的');
     if (!this._official()) await this.node._ensureOfficial();
-    if (!this._official()) throw Object.assign(new Error('连不上官方中继'), { code: 'no_relay' });
+    if (!this._official()) throw Object.assign(new Error('连不上官方中继'), { code: 'unreachable' });
     const key = `${c.wu}:${c.wd}`;
-    const s = await this._handshake(key, c, ticket);
-    return new Promise((resolve, reject) => {
-      const ms = timeoutMs || Math.max(30000, (c.exp * 1000) - Date.now());
-      const timer = setTimeout(() => { this.byTask.delete(c.tid); reject(Object.assign(new Error('出租方没有在时限内交回结果'), { code: 'timeout' })); }, ms);
-      timer.unref?.();
-      this.byTask.set(c.tid, {
-        key,
-        onEvent,
-        resolve: (r) => { clearTimeout(timer); this.byTask.delete(c.tid); resolve(r); },
-        reject: (e) => { clearTimeout(timer); this.byTask.delete(c.tid); reject(e); },
-      });
-      // 任务号、智能体由票决定；这里只带正文
-      this._sendBox(key, {
-        type: 'agent_task', task_id: c.tid, prompt: task.prompt,
-        images: task.images || null, files: task.files || null, timeout_ms: task.timeout_ms || null,
-      });
-      s.lastTid = c.tid;
-    });
+    await this._handshake(key, c, ticket);
+    return { key, claims: c };
   }
 
-  cancel(tid) {
-    const p = this.byTask.get(tid);
-    if (p) this._sendBox(p.key, { type: 'agent_task_cancel', task_id: tid });
+  /** 和 node.proxy 一样：一次 HTTP 请求交给出租方的本机网关 */
+  proxy(key, req) {
+    const s = this.sessions.get(key);
+    return tunnel.openRequest(this.pending, {
+      peer: key, reqId: rid(), req, timeoutMs: HEAD_TIMEOUT_MS, label: s?.name || '出租方设备',
+      send: (obj) => this._sendBox(key, obj),
+    });
   }
 
   _handshake(key, c, ticket) {
@@ -125,16 +135,16 @@ class HireChannel extends EventEmitter {
       if (!msg) return;
       s.seen.add(data.n);
       if (s.role === 'worker') this._onWorkerMessage(key, s, msg);
-      else this._onHirerMessage(msg);
+      else tunnel.deliverResponse(this.pending, key, msg);
     }
   }
 
-  /** 雇佣方断了（中继说对方不在） */
+  /** 对方断了（中继说对方不在） */
   onPeerOffline(user, device) {
     const key = `${user}:${device}`;
     const s = this.sessions.get(key);
     if (s && !s.ready) { clearTimeout(s.timer); this.sessions.delete(key); s.reject?.(Object.assign(new Error('出租方设备不在线'), { code: 'unreachable' })); }
-    for (const p of this.byTask.values()) if (p.key === key) p.reject(Object.assign(new Error('出租方设备断开了'), { code: 'unreachable' }));
+    for (const p of [...this.pending.values()]) if (p.device === key) p.fail(Object.assign(new Error('出租方设备断开了'), { code: 'unreachable' }));
   }
 
   /** 出租方：有人凭票来找本机 */
@@ -155,7 +165,12 @@ class HireChannel extends EventEmitter {
     }
     const eph = keys.ephemeral();
     const k = keys.sessionKeys({ privateKey: eph.privateKey, myPub: eph.pub, peerPub: data.eph, sid: data.sid, initiator: false });
-    const s = { key, user: String(fromUser), device: String(from), sid: data.sid, role: 'worker', ready: true, send: k.send, recv: k.recv, n: 0, seen: new Set(), claims: c, name: h.name || '' };
+    const old = this.sessions.get(key);
+    if (old?.grant) this.grants.delete(old.grant);
+    for (const [g, v] of this.grants) if (v.claims.exp * 1000 < Date.now()) this.grants.delete(g);
+    const grant = rid();
+    this.grants.set(grant, { claims: c, hirerName: h.name || '' });
+    const s = { key, user: String(fromUser), device: String(from), sid: data.sid, role: 'worker', ready: true, send: k.send, recv: k.recv, n: 0, seen: new Set(), claims: c, name: h.name || '', grant };
     this.sessions.set(key, s);
     this._sendRaw(s.user, s.device, {
       t: 'hello_ack', sid: data.sid, cert: node.opts.cert, eph: eph.pub,
@@ -172,43 +187,45 @@ class HireChannel extends EventEmitter {
     if (!w || String(w.sub) !== s.user || String(w.device_id) !== s.device || String(w.endpoint_id) !== s.endpoint) return;
     if (!keys.verify(s.endpoint, `tb-mesh-ack|${s.sid}|${s.eph.pub}|${data.eph}|${this.node.deviceId}`, data.sig)) return;
     const k = keys.sessionKeys({ privateKey: s.eph.privateKey, myPub: s.eph.pub, peerPub: data.eph, sid: s.sid, initiator: true });
-    Object.assign(s, { ready: true, send: k.send, recv: k.recv, role: 'hirer' });
+    Object.assign(s, { ready: true, send: k.send, recv: k.recv, role: 'hirer', name: w.name || '' });
     clearTimeout(s.timer);
     s.resolve(s);
   }
 
-  _onHirerMessage(msg) {
-    const p = this.byTask.get(String(msg.task_id || ''));
-    if (!p) return;
-    try { p.onEvent?.(msg); } catch { /* 回调出错不影响收结果 */ }
-    if (msg.type === 'agent_task_result') p.resolve(msg);
-  }
-
-  /** 出租方：只接 agent_task / agent_task_cancel；别的（比如 http_request）一律不认 */
+  /** 出租方：只接票上这一单的请求，转给本机网关（带上这张票的凭证）；别的一律 403 */
   _onWorkerMessage(key, s, msg) {
     const c = s.claims;
-    if (msg.type === 'agent_task_cancel') { this.emit('cancel', c.tid); return; }
-    if (msg.type !== 'agent_task') return;
-    if (this.served.has(c.tid)) return;
-    if (c.exp * 1000 < Date.now()) return;
-    this.served.add(c.tid);
-    const leftMs = c.exp * 1000 - Date.now() - 30000;
-    const task = {
-      type: 'agent_task',
-      task_id: c.tid,
-      assistant_id: c.aid,
-      consumer_key: c.ck,
-      session_key: c.sk || null,
-      call_context: c.ctx || 'hired',
-      hirer_name: s.name,
-      prompt: String(msg.prompt || '').slice(0, 50000),
-      images: Array.isArray(msg.images) ? msg.images : null,
-      files: Array.isArray(msg.files) ? msg.files : null,
-      timeout_ms: Math.max(30000, Math.min(Number(msg.timeout_ms) || leftMs, leftMs)),
-      via: 'mesh',
+    if (msg.type === 'cancel') { this.serving.get(`${key}:${msg.req_id}`)?.cancel(); return; }
+    if (msg.type !== 'http_request') return;
+    const send = (obj) => this._sendBox(key, obj);
+    const deny = (status, message) => {
+      send({ type: 'http_head', req_id: msg.req_id, status, headers: { 'content-type': 'application/json' } })
+        .then(() => send({ type: 'chunk', req_id: msg.req_id, d: Buffer.from(JSON.stringify({ error: { message, type: 'forbidden' } })).toString('base64url') }))
+        .then(() => send({ type: 'done', req_id: msg.req_id }))
+        .catch(() => {});
     };
-    this.emit('task', { claims: c, task, send: (obj) => this._sendBox(key, { ...obj, task_id: c.tid }) });
+    if (c.exp * 1000 < Date.now()) { deny(410, '雇佣票已过期'); return; }
+    if (!hireAllowed(msg.method, msg.path, c.tid)) {
+      this.log(`[mesh] 拒绝雇佣连接上的 ${msg.method} ${msg.path}（只能操作这一单）`);
+      deny(403, 'only this hire is allowed on a hire connection');
+      return;
+    }
+    tunnel.serveRequest(this.serving, {
+      peer: key, m: msg, send,
+      ctx: { gatewayPort: this.node.opts.gatewayPort, meshKey: this.node.meshKey, fromDeviceId: s.device, log: this.log, hireKey: s.grant },
+    });
+  }
+
+  /**
+   * 本机网关核对：请求带的凭证是不是本机发给某张没过期的票的。
+   * @returns {{ claims: object, hirerName: string } | null}
+   */
+  grantFor(hireKey) {
+    const g = this.grants.get(String(hireKey || ''));
+    if (!g) return null;
+    if (g.claims.exp * 1000 < Date.now()) { this.grants.delete(String(hireKey)); return null; }
+    return g;
   }
 }
 
-module.exports = { HireChannel };
+module.exports = { HireChannel, hireAllowed };

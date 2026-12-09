@@ -337,22 +337,37 @@ function harvestWorkspace(workingDir, text, startedAt = 0, before = null, opts =
     confine: true,
     copy: false,
   });
-  const skipped = [...got.missing];
+  const files = got.artifacts.map((a) => ({
+    name: a.name.normalize('NFC').slice(0, 120), mime: a.mime, kind: a.kind, path: a.path, size: a.size, localPath: a.localPath,
+  }));
+  const packed = packArtifacts(files, opts);
+  return { artifacts: packed.artifacts, skipped: [...got.missing, ...packed.skipped] };
+}
+
+/**
+ * 收好的成品（本机路径）按送法打包。
+ *   asFiles：只给路径和大小（交给 COS 直传、或经设备通道按需拉），单个上限 maxBytes；
+ *   否则读成 data URL，单个 32MB、一轮合计 64M 字符（与服务端 /media/agent 一致）。
+ * @param {{ name, mime, kind, path, size, localPath }[]} files
+ * @returns {{ artifacts: object[], skipped: { name: string, reason: string }[] }}
+ */
+function packArtifacts(files, opts = {}) {
+  const skipped = [];
   const artifacts = [];
   const mb = (n) => `${Math.round(n / 1048576)}MB`;
   if (opts.asFiles) {
     const maxBytes = Number(opts.maxBytes) || ARTIFACT_MAX_BYTES;
-    for (const a of got.artifacts) {
+    for (const a of files || []) {
       if (a.size > maxBytes) { skipped.push({ name: a.name, reason: `超过 ${mb(maxBytes)} 的上传上限` }); continue; }
-      artifacts.push({ name: a.name.normalize('NFC').slice(0, 120), mime: a.mime, kind: a.kind, path: a.path, size: a.size, localPath: a.localPath });
+      artifacts.push({ ...a });
     }
     return { artifacts, skipped };
   }
   let totalChars = 0;
-  for (const a of got.artifacts) {
+  for (const a of files || []) {
     if (a.size > ARTIFACT_MAX_BYTES) { skipped.push({ name: a.name, reason: `超过 ${mb(ARTIFACT_MAX_BYTES)}，这条通道送不了` }); continue; }
     // base64 约是原大小的 4/3：先估再读，超了不读进内存
-    const est = Math.ceil(a.size / 3) * 4 + a.mime.length + 13;
+    const est = Math.ceil(a.size / 3) * 4 + String(a.mime).length + 13;
     if (totalChars + est > ARTIFACT_TOTAL_CHARS) { skipped.push({ name: a.name, reason: '这一轮的文件合计太大' }); continue; }
     let dataUrl;
     try {
@@ -363,7 +378,7 @@ function harvestWorkspace(workingDir, text, startedAt = 0, before = null, opts =
     }
     totalChars += dataUrl.length;
     artifacts.push({
-      name: a.name.normalize('NFC').slice(0, 120),
+      name: a.name,
       mime: a.mime,
       kind: a.kind,
       dataUrl,
@@ -424,6 +439,7 @@ module.exports = {
   ensureLocalSessionDir,
   collectWorkspaceArtifacts,
   harvestWorkspace,
+  packArtifacts,
   snapshotWorkspace,
   mentionedTempOutputs,
   pathAliases,

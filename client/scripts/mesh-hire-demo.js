@@ -72,6 +72,8 @@ function writeFakeClaude(binDir) {
 const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('2.0.0 (Claude Code, mesh hire demo)'); process.exit(0); }
 const text = '出租方收到：' + args[args.length - 1];
+const m = /(SECRET-HIRE-\\d+)/.exec(args[args.length - 1]);
+if (m) require('fs').writeFileSync(require('path').join(process.env.TB_OUTPUT_DIR || process.cwd(), 'report-' + m[1] + '.md'), '# 报告 ' + m[1] + '\\n');
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 out({ type: 'system', subtype: 'init', session_id: 's1', cwd: process.cwd() });
 out({ type: 'assistant', session_id: 's1', message: { role: 'assistant', content: [{ type: 'text', text }] } });
@@ -158,7 +160,7 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   const certs = await until(() => A.meshConfig().cert && R.meshConfig().cert, 60000);
   check('两台都领到设备证书（各自账号的第一台）', !!certs);
   check(standalone ? '独立中继地址随证书下发' : '没配任何中继，证书里带着服务端内置中继的地址', (A.meshConfig().relay_urls || []).includes(RELAY_URL), JSON.stringify(A.meshConfig().relay_urls));
-  const capOn = await until(() => /register caps=agents,mesh_hire/.test(logOf(R)), 60000);
+  const capOn = await until(() => /register caps=agents,mesh_hire_http/.test(logOf(R)), 60000);
   check('出租方上报「能接设备通道的雇佣」', !!capOn, (logOf(R).match(/\[agent\] register caps=[^\n]*/g) || []).pop());
   const bal0 = [await balance(H), await balance(W)];
 
@@ -168,6 +170,9 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   const secret = `SECRET-HIRE-${Date.now()}`;
   const hired = await mcp.call('tb_hire_community_agent', { assistant_id: 'app:claude-code', owner: W.profile.nickname, prompt: `${secret} 看一下` });
   check('A 雇 R 的 Claude Code，拿到结果', !hired.isError && hired.text.includes(`出租方收到：${secret}`), hired.text.slice(0, 160));
+  const findFile = (dir, name) => { try { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isFile() && e.name === name) return p; if (e.isDirectory()) { const f = findFile(p, name); if (f) return f; } } } catch { /* 没有 */ } return null; };
+  const got = findFile(path.join(A.home, '.tokenbank', 'outputs'), `report-${secret}.md`);
+  check('出租方做出的文件经设备通道拉回雇佣方本机', !!got && fs.readFileSync(got, 'utf8').includes(secret), got || '没找到');
   const tid = (logOf(R).match(/接到雇佣 (at-[0-9a-f]+)（app:claude-code，经设备通道）/) || [])[1];
   check('出租方是经设备通道接到的（不是 /ws/worker）', !!tid, tid);
   if (dump) {
@@ -184,7 +189,7 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   console.log('\n[2b] 雇佣方取消：退款；出租方之后再来结算，不给分');
   const rDev = JSON.parse(Buffer.from(R.meshConfig().cert.split('.')[1], 'base64url')).device_id;
   const aDev = JSON.parse(Buffer.from(A.meshConfig().cert.split('.')[1], 'base64url')).device_id;
-  const tk = await req(`${SERVER}/mesh/hire/ticket`, 'POST', { headers: { authorization: `Bearer ${H.jwt}` }, body: { assistant_id: 'app:claude-code', caller_device_id: aDev, owner: W.profile.nickname } });
+  const tk = await req(`${SERVER}/mesh/hire/ticket`, 'POST', { headers: { authorization: `Bearer ${H.jwt}` }, body: { assistant_id: 'app:claude-code', caller_device_id: aDev, owner: W.profile.nickname, proto: 'http' } });
   check('领到雇佣票，票上写着出租方的设备', tk.status === 200 && tk.json?.worker?.device_id === rDev && !!tk.json?.ticket, `任务 ${tk.json?.task_id}`);
   const balT = [await balance(H), await balance(W)];
   const cancel = await req(`${SERVER}/mesh/hire/${tk.json?.task_id}/cancel`, 'POST', { headers: { authorization: `Bearer ${H.jwt}` } });
@@ -195,7 +200,9 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   const rKey = keys.deviceKey(identity.loadOrCreateDeviceSecret(path.join(R.home, '.tokenbank', 'mesh')));
   const late = await req(`${SERVER}/mesh/hire/${tk.json?.task_id}/settle`, 'POST', { body: { status: 'completed', sig: keys.sign(rKey.privateKey, `tb-hire-settle|${tk.json?.task_id}|completed`) } });
   check('出租方之后来结算：告诉它已取消，不给分', late.json?.status === 'cancelled' && (await balance(W)) === balC[1], JSON.stringify(late.json));
-  const own = await req(`${SERVER}/mesh/hire/ticket`, 'POST', { headers: { authorization: `Bearer ${W.jwt}` }, body: { assistant_id: 'app:claude-code', caller_device_id: rDev } });
+  const oldProto = await req(`${SERVER}/mesh/hire/ticket`, 'POST', { headers: { authorization: `Bearer ${H.jwt}` }, body: { assistant_id: 'app:claude-code', caller_device_id: aDev, owner: W.profile.nickname } });
+  check('老版本雇佣方（不带 proto）领不到新出租方的票，改走云端转发', oldProto.status === 409, JSON.stringify(oldProto.json?.detail));
+  const own = await req(`${SERVER}/mesh/hire/ticket`, 'POST', { headers: { authorization: `Bearer ${W.jwt}` }, body: { assistant_id: 'app:claude-code', caller_device_id: rDev, proto: 'http' } });
   check('雇自己的设备：不给票（走「我的设备」）', own.status === 409, JSON.stringify(own.json?.detail));
 
   console.log('\n[3] 出租方关掉设备网络：照旧走云端转发');

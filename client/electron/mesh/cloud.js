@@ -166,10 +166,11 @@ class MeshCloud {
 
   // ── 雇佣走设备通道：云端只签票、记账 ──
   /** 领雇佣票：云端选好出租方设备、扣好积分 */
-  hireTicket({ assistantId, owner, workerId, timeoutMs, sessionKey }) {
+  /** proto: 'http' 是和本人设备同一套接口的雇佣；云端只把票发给会这套的出租方 */
+  hireTicket({ assistantId, owner, workerId, timeoutMs, sessionKey, proto }) {
     return this.call('POST', '/mesh/hire/ticket', {
       assistant_id: assistantId, caller_device_id: this.deviceId, owner: owner || undefined, worker_id: workerId || undefined,
-      timeout_ms: timeoutMs || undefined, session_key: sessionKey || undefined,
+      timeout_ms: timeoutMs || undefined, session_key: sessionKey || undefined, proto: proto || undefined,
     });
   }
 

@@ -19,27 +19,19 @@ const {
   normalizeContributeAssistants,
   buildAgentCards,
   buildAppCards,
-  assertAssistantContributed,
   validateAssistantEligible,
   isContributedAppId,
   contributedAppRuntime,
-  RENTABLE_APPS,
 } = require('./contribute-assistants');
 const {
   resolveConsumerKey,
-  contributeSessionKey,
   resolveSessionDirKey,
-  ensureContributeWorkspace,
-  harvestWorkspace,
-  snapshotWorkspace,
+  packArtifacts,
 } = require('./contribute-session');
 const { missingNote } = require('./task-outputs');
 
-// 云端任务号 → 本机执行器任务，供中途暂停时杀掉 CLI
-const liveAgentTasks = new Map();
-const cancelledCloudTasks = new Set();
-// 正在为雇佣方执行的任务，贡献页用来展示。只留展示字段，不放正文
-const liveContributeTasks = new Map();
+// 雇来的一单怎么执行、守什么规矩（权限、审查、脱敏、结算）都在 hire-order；这里只管云端转发这条送法
+const hireOrder = require('./hire-order');
 
 // 贡献者 worker 回传上游错误时，把上游的限流/配额重置时刻从响应头(Retry-After / *-ratelimit-*-reset)
 // 解析出来、规范成 " (reset at <ISO+00:00>)" 追加到错误文本——这些头在 p2p 多跳中会丢，但错误文本
@@ -62,53 +54,8 @@ let _onTasks = null;
 let _onAuthRejected = null;
 let _authCloseHandled = false;
 
-/** 云端任务里能认出雇佣者的名字。编号不够，通知里要写这个人是谁。 */
-function hirerName(msg) {
-  const keys = ['hirer_name', 'consumer_nickname', 'consumer_name', 'user_nickname', 'nickname', 'user_name', 'author', 'from_name', 'sender_name'];
-  for (const key of keys) {
-    const value = String(msg?.[key] || '').trim();
-    if (value) return value;
-  }
-  const user = msg?.user || msg?.consumer || msg?.sender;
-  if (user && typeof user === 'object') {
-    const value = String(user.nickname || user.name || user.email || '').trim();
-    if (value) return value;
-  }
-  return '';
-}
-
-/** 出租任务在贡献页上显示的名字：本机应用用 CLI 名，智能体用资源名。 */
-function contributeTaskName(assistantId) {
-  const runtime = contributedAppRuntime(assistantId);
-  if (runtime) return RENTABLE_APPS[runtime] || runtime;
-  try {
-    const resourceManager = require('./resource-manager');
-    if (typeof resourceManager.init === 'function') resourceManager.init();
-    const list = resourceManager.listResources?.({ type: 'assistant' }) || [];
-    const hit = list.find((r) => r && r.id === assistantId);
-    if (hit) return String(hit.display_name || hit.name || assistantId);
-  } catch { /* 名字解析失败就用 id */ }
-  return String(assistantId || '');
-}
-
-function contributeTaskRuntime(assistantId) {
-  const runtime = contributedAppRuntime(assistantId);
-  if (runtime) return runtime;
-  try {
-    const resourceManager = require('./resource-manager');
-    if (typeof resourceManager.init === 'function') resourceManager.init();
-    const { parseAssistantConfig, resolveAssistantRuntimeAgent } = require('./resource-assistant');
-    const list = resourceManager.listResources?.({ type: 'assistant' }) || [];
-    const hit = list.find((r) => r && r.id === assistantId);
-    if (!hit) return '';
-    const config = parseAssistantConfig(hit.content) || {};
-    return String(resolveAssistantRuntimeAgent(config, hit.projections || []) || '').trim();
-  } catch { /* 运行时解析失败就先不给 Trace */ }
-  return '';
-}
-
 function listContributeTasks() {
-  return [...liveContributeTasks.values()].map((task) => ({ ...task }));
+  return hireOrder.listOrders();
 }
 
 /** 正在跑的本地任务上已经记下的 CLI 会话号。 */
@@ -165,31 +112,23 @@ function findSessionByWorkspace(runtime, workingDir) {
 
 /** 点击当前任务时解析出可打开的 Trace。 */
 function resolveContributeTrace(taskId) {
-  const task = liveContributeTasks.get(String(taskId || ''));
-  if (!task) return { error: 'task_gone' };
-  const localId = liveAgentTasks.get(task.id);
-  let runtime = task.runtime || contributeTaskRuntime(task.assistantId);
-  let sid = String(task.cliSessionId || '').trim() || sessionIdForRunningTask(localId);
-  if (!sid) sid = findSessionByWorkspace(runtime, task.workingDir);
+  const run = hireOrder.getRun(taskId);
+  if (!run || run.result) return { error: 'task_gone' };
+  const runtime0 = hireOrder.contributeTaskRuntime(run.order.assistantId);
+  let runtime = runtime0;
+  let sid = String(run.knownCli || '').trim() || sessionIdForRunningTask(run.localId);
+  if (!sid) sid = findSessionByWorkspace(runtime, run.workingDir);
   // 会话文件在 Claude 的项目目录里，运行时没记上时也按 claude-code 打开
   if (!runtime && sid) runtime = 'claude-code';
-  if (sid && (sid !== task.cliSessionId || runtime !== task.runtime)) {
-    patchContributeTask(task.id, { cliSessionId: sid, runtime });
-  }
+  if (sid && sid !== run.knownCli) { run.knownCli = sid; hireOrder.board.emit('change'); }
   if (!sid || !runtime) return { error: 'no_session' };
   return { agentId: runtime, sessionId: sid };
-}
-
-function patchContributeTask(taskId, patch) {
-  const cur = liveContributeTasks.get(taskId);
-  if (!cur) return;
-  liveContributeTasks.set(taskId, { ...cur, ...patch });
-  publishContributeTasks();
 }
 
 function publishContributeTasks() {
   _onTasks?.(listContributeTasks());
 }
+hireOrder.board.on('change', publishContributeTasks);
 
 /** 主动重连时忽略 close 触发的自动重连，避免双连接 */
 let _skipAutoReconnect = false;
@@ -239,6 +178,7 @@ function getStats() {
 }
 
 function log(msg) { _onLog?.(msg); }
+hireOrder.setLogger(log);
 
 function loadConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8')); }
@@ -917,27 +857,25 @@ async function collectAgentCardsForRegister(cfg) {
 }
 
 /**
- * 本轮的产出，收取规则和本机执行同一套（contribute-session.harvestWorkspace → task-outputs）。
- * 经云端转发时先试 COS：不读进内存，直传后交引用（单个 500MB 以内）；
- * 服务端没配 COS、或结果送回雇佣方设备（设备通道）时，照旧 base64。
+ * 这单收好的成品（本机路径，见 hire-order）按云端转发的送法打包。
+ * 先试 COS：不读进内存，直传后交引用（单个 500MB 以内）；服务端没配 COS 时照旧 base64。
  * failed：传失败的，进清单的 missing（服务端按缺文件处理）。
- * skipped：超出送法上限、一轮个数上限的，写进正文末尾告诉调用方，不影响结算。
+ * skipped：超出送法上限的，写进正文末尾告诉调用方，不影响结算。
  * @returns {Promise<{ artifacts: object[], failed: string[], skipped: object[] }>}
  */
-async function collectDeliverables(workingDir, text, started, before, { viaCloud }) {
-  if (viaCloud) {
-    try {
-      const cloudFiles = require('./cloud-files');
-      const files = harvestWorkspace(workingDir, text, started, before, { asFiles: true, maxBytes: cloudFiles.MAX_BYTES });
-      if (!files.artifacts.length) return { artifacts: [], failed: [], skipped: files.skipped };
-      const up = await cloudFiles.uploadArtifacts(files.artifacts, { log });
-      if (up) return { ...up, skipped: files.skipped };
-    } catch (e) {
-      log(`[agent] artifacts via COS failed, fall back: ${e.message}`);
-    }
+async function packDeliverables(files) {
+  if (!files?.length) return { artifacts: [], failed: [], skipped: [] };
+  try {
+    const cloudFiles = require('./cloud-files');
+    const asFiles = packArtifacts(files, { asFiles: true, maxBytes: cloudFiles.MAX_BYTES });
+    if (!asFiles.artifacts.length) return { artifacts: [], failed: [], skipped: asFiles.skipped };
+    const up = await cloudFiles.uploadArtifacts(asFiles.artifacts, { log });
+    if (up) return { ...up, skipped: asFiles.skipped };
+  } catch (e) {
+    log(`[agent] artifacts via COS failed, fall back: ${e.message}`);
   }
-  const got = harvestWorkspace(workingDir, text, started, before);
-  return { artifacts: got.artifacts, failed: [], skipped: got.skipped };
+  const inline = packArtifacts(files);
+  return { artifacts: inline.artifacts, failed: [], skipped: inline.skipped };
 }
 
 /** 清单先于字节。服务端哈希到齐才算完成。读不出内容的文件记入缺失。 */
@@ -988,412 +926,50 @@ function commitAgentOutput(send, taskId, payload, artifacts, failed = []) {
   });
 }
 
-/** 正文和工具回显都拿来对文件名。工具里写出的路径也要能交出去。 */
-function deliveryText(body, parts) {
-  const bits = [String(body || '')];
-  for (const part of parts || []) {
-    if (!part) continue;
-    if (part.text) bits.push(String(part.text));
-    if (part.detail) bits.push(String(part.detail));
-    if (part.result) bits.push(String(part.result));
-  }
-  return bits.join('\n');
-}
-
-/** WebSocket 派来的任务记进路由明细，位置固定为远程。 */
-function recordWsAgentCall(info) {
-  try {
-    require('./local-gateway').recordAgentRouteLog({ ...info, channel: 'ws' });
-  } catch (e) {
-    log(`[agent] route log failed: ${e.message}`);
-  }
-}
-
 /**
- * 处理社区派发的武将任务（支持过程中推送 agent_task_progress）。
- * sink：结果送到哪。默认经 /ws/worker 送回云端；雇佣走设备通道时，送回雇佣方设备（端到端加密）。
+ * 云端转发来的一单（/ws/worker 的 agent_task）。执行和规矩都在 hire-order，和设备通道来的单子同一套；
+ * 这里只把进度、结果、成品换成云端认的消息。
  */
-async function handleAgentTask(msg, cfg, sink) {
-  const send = sink || sendWs;
-  const started = Date.now();
+async function handleAgentTask(msg, cfg, sendMsg = sendWs) {
   const taskId = String(msg.task_id || msg.req_id || '').trim();
-  const assistantId = String(msg.assistant_id || '').trim();
-  const prompt = String(msg.prompt || '').trim();
-  const noteRoute = (ok, error) => recordWsAgentCall({
-    ts: started,
-    latencyMs: Date.now() - started,
-    harnessId: assistantId,
-    prompt,
-    ok,
-    error,
+  const run = hireOrder.startHireOrder({
+    taskId,
+    assistantId: String(msg.assistant_id || '').trim(),
+    consumerKey: resolveConsumerKey(msg),
+    sessionDirKey: resolveSessionDirKey(msg),
     callContext: msg.call_context,
+    hirerName: hireOrder.hirerName(msg),
+    timeoutMs: msg.timeout_ms,
+    continueSession: !!msg.continue_session,
+    cliSessionId: String(msg.cli_session_id || '').trim() || undefined,
+    via: 'cloud',
+    cfg,
+  }, { prompt: String(msg.prompt || ''), images: msg.images, files: msg.files });
+  run.on('progress', (p) => {
+    sendMsg({
+      type: 'agent_task_progress', task_id: taskId, text: p.text, parts: p.parts, cli_session_id: p.cliSessionId,
+      ...(p.event ? { event: p.event } : {}), ...(p.tool ? { tool: p.tool } : {}),
+    });
   });
-  if (!taskId || !assistantId || !prompt) {
-    noteRoute(false, 'missing task_id, assistant_id or prompt');
-    send({
-      type: 'agent_task_result',
-      task_id: taskId || null,
-      status: 'rejected',
-      error: 'missing task_id, assistant_id or prompt',
-    });
+  const r = await run.done;
+  if (r.status === 'rejected') {
+    sendMsg({ type: 'agent_task_result', task_id: taskId || null, status: 'rejected', error: r.error, usage: { duration_ms: r.durationMs } });
     return;
   }
-  const liveCfg = loadConfig() || cfg;
+  let packed = { artifacts: [], failed: [], skipped: [] };
   try {
-    assertAssistantContributed(liveCfg, assistantId);
-    // app: 前缀只接受可出租的本机应用，避免落到不存在的资源
-    if (String(assistantId).startsWith('app:') && !contributedAppRuntime(assistantId)) {
-      throw new Error(`app not rentable: ${assistantId}`);
-    }
+    packed = await packDeliverables(r.files);
   } catch (e) {
-    noteRoute(false, e.message);
-    send({ type: 'agent_task_result', task_id: taskId, status: 'rejected', error: e.message });
-    return;
+    log(`[agent] collect artifacts failed: ${e.message}`);
   }
-  // 按调用方，再按会话隔离。同一用户的两段对话不共用目录，成品和看图缓存都不会串。
-  const consumerKey = resolveConsumerKey(msg);
-  // 先定下这一单的目录，审查才能判断命令碰的是不是这个目录
-  const sessionDirKey = resolveSessionDirKey(msg);
-  const sessionKey = contributeSessionKey(assistantId, consumerKey, sessionDirKey);
-  const workingDir = ensureContributeWorkspace(assistantId, consumerKey, sessionDirKey);
-  // 经云端转发来的大附件是 COS 下载地址：先拉到本机（校验大小和 sha256），审查和执行都用本机这份
-  let inputs = { images: msg.images, files: msg.files, dir: '' };
-  try {
-    inputs = await require('./cloud-files').fetchInputs(msg.images, msg.files);
-  } catch (e) {
-    noteRoute(false, e.message);
-    send({ type: 'agent_task_result', task_id: taskId, status: 'rejected', error: e.message });
-    return;
-  }
-  msg = { ...msg, images: inputs.images, files: inputs.files };
-  // 智能管家：别人下发的任务先过安全审查，危险的不执行（规则见 guardian/hire-guard.js）
-  const hireGuard = require('./guardian/hire-guard');
-  let guardVerdict;
-  try {
-    guardVerdict = hireGuard.screenTask({ prompt, files: msg.files, consumer: consumerKey, workingDir, name: hirerName(msg), agent: contributeTaskName(assistantId), taskId });
-  } catch (e) {
-    guardVerdict = { ok: false, message: hireGuard.REJECT_MESSAGE, hits: [{ id: 'error', label: e.message }] };   // 审查出错一律拦截
-  }
-  // 规则没拦的：再过扫描工具和模型判断（智能兜底）。这两层只会加拦，自己出错不影响任务
-  try { guardVerdict = await hireGuard.reviewTask({ prompt, files: msg.files, consumer: consumerKey, name: hirerName(msg), agent: contributeTaskName(assistantId), taskId }, guardVerdict); } catch { /* 按规则的结论走 */ }
-  if (!guardVerdict.ok) {
-    log(`[agent] agent_task ${taskId} blocked by guardian: ${(guardVerdict.hits || []).map((h) => h.id).join(',')}`);
-    noteRoute(false, 'blocked by owner security policy');
-    send({ type: 'agent_task_result', task_id: taskId, status: 'rejected', error: guardVerdict.message });
-    return;
-  }
-  // 开工前的文件清单。这轮新增或改过的文件都交付，不依赖正文是否写对了文件名
-  const beforeWorkspace = snapshotWorkspace(workingDir);
-  log(`[agent] agent_task → ${taskId} assistant=${assistantId} consumer=${consumerKey} cwd=${workingDir}`);
-
-  const executor = require('./agent-executor');
-  // 同一单重连时先停掉还在跑的进程，避免两份 CLI 写同一个目录
-  const previous = liveAgentTasks.get(taskId);
-  if (previous) {
-    try { await executor.cancel(previous); } catch { /* 进程可能已经结束 */ }
-    liveAgentTasks.delete(taskId);
-  }
-  let trackedTaskId = null;
-  let textAcc = '';
-  let lastProgressAt = 0;
-  // 进程一拿到 CLI 会话号就上报，出租方重启后续跑才能 --resume
-  let knownCliSession = String(msg.cli_session_id || '').trim();
-  // 分段记录：后一句另起一段，不盖掉前一句；思考和工具各自成段
-  const parts = [];
-
-  function closeOpen() {
-    const last = parts[parts.length - 1];
-    if (last && last.open) last.open = false;
-  }
-
-  /** 正文 / 思考：增量接在当前段；快照只加长当前段，对不上就新开一段 */
-  function applySegment(type, content, isDelta, isSnapshot) {
-    const c = String(content || '');
-    if (!c) return;
-    let part = parts[parts.length - 1];
-    if (!part || part.type !== type || !part.open) {
-      closeOpen();
-      part = { type, text: '', open: true };
-      parts.push(part);
-    }
-    if (isDelta) {
-      part.text += c;
-      return;
-    }
-    if (isSnapshot) {
-      if (!part.text || c.startsWith(part.text)) {
-        part.text = c;
-        return;
-      }
-      if (part.text.startsWith(c)) return;
-      part.open = false;
-      parts.push({ type, text: c, open: true });
-      return;
-    }
-    if (part.text.includes(c)) return;
-    part.text = part.text ? `${part.text}\n${c}` : c;
-  }
-
-  function applyTool(step) {
-    const name = String(step.tool_name || 'tool').slice(0, 80);
-    const detail = String(step.content || '').slice(0, 4000);
-    const last = parts[parts.length - 1];
-    if (last && last.type === 'tool' && last.open && last.name === name) {
-      if (detail) last.detail = detail;
-      return;
-    }
-    closeOpen();
-    parts.push({ type: 'tool', name, detail, open: true });
-  }
-
-  function applyToolResult(step) {
-    const detail = String(step.content || '').slice(0, 4000);
-    const last = [...parts].reverse().find((p) => p.type === 'tool');
-    if (!last) {
-      parts.push({
-        type: 'tool',
-        name: String(step.tool_name || 'tool').slice(0, 80),
-        detail: '',
-        result: detail,
-        error: !!step.is_error,
-        open: false,
-      });
-      return;
-    }
-    // 参数留在 detail，结果单独放，调用方才能把工具收成完成而不是「未收到结果」
-    last.result = detail;
-    last.error = !!step.is_error;
-    last.open = false;
-  }
-
-  function joinedText() {
-    return parts.filter((p) => p.type === 'text' && p.text).map((p) => p.text).join('\n\n');
-  }
-
-  function publicParts() {
-    const out = [];
-    for (const p of parts) {
-      if (p.type === 'tool') {
-        if (!p.name && !p.detail) continue;
-        out.push({
-          type: 'tool',
-          name: String(p.name || 'tool').slice(0, 80),
-          detail: hireGuard.redact(String(p.detail || '').slice(0, 4000), { workingDir }),
-          result: p.result ? hireGuard.redact(String(p.result).slice(0, 4000), { workingDir }) : undefined,
-          done: !p.open,
-          error: !!p.error,
-        });
-        continue;
-      }
-      const text = String(p.text || '');
-      if (!text.trim()) continue;
-      out.push({ type: p.type, text: hireGuard.redact(text.slice(0, 80_000), { workingDir }) });
-    }
-    return out;
-  }
-
-  function pushProgress(extra = {}) {
-    const now = Date.now();
-    // 节流：至少 80ms 或强制（工具事件 / 收尾）
-    if (!extra.force && now - lastProgressAt < 80) return;
-    lastProgressAt = now;
-    textAcc = joinedText();
-    send({
-      type: 'agent_task_progress',
-      task_id: taskId,
-      text: hireGuard.redact(String(textAcc || '').slice(0, 200_000), { workingDir }),
-      parts: publicParts(),
-      cli_session_id: knownCliSession || undefined,
-      ...extra,
-    });
-  }
-
-  // 智能管家：执行中每一步也审；命中就立即终止这单
-  let guardStopped = null;
-  const onStep = (step) => {
-    if (!trackedTaskId || !step || step.taskId !== trackedTaskId) return;
-    const st = String(step.stepType || '');
-    if (!guardStopped && st === 'tool_call') {
-      let hits = null;
-      try { hits = hireGuard.screenStep(step, { consumer: consumerKey, prompt, workingDir, name: hirerName(msg), agent: contributeTaskName(assistantId), taskId }); } catch (e) { hits = [{ id: 'error', label: e.message }]; }
-      if (hits) {
-        guardStopped = hits;
-        log(`[agent] agent_task ${taskId} stopped by guardian: ${hits.map((h) => h.id).join(',')}`);
-        Promise.resolve(executor.cancel(trackedTaskId)).catch(() => {});
-        return;
-      }
-    }
-    if (st === 'output') {
-      applySegment('text', step.content, !!step.is_delta, !!step.is_snapshot);
-      pushProgress();
-      return;
-    }
-    if (st === 'thinking') {
-      applySegment('thinking', step.content, !!step.is_delta, !!step.is_snapshot);
-      pushProgress();
-      return;
-    }
-    if (st === 'tool_call') {
-      applyTool(step);
-      pushProgress({ force: true, event: 'tool', tool: step.tool_name || 'tool' });
-      return;
-    }
-    if (st === 'tool_result') {
-      applyToolResult(step);
-      pushProgress({ force: true, event: 'tool' });
-    }
-  };
-
-  // 会话号可能比本地任务号更早到，先记下来，对上后再写进当前任务
-  let pendingCli = null;
-  const rememberCli = (sid) => {
-    if (!sid || sid === knownCliSession) return;
-    knownCliSession = sid;
-    patchContributeTask(taskId, { cliSessionId: sid });
-    pushProgress({ force: true });
-  };
-  const onCliSession = (ev) => {
-    const sid = String(ev?.cliSessionId || '').trim();
-    if (!sid) return;
-    if (!trackedTaskId) {
-      pendingCli = { taskId: ev.taskId, sid };
-      return;
-    }
-    if (ev.taskId !== trackedTaskId) return;
-    rememberCli(sid);
-  };
-
-  executor.on('task:step', onStep);
-  executor.on('task:cliSession', onCliSession);
-  try {
-    liveContributeTasks.set(taskId, {
-      id: taskId,
-      assistantId,
-      name: contributeTaskName(assistantId),
-      runtime: contributeTaskRuntime(assistantId),
-      cliSessionId: knownCliSession || '',
-      workingDir,
-      prompt: prompt.replace(/\s+/g, ' ').slice(0, 160),
-      startedAt: started,
-    });
-    publishContributeTasks();
-    // 社区任务本轮附图 / 文件（data URL）→ executor 落盘
-    const attachImages = Array.isArray(msg.images) ? msg.images : [];
-    const attachFiles = Array.isArray(msg.files) ? msg.files : [];
-    // 本机应用 app:<cli> 直接跑该 CLI；智能体仍走 assistant:<资源id>
-    const appRuntime = contributedAppRuntime(assistantId);
-    const execTarget = appRuntime || `assistant:${assistantId}`;
-    const { taskId: localId } = await executor.execute(execTarget, prompt, {
-      mode: 'worker',
-      clientId: 'contribute',
-      sessionKey,
-      workingDir,
-      // 分享续聊带回上一轮 CLI 会话；没有 id 时用该工作目录最近一次（-c）
-      continueSession: !!msg.continue_session,
-      cliSessionId: String(msg.cli_session_id || '').trim() || undefined,
-      images: attachImages.length ? attachImages : undefined,
-      files: attachFiles.length ? attachFiles : undefined,
-      callContext: String(msg.call_context || '').trim().toLowerCase() || undefined,
-    });
-    trackedTaskId = localId;
-    liveAgentTasks.set(taskId, localId);
-    if (pendingCli && pendingCli.taskId === trackedTaskId) rememberCli(pendingCli.sid);
-    if (cancelledCloudTasks.has(taskId)) {
-      try { await executor.cancel(localId); } catch { /* 轮询会看到 cancelled */ }
-    }
-
-    // 比云端截止早一点交卷，已生成的正文才能在服务端放弃前送到调用方
-    const timeoutMs = Math.max(30_000, Number(msg.timeout_ms) || 10 * 60 * 1000);
-    const localTimeoutMs = Math.max(20_000, timeoutMs - 20_000);
-    const deadline = Date.now() + localTimeoutMs;
-    let status = null;
-    while (Date.now() < deadline) {
-      status = await executor.getTaskStatus(localId);
-      rememberCli(sessionIdForRunningTask(localId));
-      if (['completed', 'failed', 'cancelled'].includes(status?.status)) break;
-      await new Promise((r) => setTimeout(r, 400));
-    }
-    if (!status || !['completed', 'failed', 'cancelled'].includes(status.status)) {
-      pushProgress({ force: true });
-      const partial = String(textAcc || '').slice(0, 200_000);
-      let artifacts = [];
-      let failedArtifacts = [];
-      let skipped = [];
-      try {
-        ({ artifacts, failed: failedArtifacts, skipped } = await collectDeliverables(workingDir, deliveryText(partial, parts), started, beforeWorkspace, { viaCloud: !sink }));
-      } catch (e) {
-        log(`[agent] timeout artifacts failed: ${e.message}`);
-      }
-      try { await executor.cancel(localId); } catch { /* ignore */ }
-      commitAgentOutput(send, taskId, {
-        status: 'timeout',
-        error: `Agent task timeout (${Math.round(localTimeoutMs / 1000)}s)`,
-        output: hireGuard.redact(`${partial}${missingNote(skipped)}`, { workingDir }).slice(0, 200_000),
-        usage: { duration_ms: Date.now() - started },
-      }, artifacts, failedArtifacts);
-      noteRoute(false, `Agent task timeout (${Math.round(localTimeoutMs / 1000)}s)`);
-      return;
-    }
-
-    if (guardStopped) {
-      // 被智能管家终止：不交回任何内容
-      send({ type: 'agent_task_result', task_id: taskId, status: 'rejected', error: hireGuard.REJECT_MESSAGE, usage: { duration_ms: Date.now() - started } });
-      noteRoute(false, 'stopped by owner security policy');
-      return;
-    }
-    pushProgress({ force: true });
-    const transcript = textAcc;
-    const output = status?.result?.summary
-      || status?.result?.output
-      || transcript
-      || '';
-    // 执行器摘要更完整时用它做最终正文；分段过程仍留给网页
-    const finalText = (output && String(output).length > String(transcript || '').length)
-      ? String(output)
-      : String(transcript || output || '');
-    textAcc = finalText;
-
-    const ok = status?.status === 'completed';
-    const cliSessionId = String(status?.result?.cliSessionId || '').trim();
-    const finalBody = String(textAcc || output || '');
-    // 工作目录里本轮写出的图片和文件，回传给网页展示或下载
-    let artifacts = [];
-    let failedArtifacts = [];
-    let skipped = [];
-    try {
-      ({ artifacts, failed: failedArtifacts, skipped } = await collectDeliverables(workingDir, deliveryText(finalBody, parts), started, beforeWorkspace, { viaCloud: !sink }));
-    } catch (e) {
-      log(`[agent] collect artifacts failed: ${e.message}`);
-    }
-    if (artifacts.length) {
-      log(`[agent] artifacts ${artifacts.map((a) => a.name).join(', ')}`);
-    }
-    commitAgentOutput(send, taskId, {
-      status: ok ? 'completed' : (status?.status || 'failed'),
-      // 交回前本机再抹一遍密钥和本机路径
-      output: hireGuard.redact(`${finalBody}${missingNote(skipped)}`, { workingDir }).slice(0, 200_000),
-      error: ok ? null : hireGuard.redact(status?.error || status?.result?.output || 'failed', { workingDir }),
-      usage: { duration_ms: Date.now() - started },
-      cli_session_id: cliSessionId || undefined,
-    }, artifacts, failedArtifacts);
-    noteRoute(ok, ok ? undefined : (status?.error || status?.result?.output || 'failed'));
-  } catch (e) {
-    noteRoute(false, e.message);
-    send({
-      type: 'agent_task_result',
-      task_id: taskId,
-      status: 'failed',
-      error: e.message,
-      output: hireGuard.redact(String(textAcc || '').slice(0, 200_000), { workingDir }),
-      usage: { duration_ms: Date.now() - started },
-    });
-  } finally {
-    executor.off('task:step', onStep);
-    executor.off('task:cliSession', onCliSession);
-    liveAgentTasks.delete(taskId);
-    cancelledCloudTasks.delete(taskId);
-    if (liveContributeTasks.delete(taskId)) publishContributeTasks();
-  }
+  if (packed.artifacts.length) log(`[agent] artifacts ${packed.artifacts.map((a) => a.name).join(', ')}`);
+  commitAgentOutput(sendMsg, taskId, {
+    status: r.status,
+    output: `${r.output || ''}${missingNote([...(r.skipped || []), ...packed.skipped])}`.slice(0, 200_000),
+    error: r.error || null,
+    usage: { duration_ms: r.durationMs },
+    cli_session_id: r.cliSessionId,
+  }, packed.artifacts, packed.failed);
 }
 
 // ── WebSocket session ─────────────────────────────────────────────────────────
@@ -1419,9 +995,11 @@ function connect(cfg) {
       worker_key: liveCfg.worker_key,
       models,
       name: liveCfg.name || os.hostname(),
-      caps: meshHireReady() ? ['agents', 'mesh_hire'] : ['agents'],
+      // mesh_hire_http：雇佣和本人设备同一套接口（设备通道上的 HTTP）。旧的 mesh_hire（agent_task 消息）不再接，
+      // 旧版雇佣方领不到发给本机的票，自动改走云端转发
+      caps: meshHireReady() ? ['agents', 'mesh_hire_http'] : ['agents'],
     };
-    registeredMeshHire = regMsg.caps.includes('mesh_hire');
+    registeredMeshHire = regMsg.caps.includes('mesh_hire_http');
     log(`[agent] register caps=${regMsg.caps.join(',')}`);
     if (registeredMeshHire) {
       try { regMsg.mesh_device_id = require('./mesh/glue').getNode()?.deviceId || undefined; } catch { /* 没开设备网络 */ }
@@ -1561,7 +1139,8 @@ function connect(cfg) {
     if (msg.type === 'agent_task') {
       const cloudId = String(msg.task_id || '').trim();
       // 连接抖了一下但本机还在跑：不要再开一个 CLI，原来的进程会从新连接把进度送回去
-      if (cloudId && liveAgentTasks.has(cloudId)) {
+      const live = cloudId ? hireOrder.getRun(cloudId) : null;
+      if (live && !live.result) {
         log(`[agent] task ${cloudId} still running locally, skip redispatch`);
         return;
       }
@@ -1601,44 +1180,7 @@ function connect(cfg) {
 }
 
 async function cancelAgentTask(taskId) {
-  const executor = require('./agent-executor');
-  const cloudId = String(taskId || '').trim();
-  const localId = liveAgentTasks.get(cloudId);
-  cancelledCloudTasks.add(cloudId);
-  log(`[agent] cancel ${cloudId} local=${localId || '-'}`);
-  if (localId) {
-    try { await executor.cancel(localId); } catch (e) {
-      log(`[agent] cancel failed: ${e.message}`);
-    }
-  }
-}
-
-/**
- * 雇佣走设备通道来的一单（mesh/hire.js 已核对过雇佣票，task 的任务号、智能体、隔离键都来自票）。
- * 和 /ws/worker 来的走同一段出租逻辑；结果交出去之前先找云端结算，雇佣方已经取消的就不交。
- * @param {{ task: object, send: (obj) => void, settle: (status, durationMs) => Promise<{ok, status}> }} p
- */
-async function runHiredTask({ task, send: deliver, settle }) {
-  const cfg = loadConfig();
-  if (!cfg) { deliver({ type: 'agent_task_result', status: 'rejected', error: '这台设备没有开出租' }); return; }
-  if (liveAgentTasks.has(task.task_id)) return;
-  const started = Date.now();
-  const sink = async (obj) => {
-    if (obj.type !== 'agent_task_result') { deliver(obj); return; }
-    let verdict = null;
-    try { verdict = await settle(String(obj.status || 'failed'), Date.now() - started); } catch (e) { log(`[agent] mesh settle failed: ${e.message}`); }
-    if (verdict && verdict.ok === false && ['cancelled', 'expired'].includes(verdict.status)) {
-      deliver({ type: 'agent_task_result', status: 'cancelled', error: verdict.status === 'expired' ? 'timeout' : 'cancelled' });
-      return;
-    }
-    deliver(obj);
-  };
-  activeRequests++;
-  try {
-    await handleAgentTask(task, cfg, sink);
-  } finally {
-    activeRequests = Math.max(0, activeRequests - 1);
-  }
+  hireOrder.cancelOrder(taskId);
 }
 
 /** 设备网络状态变了：要是能不能接设备通道的雇佣变了，重新上报一次 */
@@ -1724,7 +1266,8 @@ function isRunning() { return running; }
 
 module.exports = {
   start, stop, isRunning, getStats, resetSuffixFromHeaders, reconnectWithLatestConfig,
-  runHiredTask, cancelAgentTask, refreshMeshHireCap,
+  cancelAgentTask, refreshMeshHireCap,
+  _handleAgentTask: handleAgentTask,
   listContributeTasks,
   resolveContributeTrace,
 };

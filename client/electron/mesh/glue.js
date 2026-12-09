@@ -443,28 +443,30 @@ function canServeHires() {
   return !!(node && node.official && !node.official.closed && cloud?.ready);
 }
 
-/** 出租方：雇佣票核对过的一单交给原来的出租逻辑；做完先结算再交结果 */
-function attachHireHandlers(n) {
-  n.hire.on('task', ({ claims, task, send }) => {
-    const worker = require('../agent-worker');
-    const { sign } = require('./keys');
-    const settle = async (status, durationMs) => {
-      if (!cloud?.ready) return null;
-      const sig = sign(n.key.privateKey, `tb-hire-settle|${claims.tid}|${status}`);
-      return cloud.settleHire(claims.tid, { status, sig, durationMs });
-    };
-    logLine(`[mesh] 接到雇佣 ${claims.tid}（${claims.aid}，经设备通道）`);
-    worker.runHiredTask({ task, send, settle }).catch((e) => {
-      logLine(`[mesh] 雇佣 ${claims.tid} 出错：${e.message}`);
-      send({ type: 'agent_task_result', status: 'failed', error: e.message });
-    });
-  });
-  n.hire.on('cancel', (tid) => { require('../agent-worker').cancelAgentTask(tid).catch(() => {}); });
+/**
+ * 出租方：本机网关收到的请求是不是雇来的（经雇佣连接转进来、带着本机发给某张票的凭证）。
+ * 只认本进程转进来的：外面的请求拿不到设备网络 Key，雇佣方发来的 x-tb-hire 在隧道里就被去掉了。
+ * @returns {{ claims: object, hirerName: string } | null}
+ */
+function hireGrant(headers = {}) {
+  const key = String(headers['x-tb-hire'] || '');
+  if (!key || !node || !isMeshRequest(headers)) return null;
+  return node.hire.grantFor(key);
 }
 
+/** 出租方：雇来的一单做完，先找云端结算（设备密钥签名）。云端说已取消、已到期就不交结果 */
+async function settleHire(claims, status, durationMs) {
+  if (!node || !cloud?.ready) return null;
+  const { sign } = require('./keys');
+  const sig = sign(node.key.privateKey, `tb-hire-settle|${claims.tid}|${status}`);
+  return cloud.settleHire(claims.tid, { status, sig, durationMs });
+}
+
+const HIRE_POLL_MS = 1000;
+
 /**
- * 雇佣方：领票 → 凭票经官方中继把任务交给出租方设备（端到端加密）→ 收结果。
- * 出租方没开设备网络、连不上时抛 code=mesh_unavailable（已退款），调用方照旧走云端转发。
+ * 雇佣方：领票 → 凭票连上出租方设备 → 和调自己的设备一样，用同一套接口派活、查进度、拉成品。
+ * 出租方没开设备网络、旧客户端、连不上时抛 code=mesh_unavailable（已退款），调用方照旧走云端转发。
  */
 async function hireViaMesh({ assistantId, prompt, owner, workerId, timeoutMs, images, files, sessionKey, onProgress } = {}) {
   const unavailable = (msg) => Object.assign(new Error(msg), { code: 'mesh_unavailable' });
@@ -473,62 +475,107 @@ async function hireViaMesh({ assistantId, prompt, owner, workerId, timeoutMs, im
   if (!node.official) throw unavailable('连不上官方中继');
   let t;
   try {
-    t = await cloud.hireTicket({ assistantId, owner, workerId, timeoutMs, sessionKey });
+    t = await cloud.hireTicket({ assistantId, owner, workerId, timeoutMs, sessionKey, proto: 'http' });
   } catch (e) {
     if (e.code === 'mesh_unavailable') throw unavailable(e.message);
     throw e;
   }
-  let gotAny = false;
-  const artifacts = [];
-  let manifest = null;
+  const tid = String(t.task_id);
+  const refund = async () => { try { await cloud.cancelHire(tid); } catch { /* 到期也会退 */ } };
+  let conn;
   try {
-    const r = await node.hire.run({
-      ticket: t.ticket,
-      task: { prompt, images, files, timeout_ms: timeoutMs },
-      onEvent: (m) => {
-        gotAny = true;
-        if (m.type === 'agent_task_progress') { try { onProgress?.(m); } catch { /* 回调出错不影响任务 */ } }
-        if (m.type === 'agent_task_output_manifest') manifest = m;
-        if (m.type === 'agent_task_artifacts') artifacts.push(...(m.artifacts || []));
-      },
-    });
-    const saved = checkHiredArtifacts(artifacts);
-    return {
-      ok: r.status === 'completed',
-      task_id: t.task_id,
-      status: r.status,
-      output: String(r.output || ''),
-      error: r.error || undefined,
-      usage: r.usage || {},
-      credits_charged: r.status === 'completed' ? t.credits_charged : 0,
-      call_context: t.call_context,
-      ...(saved.length ? { artifacts: saved } : {}),
-      ...(manifest?.missing?.length ? { missing_artifacts: manifest.missing } : {}),
-      via: 'mesh',
-    };
+    conn = await node.hire.connect(t.ticket);
   } catch (e) {
-    // 没收到对方任何消息就失败：退款，交给调用方走老路
-    if (!gotAny || e.code === 'timeout') {
-      try { await cloud.cancelHire(t.task_id); } catch { /* 到期也会退 */ }
-    }
-    if (!gotAny && e.code === 'unreachable') throw unavailable(e.message);
+    await refund();
+    if (e.code === 'unreachable') throw unavailable(e.message);
     throw e;
   }
-}
-
-/** 出租方交来的产出文件：核对 sha256，按和云端转发一样的形状（dataUrl）交给调用方 */
-function checkHiredArtifacts(list) {
-  const out = [];
-  for (const a of list || []) {
-    const raw = String(a?.dataUrl || '');
-    const comma = raw.indexOf(',');
-    if (!raw.startsWith('data:') || comma < 0) continue;
-    const buf = Buffer.from(raw.slice(comma + 1), 'base64');
-    const sha = require('crypto').createHash('sha256').update(buf).digest('hex');
-    if (a.sha256 && a.sha256 !== sha) continue;
-    out.push({ name: path.basename(String(a.name || 'file')), mime: a.mime || undefined, size: buf.length, sha256: sha, dataUrl: raw });
+  const proxy = (r) => node.hire.proxy(conn.key, r);
+  const call = async (method, p, body) => {
+    const resp = await proxy({
+      method, path: p, headers: { 'content-type': 'application/json' }, body: body ? Buffer.from(JSON.stringify(body)) : undefined,
+    });
+    const text = (await tunnel.readAll(resp)).toString('utf8');
+    let obj = null;
+    try { obj = JSON.parse(text); } catch { /* 下面报错 */ }
+    if (!obj || resp.status >= 400) {
+      throw Object.assign(new Error(obj?.error?.message || text.slice(0, 200) || `HTTP ${resp.status}`), { status: resp.status });
+    }
+    return obj;
+  };
+  const one = `/v1/agent/responses/${encodeURIComponent(tid)}`;
+  let obj;
+  try {
+    obj = await call('POST', '/v1/agent/responses', { input: prompt, background: true, metadata: { images: images || null, files: files || null } });
+  } catch (e) {
+    // 出租方一个字都没回就失败：退款，交给调用方走老路
+    await refund();
+    if (e.code === 'unreachable' || !e.status) throw unavailable(e.message);
+    throw e;
   }
-  return out;
+  logLine(`[mesh] 雇佣 ${tid} 已交给出租方设备（${assistantId}）`);
+  const deadline = Number(t.expires_at) * 1000 || (Date.now() + (timeoutMs || 620000));
+  let lastParts = '';
+  let errors = 0;
+  const report = (o) => {
+    const parts = o?.metadata?.parts;
+    const sig = JSON.stringify(parts || []);
+    if (!parts || sig === lastParts) return;
+    lastParts = sig;
+    try { onProgress?.({ type: 'agent_task_progress', task_id: tid, parts }); } catch { /* 回调出错不影响任务 */ }
+  };
+  report(obj);
+  while (['queued', 'in_progress', 'pending'].includes(obj.status)) {
+    if (Date.now() > deadline) {
+      try { await call('POST', `${one}/cancel`); } catch { /* 对方不在也要退款 */ }
+      await refund();
+      throw Object.assign(new Error('出租方没有在时限内交回结果'), { code: 'timeout' });
+    }
+    await new Promise((r) => setTimeout(r, HIRE_POLL_MS));
+    try {
+      obj = await call('GET', one);
+      errors = 0;
+    } catch (e) {
+      // 偶尔断一下：重连再查。一直连不上就放弃，出租方没结算的话云端到期退款
+      errors += 1;
+      if (errors >= 10) throw e;
+      try { conn = await node.hire.connect(t.ticket); } catch { /* 下一轮再试 */ }
+      continue;
+    }
+    report(obj);
+  }
+  // 成品：和本人设备一样凭清单拉，校验 sha256；雇佣只经官方中继，单个按中继上限
+  const outputsMod = require('../task-outputs');
+  const meshFiles = require('./files');
+  const meta = obj.metadata || {};
+  const artifacts = [];
+  const missing = Array.isArray(meta.missing_files) ? meta.missing_files.map(String) : [];
+  const dest = meshFiles.inboxDir(`hire-${tid}`);
+  for (const entry of Array.isArray(meta.mesh_files) ? meta.mesh_files : []) {
+    try {
+      const got = await meshFiles.pull({ proxy: (_id, r) => proxy(r), deviceId: conn.key, entry, destDir: dest, viaOfficialRelay: true });
+      artifacts.push(outputsMod.trustLocalArtifact({
+        name: path.basename(got.path), mime: entry.mime || meshFiles.mimeOf(got.path), size: got.size, sha256: entry.sha256, path: got.path,
+      }));
+    } catch (e) {
+      logLine(`[mesh] 雇佣 ${tid} 的成品没拉到：${e.message}`);
+      missing.push(String(entry?.name || 'file'));
+    }
+  }
+  const output = require('../agent-executor').meshOutputText(obj);
+  return {
+    ok: obj.status === 'completed',
+    task_id: tid,
+    status: obj.status,
+    output,
+    error: obj.error?.message || undefined,
+    usage: obj.usage || {},
+    credits_charged: obj.status === 'completed' ? t.credits_charged : 0,
+    call_context: t.call_context,
+    ...(artifacts.length ? { artifacts } : {}),
+    ...(missing.length ? { missing_artifacts: missing } : {}),
+    via: 'mesh',
+  };
 }
 
 /** 等批准的新设备（本机已入网时才有） */
@@ -763,7 +810,6 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
       if (cloud?.ready) scheduleApprovalRetry();
       return null;
     }
-    attachHireHandlers(node);
     // 接着跟上次没做完的远端任务
     try { require('../agent-executor').resumeMeshTasks(); } catch { /* 执行器没就绪 */ }
     // 某台设备重新上线：它身上没做完的、标过失联的任务再查一次
@@ -1633,7 +1679,7 @@ function resolveWorkspace(name) {
 module.exports = {
   setCloud, cloudStatus: () => ({ connected: !!cloud?.ready, ...cloudState }),
   getSelfSettings, updateSelfSettings, addWorkspace, removeWorkspace, selfLoad, pendingDevices, decidePending,
-  canServeHires, hireViaMesh,
+  canServeHires, hireViaMesh, hireGrant, settleHire,
   meshDirPath, workspaceConfig, isSelfDevice, findDevice, meshProviders, meshProviderLabel, meshFromLabel, meshPathOf,
   submitAgentTask,
   fetchAgentTask,

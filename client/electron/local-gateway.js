@@ -4660,7 +4660,15 @@ function handleRequest(req, res) {
       res.end(JSON.stringify({ error: { message: 'only my own devices can fetch files', type: 'forbidden' } }));
       return;
     }
-    require('./mesh/files').serve(decodeURIComponent(cleanPath.slice('/v1/mesh/files/'.length)), res);
+    const token = decodeURIComponent(cleanPath.slice('/v1/mesh/files/'.length));
+    // 雇来的：只能拉自己那一单的成品
+    const hire = require('./mesh/glue').hireGrant(req.headers);
+    if (hire && require('./mesh/files').lookup(token)?.taskId !== `hire:${hire.claims.tid}`) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: '文件不在了（过期或已删除）', type: 'not_found' } }));
+      return;
+    }
+    require('./mesh/files').serve(token, res);
     return;
   }
 

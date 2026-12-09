@@ -1249,12 +1249,7 @@ class MeshNode extends EventEmitter {
     if (m.type === 'pong') { const s = this.sessions.get(from); if (s) s.rttMs = Date.now() - Number(m.t); return; }
     if (m.type === 'http_request') { this._serve(from, m); return; }
     if (m.type === 'cancel') { this.serving.get(`${from}:${m.req_id}`)?.cancel(); return; }
-    const p = this.pending.get(m.req_id);
-    if (!p || p.device !== from) return;
-    if (m.type === 'http_head') p.head(m.status, m.headers || {});
-    else if (m.type === 'chunk') p.push(keys.fromB64u(m.d));
-    else if (m.type === 'done') p.end();
-    else if (m.type === 'error') p.fail(Object.assign(new Error(m.message || '对端出错'), { status: 502 }));
+    tunnel.deliverResponse(this.pending, from, m);
   }
 
   // ── HTTP 请求 ──────────────────────────────────────────────────────────────
@@ -1275,39 +1270,9 @@ class MeshNode extends EventEmitter {
     if (agentPost) this.log(`[mesh] 发出智能体任务 → ${this._label(id)}（${via}）`);
     const started = Date.now();
     let p;
-    const queue = [];
-    let wake = null;
-    let ended = false;
-    let failure = null;
-    const notify = () => { const w = wake; wake = null; w?.(); };
     try {
-      p = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(reqId); reject(Object.assign(new Error(`${this._label(id)} 没有响应`), { status: 504 })); }, HEAD_TIMEOUT_MS);
-      timer.unref?.();
-      const entry = {
-        device: id,
-        head: (status, headers) => {
-          clearTimeout(timer);
-          resolve({
-            status, headers,
-            chunks: (async function* gen() {
-              for (;;) {
-                if (queue.length) { yield queue.shift(); continue; }
-                if (failure) throw failure;
-                if (ended) return;
-                await new Promise((r) => { wake = r; });
-              }
-            }()),
-          });
-        },
-        push: (buf) => { queue.push(buf); notify(); },
-        end: () => { ended = true; this.pending.delete(reqId); notify(); },
-        fail: (e) => { failure = e; this.pending.delete(reqId); clearTimeout(timer); reject(e); notify(); },
-      };
-      this.pending.set(reqId, entry);
-      const body = req.body ? Buffer.from(req.body) : Buffer.alloc(0);
-      this._send(id, { type: 'http_request', req_id: reqId, method: req.method, path: req.path, headers: req.headers || {}, body: keys.b64u(body) })
-        .catch((e) => entry.fail(e));
+      p = await tunnel.openRequest(this.pending, {
+        peer: id, reqId, req, timeoutMs: HEAD_TIMEOUT_MS, label: this._label(id), send: (obj) => this._send(id, obj),
       });
     } catch (e) {
       // 查询进度失败由跟任务的那一侧记「状态变了才打」；派任务失败在这里记一次
@@ -1319,17 +1284,10 @@ class MeshNode extends EventEmitter {
   }
 
   _serve(from, m) {
-    const key = `${from}:${m.req_id}`;
-    const send = (obj) => this._send(from, { ...obj, req_id: m.req_id });
-    const handle = tunnel.serveLocal({ method: m.method, path: m.path, headers: m.headers, body: keys.fromB64u(m.body) }, {
-      gatewayPort: this.opts.gatewayPort, meshKey: this.meshKey, fromDeviceId: from, log: this.log,
-    }, {
-      head: (status, headers) => { send({ type: 'http_head', status, headers }).catch(() => handle.cancel()); },
-      chunk: (buf) => send({ type: 'chunk', d: keys.b64u(buf) }),
-      done: () => { this.serving.delete(key); send({ type: 'done' }).catch(() => {}); },
-      error: (message) => { this.serving.delete(key); send({ type: 'error', message }).catch(() => {}); },
+    tunnel.serveRequest(this.serving, {
+      peer: from, m, send: (obj) => this._send(from, obj),
+      ctx: { gatewayPort: this.opts.gatewayPort, meshKey: this.meshKey, fromDeviceId: from, log: this.log },
     });
-    this.serving.set(key, handle);
   }
 
   // ── 描述、在线状态 ─────────────────────────────────────────────────────────

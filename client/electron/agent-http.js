@@ -579,6 +579,16 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
   const executor = require('./agent-executor');
   const meshGlue = require('./mesh/glue');
   if (route.op !== 'create') req.resume();
+  // 雇来的（经雇佣连接转进来）：同一套接口，按雇佣的规矩办——只能建、查、停票上这一单
+  const hire = meshGlue.hireGrant(req.headers);
+  if (hire) {
+    try {
+      await handleHired(req, res, route, hire);
+    } catch (e) {
+      if (!res.headersSent) sendJson(res, e.status || 400, { error: { message: e.message, type: 'invalid_request_error' } });
+    }
+    return true;
+  }
   // 成品地址按这次请求的 host 签；经设备通道来的仍给本机路径，派活方自己拉
   const view = { origin: meshGlue.isMeshRequest(req.headers) ? null : fileLinks.requestOrigin(req) };
   // 提前声明：任务中途抛错时，catch 仍能把已解析的提示词和智能体记进明细。
@@ -939,6 +949,110 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
     sendJson(res, status, { error: { message, type: 'invalid_request_error' } });
     return true;
   }
+}
+
+// ── 雇来的单子 ───────────────────────────────────────────────────────────────
+// 和本人、本人其它设备的调用是同一个接口、同一个执行器、同一套成品收取和文件清单；
+// 不同的只有规矩，都在 hire-order：出租的智能体、隔离目录、安全审查、脱敏、先结算再交结果。
+
+/** 建过的票（一张票只做一单，结果过期清掉后也不能再建） */
+const hiredOnce = new Set();
+
+async function handleHired(req, res, route, hire) {
+  const hireOrder = require('./hire-order');
+  const c = hire.claims;
+  const tid = String(c.tid);
+  if (route.op === 'create') {
+    const { body } = await readBody(req);
+    let run = hireOrder.getRun(tid);
+    if (!run) {
+      if (hiredOnce.has(tid)) {
+        sendJson(res, 410, { error: { message: '这张雇佣票已经用过了', type: 'hire_used' } });
+        return;
+      }
+      hiredOnce.add(tid);
+      try { require('./mesh/glue').logLine(`[mesh] 接到雇佣 ${tid}（${c.aid}，经设备通道）`); } catch { /* 只是日志 */ }
+      const md = body.metadata && typeof body.metadata === 'object' ? body.metadata : {};
+      const meshGlue = require('./mesh/glue');
+      run = hireOrder.startHireOrder({
+        // 这单是谁、做什么都从票上取，请求里写的不算
+        taskId: tid,
+        assistantId: String(c.aid || ''),
+        consumerKey: String(c.ck || '') || undefined,
+        sessionDirKey: String(c.sk || '') || `task-${tid}`,
+        callContext: c.ctx || 'hired',
+        hirerName: hire.hirerName,
+        timeoutMs: Math.max(30_000, c.exp * 1000 - Date.now() - 30_000),
+        via: 'mesh',
+        keepUntil: c.exp * 1000,
+        settle: (status, durationMs) => meshGlue.settleHire(c, status, durationMs),
+      }, {
+        prompt: inputText(body.input).slice(0, 50_000),
+        images: Array.isArray(md.images) ? md.images : null,
+        files: Array.isArray(md.files) ? md.files : null,
+      });
+      // 做完就去结算，不等雇佣方来查
+      hireOrder.settleOnce(run).catch(() => {});
+    }
+    sendJson(res, 200, await hiredView(run));
+    return;
+  }
+  if ((route.op === 'get' || route.op === 'cancel') && route.id === tid) {
+    const run = hireOrder.getRun(tid);
+    if (!run) {
+      sendJson(res, 404, { error: { message: 'Task not found', type: 'not_found' } });
+      return;
+    }
+    if (route.op === 'cancel') hireOrder.cancelOrder(tid);
+    sendJson(res, 200, await hiredView(run));
+    return;
+  }
+  sendJson(res, 403, { error: { message: 'only this hire is allowed on a hire connection', type: 'forbidden' } });
+}
+
+/** 雇来的单子对外的样子：进行中只给过程（已脱敏）；做完先结算，云端说取消了就不交结果；成品给文件清单，雇佣方凭凭证拉 */
+async function hiredView(run) {
+  const hireOrder = require('./hire-order');
+  const tid = run.order.taskId;
+  const parts = run.transcript ? run.transcript.publicParts() : [];
+  const meta = { harness_id: run.order.assistantId, call_context: run.order.callContext || 'hired', parts };
+  if (!run.result) return { id: tid, object: 'response', status: 'in_progress', output: [], metadata: meta };
+  const settled = await hireOrder.settleOnce(run);
+  if (!settled.deliver) {
+    return { id: tid, object: 'response', status: 'cancelled', output: [], error: { message: settled.error, type: 'hire_cancelled' }, metadata: meta };
+  }
+  const r = run.result;
+  if (!run.offered) run.offered = offerHireFiles(r.files, tid);
+  const offer = await run.offered;
+  const text = `${r.output || ''}${require('./task-outputs').missingNote([...(r.skipped || []), ...offer.skipped])}`;
+  return {
+    id: tid,
+    object: 'response',
+    status: r.status,
+    output: text ? [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] : [],
+    ...(r.error ? { error: { message: r.error, type: 'task_failed' } } : {}),
+    usage: { duration_ms: r.durationMs },
+    metadata: { ...meta, cli_session_id: r.cliSessionId, mesh_files: offer.entries },
+  };
+}
+
+/** 这单的成品登记成文件清单（mesh/files），和本人设备之间传文件同一套；雇佣只经官方中继，单个按中继上限 */
+async function offerHireFiles(files, tid) {
+  const meshFiles = require('./mesh/files');
+  const entries = [];
+  const skipped = [];
+  for (const f of files || []) {
+    if (f.size > meshFiles.RELAY_MAX_BYTES) {
+      skipped.push({ name: f.name, reason: `超过 ${meshFiles.RELAY_MAX_BYTES / 1048576}MB，经官方中继不传` });
+      continue;
+    }
+    try {
+      entries.push(await meshFiles.offerFile(f.path, { taskId: `hire:${tid}`, name: f.name }));
+    } catch (e) {
+      skipped.push({ name: f.name, reason: `读不出来：${e.code || e.message}` });
+    }
+  }
+  return { entries, skipped };
 }
 
 function writeEvent(res, event, data) {

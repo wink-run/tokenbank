@@ -384,6 +384,13 @@ function cleanupOutputs({ now = Date.now(), ttlMs = TTL_MS } = {}) {
   return removed;
 }
 
+/** 本进程自己从别的设备拉下来、校验过的文件。只认对象本身（不是字段），对方发来的 path 冒充不了 */
+const trustedLocal = new WeakSet();
+function trustLocalArtifact(item) {
+  if (item && typeof item === 'object' && item.path) trustedLocal.add(item);
+  return item;
+}
+
 /**
  * 远端（雇佣的、社区的）带回来的成品：内容在 data URL 里的落成本机文件，清单里只留路径。
  * 只有中转地址的照旧用地址。对方给的 path 一律不认：那是对方机器上的路径。
@@ -399,6 +406,18 @@ function persistRelayedArtifacts(taskId, raw, normalizeRemote) {
   for (const item of raw) {
     if (out.length >= MAX_FILES) break;
     if (!item || typeof item !== 'object') continue;
+    if (trustedLocal.has(item)) {
+      // 本机已经拉下来、校验过的（设备通道上的雇佣）：挪进这单的输出目录
+      if (!dir) dir = prepareOutputDir(taskId);
+      if (!dir) continue;
+      try {
+        const dest = freeName(dir, path.basename(item.path));
+        try { fs.renameSync(item.path, dest); } catch { fs.copyFileSync(item.path, dest); }
+        const mime = item.mime || mimeOf(dest);
+        out.push({ name: path.basename(dest), mime, kind: kindOf(mime), size: item.size, path: dest });
+      } catch { /* 文件没了就跳过 */ }
+      continue;
+    }
     const m = /^data:([^;,]*)?(?:;[^,]*)?;base64,(.*)$/s.exec(String(item.dataUrl || ''));
     if (!m) {
       rest.push(item);
@@ -453,6 +472,7 @@ async function publishForRelay(artifacts, text, { link, log } = {}) {
 module.exports = {
   prepareOutputDir,
   persistRelayedArtifacts,
+  trustLocalArtifact,
   publishForRelay,
   deliveryHint,
   harvestTaskOutputs,

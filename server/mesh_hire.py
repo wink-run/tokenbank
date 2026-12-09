@@ -34,6 +34,9 @@ logger = logging.getLogger("server")
 router = APIRouter()
 
 MESH_HIRE_CAP = "mesh_hire"
+# 新协议：雇佣和本人设备走同一套接口（设备通道上的 HTTP）。出租方会这套才报这个能力；
+# 新的雇佣方领票时带 proto=http，只派给会的出租方，旧的出租方由雇佣方改走云端转发。
+MESH_HIRE_HTTP_CAP = "mesh_hire_http"
 _tables_ready = False
 
 
@@ -89,6 +92,7 @@ class TicketRequest(BaseModel):
     worker_id: Optional[str] = None
     timeout_ms: Optional[int] = None
     session_key: Optional[str] = None
+    proto: Optional[str] = None
 
 
 @router.post("/mesh/hire/ticket")
@@ -106,8 +110,9 @@ async def hire_ticket(req: TicketRequest, uid: int = Depends(get_current_user_id
         exclude_device_id=req.caller_device_id.strip() or None,
     )
     picked = None
+    need_cap = MESH_HIRE_HTTP_CAP if (req.proto or "").strip().lower() == "http" else MESH_HIRE_CAP
     for w in workers:
-        if MESH_HIRE_CAP not in (getattr(w, "caps", None) or []):
+        if need_cap not in (getattr(w, "caps", None) or []):
             continue
         mesh_dev = getattr(w, "mesh_device_id", "") or getattr(w, "device_id", "")
         ep = await _endpoint_of(mesh_dev, worker_owner_id(w))
