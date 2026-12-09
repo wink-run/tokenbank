@@ -856,6 +856,17 @@ export async function listShares(agentId) {
   }
 }
 
+/** 按分享 id 取一条分享（点分享链接唤起 App 时用）；取不到返回 null */
+export async function fetchShare(shareId) {
+  try {
+    const { res, data } = await cloudJson(`/api/agent-chats/shares/${encodeURIComponent(shareId)}`);
+    if (!res.ok || !data?.id) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 /** 接着聊一条分享：当前这段先存进历史 */
 export function openShare(key, agentId, share) {
   if (runners.has(key) || !share?.id) return;

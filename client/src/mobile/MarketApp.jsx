@@ -18,6 +18,7 @@ import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
 import AgentChat from './AgentChat';
 import { CreditsLedger, inviteLink, shareInvite, useRewardHint } from './Credits';
 import { useChats, isRunning, resumePending } from './chatStore';
+import { takePendingLink } from './appLinks';
 
 /** 登录时取「公开 + 圈子 + 在线」，再补上公开库里的名片，和交易页同口径 */
 async function loadAgents(loggedIn) {
@@ -745,6 +746,17 @@ function Shell({ onPushed }) {
     };
     window.addEventListener('tb:open-agent', open);
     return () => window.removeEventListener('tb:open-agent', open);
+  }, [navigate]);
+  // 分享链接唤起 App：打开这个智能体的对话，带分享就接着那段聊
+  useEffect(() => {
+    const open = () => {
+      const link = takePendingLink();
+      if (!link) return;
+      navigate(`/market/${encodeURIComponent(link.agentId)}`, { state: link.shareId ? { shareId: link.shareId } : null });
+    };
+    open();
+    window.addEventListener('tb:app-link', open);
+    return () => window.removeEventListener('tb:app-link', open);
   }, [navigate]);
   if (loading) return <div className="h-full flex items-center justify-center text-zinc-400">…</div>;
   return (

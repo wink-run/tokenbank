@@ -12,7 +12,7 @@ import { quoteSnippet } from '../lib/chat-quote';
 import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
 import {
   useConv, isRunning, setOpenConv, setDraft, newChat, stopChat, useHistory, openHistory, deleteHistory,
-  sendMessage, regenerate, editFailed, shareConv, syncShare, listShares, openShare,
+  sendMessage, regenerate, editFailed, shareConv, syncShare, listShares, openShare, fetchShare,
 } from './chatStore';
 
 // 和网页同样的数量：图片 3 张，其他文件 4 个、每个 8MB。
@@ -372,6 +372,17 @@ export default function AgentChat() {
   };
   const signIn = () => navigate('/login', { state: { from: location.pathname } });
   const foreign = conv?.foreignTurn || null;
+
+  // 从分享链接唤起 App：拉这段分享，接着聊
+  const linkShare = location.state?.shareId || '';
+  useEffect(() => {
+    if (!linkShare || conv?.shareId === linkShare) return undefined;
+    let alive = true;
+    fetchShare(linkShare).then((share) => {
+      if (alive && share && (!share.assistant_id || share.assistant_id === id)) openShare(key, id, share);
+    });
+    return () => { alive = false; };
+  }, [linkShare]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 分享出去的对话：打开时拉一次，看着的时候每 3 秒拉一次，别人接着说的能看到
   useEffect(() => {

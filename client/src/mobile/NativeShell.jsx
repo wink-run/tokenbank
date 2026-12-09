@@ -6,6 +6,7 @@ import { LangProvider, useLang } from '../store/lang';
 import TabBarView, { TAB_ICONS } from './TabBarView';
 import BackendSettings, { useAccountToken } from './BackendSettings';
 import { getBackendUrl, probeBackend, reloadApp } from '../platform/native';
+import { initAppLinks } from './appLinks';
 
 const MarketApp = lazy(() => import('./MarketApp'));
 
@@ -141,6 +142,13 @@ export default function NativeShell({ App = null }) {
     const go = () => setTab('agents');
     window.addEventListener('tb:open-agent', go);
     return () => window.removeEventListener('tb:open-agent', go);
+  }, []);
+  // 点了分享链接唤起 App：切到智能体栏，由那边打开对话
+  useEffect(() => {
+    const go = () => setTab('agents');
+    window.addEventListener('tb:app-link', go);
+    initAppLinks();
+    return () => window.removeEventListener('tb:app-link', go);
   }, []);
   // 工作台里点了「登录」：切到「我的」，由那边打开登录页
   useEffect(() => {

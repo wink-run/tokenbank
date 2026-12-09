@@ -340,6 +340,15 @@ async def sharer_landing_page(sharer: str):
     return FileResponse("static/sharer-landing.html")
 
 
+@app.get("/.well-known/apple-app-site-association")
+@app.get("/apple-app-site-association")
+async def apple_app_site_association_route():
+    """iOS 通用链接声明：分享出去的 /a/、/agents/ 链接，装了 App 的直接用 App 打开"""
+    from app_links import apple_app_site_association
+
+    return JSONResponse(apple_app_site_association(), headers={"Cache-Control": "public, max-age=3600"})
+
+
 @app.get("/privacy")
 async def privacy_policy():
     """App Store / 公开可访问的隐私政策页"""
