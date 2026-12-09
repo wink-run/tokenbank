@@ -136,8 +136,14 @@ function outputStreamEvent(prev, step) {
  * 清单准备好之前，对外仍报「进行中」，免得派活方以为做完了就不再来取清单。
  */
 const meshOutputsPending = new Set();
+// 同步调用要等清单定了再回话：任务号 → { done: Promise, kick: 立刻查一次 }
+const meshOutputsWaiters = new Map();
 function collectMeshOutputs(executor, taskId, workingDir, before) {
   meshOutputsPending.add(taskId);
+  let resolveDone;
+  let timer = null;
+  const waiter = { done: new Promise((r) => { resolveDone = r; }), kick: () => {} };
+  meshOutputsWaiters.set(taskId, waiter);
   const started = Date.now();
   let stoppedAt = 0;
   const tick = async () => {
@@ -149,7 +155,7 @@ function collectMeshOutputs(executor, taskId, workingDir, before) {
       if (!stoppedAt) stoppedAt = Date.now();
       if (Date.now() - stoppedAt < 30 * 1000) done = false;
     }
-    if (!done && Date.now() - started < 48 * 3600 * 1000) { const t = setTimeout(tick, 2000); t.unref?.(); return; }
+    if (!done && Date.now() - started < 48 * 3600 * 1000) { timer = setTimeout(tick, 2000); timer.unref?.(); return; }
     try {
       if (done) {
         const files = require('./mesh/files');
@@ -193,10 +199,24 @@ function collectMeshOutputs(executor, taskId, workingDir, before) {
       console.warn('[mesh] 整理产出文件失败：', e.message);
     } finally {
       meshOutputsPending.delete(taskId);
+      meshOutputsWaiters.delete(taskId);
+      resolveDone();
     }
   };
-  const t = setTimeout(tick, 2000);
-  t.unref?.();
+  waiter.kick = () => { if (timer) { clearTimeout(timer); timer = null; tick(); } };
+  timer = setTimeout(tick, 2000);
+  timer.unref?.();
+}
+
+/** 同步调用：任务做完后等清单整理好（最多 maxMs），对方据此一次拿到完整结果 */
+async function settleMeshOutputs(executor, taskId, task, maxMs = 40 * 1000) {
+  const w = meshOutputsWaiters.get(taskId);
+  if (!w) return task;
+  w.kick();
+  let t;
+  await Promise.race([w.done, new Promise((r) => { t = setTimeout(r, maxMs); })]);
+  clearTimeout(t);
+  try { return await executor.getTaskStatus(taskId); } catch { return task; }
 }
 
 /**
@@ -848,6 +868,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
         }
       }
       try { meshBefore = require('./contribute-session').snapshotWorkspace(workingDir); } catch { meshBefore = null; }
+      meshGlue.logLine(`[mesh] 其他设备派来的任务在 ${workingDir || '（没有工作目录）'} 执行${continueSession ? '，续上一轮' : ''}`);
     }
     const { taskId } = await executor.execute(resolved.agentId, prompt, {
       ...resolved.options,
@@ -913,6 +934,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
     let task;
     try {
       task = await waitTask(executor, taskId);
+      if (['completed', 'failed', 'cancelled'].includes(task?.status)) task = await settleMeshOutputs(executor, taskId, task);
     } finally {
       detachStream();
     }

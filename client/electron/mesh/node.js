@@ -1077,17 +1077,23 @@ class MeshNode extends EventEmitter {
     }
     const up = this.uplink;
     if (up && !up.closed && up.peers.has(id)) return { kind: 'relay', send: (data) => up.send(id, data), buffered: () => up.buffered, link: up };
+    const of = this.official;
+    const viaOfficial = () => ((of && !of.closed && of.peers.has(id))
+      ? { kind: 'relay', official: true, send: (data) => of.send(id, data), buffered: () => of.buffered, link: of }
+      : null);
+    // 手动指定了官方中继：对方在官方上就走官方，哪怕它还挂在别的设备上。
+    // 不在官方上（还没收到这个设置）时仍经别的设备转，设置才传得过去
+    if (opts.official !== false && this._relayPref().value === 'official') {
+      const r = viaOfficial();
+      if (r) return r;
+    }
     // 直连着的另一台设备开着中继、对方也连在它上面：经它转，不必绕官方
     for (const l of this.links.values()) {
       if (l === up || l.closed || !l.info?.relay || !l.peers.has(id)) continue;
       return { kind: 'relay', send: (data) => l.send(id, data), buffered: () => l.buffered, link: l };
     }
     if (opts.official === false) return null;
-    const of = this.official;
-    if (of && !of.closed && of.peers.has(id)) {
-      return { kind: 'relay', official: true, send: (data) => of.send(id, data), buffered: () => of.buffered, link: of };
-    }
-    return null;
+    return viaOfficial();
   }
 
   // ── 端到端会话 ─────────────────────────────────────────────────────────────

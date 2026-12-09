@@ -509,3 +509,23 @@ test('连接很久没收到任何消息：当断了，主动断开', () => {
   node._pingAll();
   assert.deepStrictEqual([alive.pinged, alive.terminated, dead.pinged, dead.terminated], [1, 0, 0, 1]);
 });
+
+test('手动指定官方中继：对方在官方上就走官方，不在时仍经别的设备转（设置才传得过去）', () => {
+  const dev = device('route-pref', 'r-a', '7');
+  const n = new MeshNode({
+    dir: dev.dir, userId: dev.userId, cert: dev.cert, issuerKeys: [issuer.publicKey],
+    listen: false, lanDiscovery: false, relayUrls: ['ws://127.0.0.1:1/mesh/ws'], log: () => {},
+    relay: { pref: 'official', prefAt: 5 },
+  });
+  // 直连着 r-b，它开着中继、r-c 也挂在它上面
+  const viaB = { closed: false, info: { device_id: 'r-b', relay: true }, peers: new Set(['r-b', 'r-c']), send: () => {}, buffered: 0 };
+  n.links.set('r-b', viaB);
+  assert.strictEqual(n._route('r-c').link, viaB, 'r-c 还不在官方上：经 r-b 转');
+  const official = { closed: false, peers: new Set(['r-c']), send: () => {}, buffered: 0 };
+  n.official = official;
+  const r = n._route('r-c');
+  assert.ok(r.official && r.link === official, 'r-c 到了官方上：走官方');
+  // 自动模式下照旧优先经自己的设备转
+  n.opts.relay = { pref: 'auto', prefAt: 6 };
+  assert.strictEqual(n._route('r-c').link, viaB);
+});

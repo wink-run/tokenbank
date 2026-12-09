@@ -24,6 +24,11 @@ function runningInDocker() {
   try { return fs.existsSync('/.dockerenv'); } catch { return false; }
 }
 
+/** 桌面版（Electron 应用）不当中继。命令行网关（TOKENBANK_CLI=1，含 Docker 里的）和容器都算网关，可以当 */
+function isDesktopApp() {
+  return !runningInDocker() && process.env.TOKENBANK_CLI !== '1';
+}
+
 /**
  * 设备网络不另开端口，挂在网关已有端口上（/mesh/ws、/mesh/ping）。
  * 同一局域网直连，不经中继。公网地址只在网关对外开着、云端回拨验过之后才用来当中继。
@@ -772,8 +777,7 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
     const manualAddr = publicAddrOf(cfg, runtime.port);
     publicAddrManual = !!manualAddr;
     const { MeshNode } = require('./node');
-    // 判断是否为桌面版：非 Docker 环境即为桌面版
-    const isDesktop = !runningInDocker();
+    const isDesktop = isDesktopApp();
     node = new MeshNode({
       dir: meshDir(),
       userId: cfg.user_id,
@@ -1492,7 +1496,7 @@ function getSelfSettings() {
     relay_mode: c.relay_mode || 'auto',
     relay_pref: node ? node.relayInfo().pref.value : (c.relay_pref || 'auto'),
     // 桌面版不当中继，下拉里不出现「本机」
-    can_relay: node ? !node.opts.isDesktop : !runningInDocker(),
+    can_relay: node ? !node.opts.isDesktop : !isDesktopApp(),
     relay: node ? node.relayInfo() : null,
     default_workspace: ws.default || '',
     builtin_workspace: { path: workspaces.BUILTIN_DISPLAY },
@@ -1688,5 +1692,5 @@ module.exports = {
   isMeshKey, isMeshRequest, isHop, checkIncoming, mapWorkspace, prevOfflineError, pullFile, pullInputs, selfDeviceId,
   devicesView, extraModels, extraHarnesses, reconnectNow, resetMesh, cleanupDevices,
   routeChat, routeAgentCreate, routeAgentById, resolveWorkspace, setName, setSelfName,
-  _internal: { sseRewriter, rewriteResponse, parseMeshTaskId, describeSelf, buildAddressBook },
+  _internal: { sseRewriter, rewriteResponse, parseMeshTaskId, describeSelf, buildAddressBook, isDesktopApp },
 };

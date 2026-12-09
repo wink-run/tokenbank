@@ -111,7 +111,9 @@ function writeFakeClaude(binDir) {
 const fs = require('fs'); const path = require('path'); const crypto = require('crypto');
 const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('2.0.0 (Claude Code, mesh demo)'); process.exit(0); }
-const prompt = args[args.length - 1];
+// 提示词是位置参数，后面可能跟着 --add-dir <目录>（输出目录、项目目录）
+const rest = args.slice(); while (rest.length >= 2 && rest[rest.length - 2] === '--add-dir') rest.splice(-2);
+const prompt = rest[rest.length - 1];
 const ri = args.indexOf('--resume');
 const resumed = ri >= 0 ? args[ri + 1] : '';
 const sid = resumed || crypto.randomUUID();
@@ -146,7 +148,7 @@ function writeMeshConfig(dev, peers, issuer, extra = {}) {
     cert: dev.cert,
     issuer_keys: [issuer.publicKey],
     port: dev.meshPort,
-    peers: peers.map((p) => ({ endpoint_id: p.endpointId, direct_addrs: [`127.0.0.1:${p.meshPort}`] })),
+    peers,
     lan_port: LAN_PORT,
     presence_ms: 2000,
     ...extra,
@@ -167,8 +169,11 @@ function startGateway(dev, envExtra = {}) {
 
 /** 起一个 tokenbank MCP（和应用配置里写的同一个 stdio 进程，转给网关），按 JSON-RPC 调工具 */
 function startMcp(dev, env = {}) {
+  // MCP 的工作目录就是调用方的项目：派到别的设备的任务做完，产出文件会拉回这里。用演示目录里的一个，别写进仓库
+  const project = path.join(ROOT, `project-${dev.name}`);
+  fs.mkdirSync(project, { recursive: true });
   const p = spawn(process.execPath, [path.join(CLIENT, 'electron', 'tokenbank-mcp-stdio.js')], {
-    cwd: CLIENT, env: { ...process.env, HOME: dev.home, ...env }, stdio: ['pipe', 'pipe', 'ignore'],
+    cwd: project, env: { ...process.env, HOME: dev.home, ...env }, stdio: ['pipe', 'pipe', 'ignore'],
   });
   procs.push(p);
   let buf = '';
@@ -243,11 +248,13 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   execFileSync('git', ['commit', '-qm', 'init'], { cwd: work, env: gitEnv });
   writeJson(path.join(B.meshDir, 'workspaces.json'), { default: 'demo', workspaces: { demo: { path: work } } });
 
-  // 不写对端地址：两台设备只靠局域网广播找到对方
+  // 不写对端地址：两台设备只靠局域网广播找到对方。
+  // 只写身份（像云端地址簿那样列出账号里的设备）：B 当中继时知道还有 C 只能经官方找到，官方连接留着当碰头点
+  const book = (dev) => [A, B, C].filter((d) => d !== dev).map((d) => ({ endpoint_id: d.endpointId, device_id: d.deviceId, name: d.name }));
   // A 是笔记本，不给别人当中继；B 自动当中继；C 只连中继
-  writeMeshConfig(A, [], issuer, { relay_urls: relayUrls, relay_mode: 'off' });
-  writeMeshConfig(B, [], issuer, { relay_urls: relayUrls, relay_dump: relayB });
-  writeMeshConfig(C, [], issuer, { relay_urls: relayUrls, listen: false });
+  writeMeshConfig(A, book(A), issuer, { relay_urls: relayUrls, relay_mode: 'off' });
+  writeMeshConfig(B, book(B), issuer, { relay_urls: relayUrls, relay_dump: relayB });
+  writeMeshConfig(C, book(C), issuer, { relay_urls: relayUrls, listen: false });
   const mockC = await startMockModel('设备 C');
   writeJson(path.join(C.home, '.llm-agent', 'config.json'), {
     providers: [{ id: 'mock-phone', name: '手机上的模型', type: 'free', base_url: `http://127.0.0.1:${mockC.address().port}/v1`, models: ['phone-model'], enabled: true }],
@@ -256,7 +263,8 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   console.log('启动三台设备的网关…');
   // B 的 PATH 最前面放模拟的 claude；下面派活时钉到 @mini，A 本机有没有 claude 都不影响
   startGateway(A, {});
-  startGateway(B, { PATH: `${binB}:${process.env.PATH}` });
+  // B 是常开的网关盒子（像 Docker 里那样对外监听），才有别人连得到的地址可以当中继
+  startGateway(B, { PATH: `${binB}:${process.env.PATH}`, GATEWAY_BIND_HOST: '0.0.0.0' });
   startGateway(C, {});
 
   const upA = await until(() => req(gwA, 'GET', '/v1/devices').then((r) => r.status === 200));
@@ -344,8 +352,8 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   const pinnedText = pinnedRoute.json?.output?.[0]?.content?.[0]?.text || '';
   check('智能体路由里 /claude-code@mini 点名：跳过主智能体，直接在 mini 上执行',
     pinnedRoute.status === 200 && pinnedRoute.json?.metadata?.designated === '/claude-code@mini'
-      && String(pinnedRoute.json?.id || '').startsWith('mesh:dev-b:') && pinnedText.includes('「看看仓库里有什么」'),
-    `designated=${pinnedRoute.json?.metadata?.designated} route=${pinnedRoute.json?.metadata?.route_id} 任务号=${pinnedRoute.json?.id}`);
+      && String(pinnedRoute.json?.id || '').startsWith('mesh:dev-b:') && pinnedText.includes('「看看仓库里有什么') && !pinnedText.includes('/claude-code@mini'),
+    `designated=${pinnedRoute.json?.metadata?.designated} route=${pinnedRoute.json?.metadata?.route_id} 任务号=${pinnedRoute.json?.id} 正文=${pinnedText.slice(0, 80)}`);
   const log = await req(gwA + 1, 'GET', '/api/gateway/log');
   const logged = (log.json?.log || []).find((e) => e.designated === '/claude-code@mini');
   check('路由明细记下点名、路由和执行设备', !!logged && logged.route_id === 'agent-router-default' && logged.device === 'mini',
@@ -425,7 +433,12 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
     body: { input: 'HTTP 派的子任务', metadata: { harness_id: 'mine:claude-code@studio', parent_id: parentId } },
   });
   check('HTTP 接口带 metadata.parent_id 派子任务', viaHttp.status === 200 && viaHttp.json?.status === 'completed');
-  const parentView = await req(gwA, 'GET', `/v1/agent/responses/${encodeURIComponent(parentId)}`, { headers: auth });
+  // 子任务的产出文件拉回本机之前，本机这一行还算进行中：等一会儿
+  const childrenDone = (k) => k.length === 5 && k.every((x) => x.status === 'completed');
+  const parentView = (await until(async () => {
+    const r = await req(gwA, 'GET', `/v1/agent/responses/${encodeURIComponent(parentId)}`, { headers: auth });
+    return childrenDone(r.json?.children || []) ? r : null;
+  }, 15000)) || await req(gwA, 'GET', `/v1/agent/responses/${encodeURIComponent(parentId)}`, { headers: auth });
   const kids = parentView.json?.children || [];
   check('GET 父任务带 children（MCP 和 HTTP 派的都在，都已完成，标着设备）', kids.length === 5 && kids.every((k) => k.status === 'completed' && k.metadata?.parent_id === parentId && k.metadata?.mesh_device === 'studio'),
     kids.map((k) => `${k.id.slice(-8)} ${k.status} @${k.metadata?.mesh_device}`).join(' | '));
@@ -478,7 +491,8 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
     });
     ws.on('error', () => { clearTimeout(t); resolve(seen); });
   });
-  const toB = await wsTry(`ws://127.0.0.1:${B.meshPort}/mesh/ws`);
+  // 设备网络的入口挂在网关端口上
+  const toB = await wsTry(`ws://127.0.0.1:${B.gwPort}/mesh/ws`);
   check('其他账号的设备连不进 B', toB.some((m) => m.type === 'error' && m.message === 'other_user') && /拒绝[^\n]*other_user/.test(logOf(B)), (logOf(B).match(/\[mesh\] 拒绝[^\n]*/) || [''])[0]);
   const toOfficial = await wsTry(relayUrls[0], (ws) => ws.send(JSON.stringify({ type: 'relay', to: 'dev-b', data: { t: 'hello' } })));
   check('其他账号连得上官方中继，但发给我的设备只会得到 peer_offline', toOfficial.some((m) => m.type === 'registered') && toOfficial.some((m) => m.type === 'peer_offline'),
@@ -490,7 +504,7 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   const viewA = async () => (await req(gwA, 'GET', '/v1/devices', { headers: auth })).json || {};
   const cOnA = async () => (await viewA()).data?.find((d) => d.device_id === 'dev-c');
   const viaB = await until(async () => { const d = await cOnA(); return d?.online && d.connection === 'relay' && d.via?.device_id === 'dev-b' ? d : null; }, 45000);
-  check('A 看到 C 在线，经 B 中继（自动选：A 关了中继，C 没开入口，只有 B 能当）', !!viaB, JSON.stringify(viaB ? { connection: viaB.connection, via: viaB.via } : await cOnA()));
+  check('A 看到 C 在线，经 B 中继（自动选：A 关了中继，C 没开入口，只有 B 能当）', !!viaB, JSON.stringify(viaB ? { connection: viaB.connection, via: viaB.via } : { c: (await cOnA())?.via, bOnA: (await viewA()).data?.find((d) => d.device_id === 'dev-b')?.relay, cSelf: (await req(gwC, 'GET', '/v1/devices')).json?.relay, bSelf: (await req(gwB, 'GET', '/v1/devices')).json?.relay }));
   const relayOfA = (await viewA()).relay;
   check('A 的 /v1/devices 标明本机在用哪个中继', relayOfA?.using === 'dev-b', JSON.stringify(relayOfA));
   const chatC = await req(gwA, 'POST', '/v1/chat/completions', { body: { model: 'phone-model', messages: [{ role: 'user', content: secret }] } });
