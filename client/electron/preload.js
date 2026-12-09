@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getTaskStatus: (taskId) => ipcRenderer.invoke('agent:getStatus', taskId),
     listActiveTasks: () => ipcRenderer.invoke('agent:listActiveTasks'),
     listRecentTasks: (opts) => ipcRenderer.invoke('agent:listRecentTasks', opts),
+    peekCliSessionIds: (ids) => ipcRenderer.invoke('agent:peekCliSessionIds', ids),
     listTodayTasks: (opts) => ipcRenderer.invoke('agent:listTodayTasks', opts || {}),
     pullMeshFile: (opts) => ipcRenderer.invoke('agent:pullMeshFile', opts || {}),
     taskStats: () => ipcRenderer.invoke('agent:taskStats'),

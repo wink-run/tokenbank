@@ -103,6 +103,8 @@ export default {
   'mobile.chat.note.unreachable': 'Can’t reach the device running it. It will continue once reconnected.',
   'mobile.chat.stopped': 'Stopped',
   'mobile.chat.copy': 'Copy',
+  'mobile.chat.quote': 'Quote',
+  'mobile.chat.clearQuote': 'Remove quote',
   'mobile.chat.copied': 'Copied',
   'mobile.chat.regenerate': 'Regenerate',
   'mobile.chat.retry': 'Retry',

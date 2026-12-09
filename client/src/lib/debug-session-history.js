@@ -465,7 +465,11 @@ function dedupeAgentItems(items = []) {
   return kept;
 }
 
-/** 列出某 Agent 标签的本地历史会话 */
+function compareSessionsByLastSpoken(a, b) {
+  return sessionLastSpokenAt(b) - sessionLastSpokenAt(a);
+}
+
+/** 列出某 Agent 标签的本地历史会话。新的一轮在前，按最后一次说话，不按打开或保存的时间。 */
 export function listAgentSessionSnapshots(agentKey) {
   if (!agentKey) return [];
   const store = readStore();
@@ -477,7 +481,34 @@ export function listAgentSessionSnapshots(agentKey) {
   }
   return deduped
     .filter(it => it.agentKey === agentKey)
-    .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+    .sort(compareSessionsByLastSpoken);
+}
+
+/**
+ * 把还没进本地快照的轮次补进同一场 CLI 会话。
+ * 不把 savedAt 改成现在，否则一打开历史，旧会话会因为「刚被写过」排到最新的前面。
+ * 没有可补的就不写盘。
+ */
+export function appendMissingSessionTurns(agentKey, additions = []) {
+  if (!agentKey || !additions.length) return listAgentSessionSnapshots(agentKey);
+  const store = readStore();
+  let changed = false;
+  for (const add of additions) {
+    const sid = String(add?.cliSessionId || '').trim();
+    const turn = add?.turn;
+    if (!sid || !turn?.taskId) continue;
+    const item = store.items.find((it) => (
+      it && it.agentKey === agentKey && String(it.cliSessionId || '').trim() === sid
+    ));
+    if (!item) continue;
+    const turns = Array.isArray(item.conversationTurns) ? item.conversationTurns : [];
+    if (turns.some((t) => t?.taskId === turn.taskId)) continue;
+    item.conversationTurns = [...turns, turn];
+    item.turnCount = item.conversationTurns.length;
+    changed = true;
+  }
+  if (changed) writeStore(store);
+  return listAgentSessionSnapshots(agentKey);
 }
 
 /**
@@ -636,7 +667,7 @@ export function saveLlmSessionSnapshot(snapshot = {}) {
 }
 
 export function listLlmSessionSnapshots() {
-  return readLlmStore().items.slice().sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+  return readLlmStore().items.slice().sort(compareSessionsByLastSpoken);
 }
 
 export function getLlmSessionSnapshot(id) {

@@ -269,6 +269,7 @@ const AGENT_SCHEMA = `
   );
 
   CREATE INDEX IF NOT EXISTS idx_agent_tasks_agent_id ON agent_tasks(agent_id);
+  CREATE INDEX IF NOT EXISTS idx_agent_tasks_agent_created ON agent_tasks(agent_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_agent_tasks_status ON agent_tasks(status);
   CREATE INDEX IF NOT EXISTS idx_agent_task_steps_task_id ON agent_task_steps(task_id);
   CREATE INDEX IF NOT EXISTS idx_agent_modified_files_task_id ON agent_modified_files(task_id);

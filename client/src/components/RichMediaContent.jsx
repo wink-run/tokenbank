@@ -10,11 +10,11 @@ import {
   splitGluedLocalPath,
   unwrapLocalPathToken,
 } from '../lib/local-path';
+import { tokenizeInline, trimUrl } from '../lib/inline-tokens';
 
 const IMG_RE = /!\[([^\]]*)\]\(([^)]+)\)/g;
 // 裸网址：结尾的标点（句号、逗号、右括号等）不算进链接
 const URL_RE = /https?:\/\/[^\s<>"'`，。；：！？、）】》]+/g;
-const IMG_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|heic)(\?[^\s]*)?$/i;
 // 行内代码里的网址或域名（`www.baidu.com`、`map.baidu.com/x`）也能点；只认常见后缀，避免把 config.json 这类文件名当成网址
 const DOMAIN_RE = /^(?:www\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|cn|net|org|io|ai|dev|app|co|me|gov|edu|info|xyz|run|tech|cloud|site|top|im|tv|cc|us|uk|jp|hk|tw)(?::\d+)?(?:\/[^\s`]*)?$/i;
 
@@ -25,15 +25,6 @@ function codeAsUrl(text) {
   return '';
 }
 
-function trimUrl(u) {
-  let url = u;
-  while (/[.,;:!?)\]}'"]$/.test(url)) {
-    // 网址自己带括号（如维基百科）时保留配对的右括号
-    if (url.endsWith(')') && (url.match(/\(/g) || []).length >= (url.match(/\)/g) || []).length) break;
-    url = url.slice(0, -1);
-  }
-  return url;
-}
 
 /**
  * 图片地址：后端机器上的本地路径换成能显示的地址。
@@ -93,6 +84,18 @@ export function ZoomImage({ src: rawSrc, alt = '', className = '', ...rest }) {
         document.body,
       )}
     </>
+  );
+}
+
+/** 正文里的视频 / 音频：本地路径和图片一样换成能播的地址 */
+function InlineMedia({ kind, src: rawSrc, poster: rawPoster }) {
+  const src = useDisplaySrc(rawSrc);
+  const poster = useDisplaySrc(rawPoster || '');
+  if (!src) return null;
+  if (kind === 'audio') return <audio src={src} controls preload="metadata" className="block w-full my-1" />;
+  return (
+    <video src={src} poster={poster || undefined} controls playsInline preload="metadata"
+      className="block w-full max-h-80 my-1 rounded-lg bg-black" />
   );
 }
 
@@ -231,43 +234,9 @@ function renderTextWithPaths(text, keyPrefix, pathClassName) {
   return nodes.length ? nodes : s;
 }
 
-/** 行内 Markdown */
 function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', codeSize = 'text-[0.9em]') {
   if (!text) return null;
-  // `_` 强调要求两侧不是词字符/路径符，避免 `a_b_c.png` 这类文件名被拆成斜体
-  const re = /(\*\*[^*]+\*\*|(?<![\w/.\u4e00-\u9fff])__[^_]+__(?![\w\u4e00-\u9fff])|\*[^*\s][^*]*\*|(?<![\w/.\u4e00-\u9fff])_[^_\s][^_]*_(?![\w\u4e00-\u9fff])|`[^`]+`|!\[[^\]]*\]\([^)\s]+\)|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<>"'`，。；：！？、）】》]+)/g;
-  const parts = [];
-  let last = 0;
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) parts.push({ type: 'text', value: text.slice(last, m.index) });
-    const token = m[0];
-    if (token.startsWith('**') || token.startsWith('__')) {
-      parts.push({ type: 'bold', value: token.slice(2, -2) });
-    } else if (token.startsWith('*') || token.startsWith('_')) {
-      parts.push({ type: 'italic', value: token.slice(1, -1) });
-    } else if (token.startsWith('`')) {
-      parts.push({ type: 'code', value: token.slice(1, -1) });
-    } else if (token.startsWith('![')) {
-      const im = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(token);
-      parts.push(im ? { type: 'image', alt: im[1], src: im[2] } : { type: 'text', value: token });
-    } else if (/^https?:\/\//i.test(token)) {
-      const url = trimUrl(token);
-      parts.push(IMG_EXT_RE.test(url) ? { type: 'image', alt: '', src: url } : { type: 'link', label: url, href: url });
-      // 剥掉的结尾标点还给正文
-      if (url.length < token.length) {
-        last = m.index + url.length;
-        re.lastIndex = last;
-        continue;
-      }
-    } else {
-      const lm = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
-      if (lm) parts.push({ type: 'link', label: lm[1], href: lm[2] });
-      else parts.push({ type: 'text', value: token });
-    }
-    last = m.index + token.length;
-  }
-  if (last < text.length) parts.push({ type: 'text', value: text.slice(last) });
+  const parts = tokenizeInline(text);
 
   // 路径链接用中性色，避免网页蓝链；外链仍略区分
   const pathCodeCls = codeClassName.includes('white')
@@ -318,6 +287,9 @@ function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', code
         <ZoomImage key={i} src={src} alt={p.alt || ''}
           className="block max-w-full max-h-80 my-1 rounded-lg border border-black/5 dark:border-white/10 object-contain bg-zinc-50 dark:bg-zinc-900/40" />
       );
+    }
+    if (p.type === 'media') {
+      return <InlineMedia key={i} kind={p.kind} src={resolveMediaUrl(p.src)} poster={p.poster ? resolveMediaUrl(p.poster) : undefined} />;
     }
     if (p.type === 'link') {
       const href = String(p.href || '').trim();

@@ -4,6 +4,7 @@
 //   自己的智能体（游乐场里的）：经后端 bridge 执行，订阅执行步骤逐字显示，再按任务号查状态兜底。
 //   市场上的：经云端 /api/agent-tasks 流式执行，断了从 /api/agent-tasks/{id}/events 接上。
 import { useSyncExternalStore } from 'react';
+import { withQuote } from '../lib/chat-quote';
 import { haptic } from '../platform/haptics';
 import { getServerUrl, DEFAULT_TOKEN_SERVER_URL } from '../config';
 import { mergeStreamText } from '../../shared/stream-text-merge.js';
@@ -227,7 +228,7 @@ export function stopChat(key) {
 function buildPrompt(history, next) {
   const prior = history.filter((m) => !m.pending && !m.error && m.content);
   if (!prior.length) return next;
-  const lines = prior.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`);
+  const lines = prior.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.role === 'user' ? withQuote(m.content, m.quote) : m.content}`);
   return `Conversation so far:\n${lines.join('\n\n')}\n\nUser: ${next}\n\nAssistant:`;
 }
 
@@ -264,6 +265,9 @@ export function sendMessage(key, agent, text, ctx = {}) {
   const body = String(text || '').trim()
     || (files.length ? ctx.fileOnlyText : imgs.length ? ctx.imageOnlyText : '') || '';
   if (!body || runners.has(key)) return false;
+  const quote = String(ctx.quote || '').trim();
+  // 发给智能体的这句：有引用时引用块在前
+  const said = withQuote(body, quote);
   const conv = state.convs[key];
   const history = (conv?.messages || []).filter((m) => !m.pending);
   const userMsg = {
@@ -274,6 +278,7 @@ export function sendMessage(key, agent, text, ctx = {}) {
     ...(imgs.length ? { images: imgs.map((a) => a.thumb || a.dataUrl) } : {}),
     ...(files.length ? { files: files.map((a) => ({ name: a.name || 'file' })) } : {}),
     ...(ctx.author ? { author: ctx.author } : {}),
+    ...(quote ? { quote } : {}),
   };
   if (atts.length) attachMem.set(userMsg.id, atts);
   const payload = {
@@ -299,8 +304,8 @@ export function sendMessage(key, agent, text, ctx = {}) {
     lastUsedAt: Date.now(),
   }));
   const sessionId = state.convs[key].sessionId;
-  if (agent.playground) runOwn(key, reply.id, agent, buildPrompt(history, body), sessionId, payload);
-  else runCloud(key, reply.id, agent, ctx.loggedIn || conv?.shareId ? buildPrompt(history, body) : body, payload, { ...ctx, turnText: body });
+  if (agent.playground) runOwn(key, reply.id, agent, buildPrompt(history, said), sessionId, payload);
+  else runCloud(key, reply.id, agent, ctx.loggedIn || conv?.shareId ? buildPrompt(history, said) : said, payload, { ...ctx, turnText: body });
   return true;
 }
 
@@ -315,19 +320,19 @@ export function regenerate(key, agent, ctx = {}) {
   const text = msgs[i].content;
   const attachments = attachMem.get(msgs[i].id);
   setConv(key, () => ({ messages: msgs.slice(0, i) }));
-  sendMessage(key, agent, text, { ...ctx, attachments });
+  sendMessage(key, agent, text, { ...ctx, attachments, quote: msgs[i].quote });
 }
 
-/** 删掉失败的那一轮，返回原话给页面放回输入框，方便改了再发 */
+/** 删掉失败的那一轮，返回原话和它的引用给页面放回输入框，方便改了再发 */
 export function editFailed(key) {
   const conv = state.convs[key];
-  if (!conv || runners.has(key)) return '';
+  if (!conv || runners.has(key)) return null;
   const msgs = conv.messages;
   let i = msgs.length - 1;
   while (i >= 0 && msgs[i].role !== 'user') i -= 1;
-  if (i < 0) return '';
+  if (i < 0) return null;
   setConv(key, () => ({ messages: msgs.slice(0, i), draft: msgs[i].content }));
-  return msgs[i].content;
+  return { text: msgs[i].content, quote: msgs[i].quote || '' };
 }
 
 // ── 错误归类：给用户看的说法和能做的事在页面上按 kind 出 ────────────────────────
@@ -733,6 +738,7 @@ function toShareMessages(messages) {
     if (m.role === 'user') {
       if (m.at) o.at = m.at;
       if (m.author) o.author = m.author;
+      if (m.quote) o.quote = m.quote;
       if (m.files?.length) o.files = m.files;
     } else {
       if (m.startedAt) o.startedAt = m.startedAt;
@@ -754,6 +760,7 @@ function fromShareMessages(list) {
       content: String(m.content || ''),
       ...(m.at ? { at: Number(m.at) } : {}),
       ...(m.author ? { author: String(m.author) } : {}),
+      ...(m.role === 'user' && m.quote ? { quote: String(m.quote) } : {}),
       ...(Array.isArray(m.files) && m.files.length ? { files: m.files } : {}),
       ...(Array.isArray(m.images) && m.images.length ? { images: m.images } : {}),
       ...(m.startedAt ? { startedAt: Number(m.startedAt) } : {}),

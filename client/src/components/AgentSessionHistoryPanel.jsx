@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  appendMissingSessionTurns,
   deleteAgentSessionSnapshot,
   formatSessionTime,
   sessionLastSpokenAt,
@@ -73,104 +74,116 @@ export default function AgentSessionHistoryPanel({
     setLocalItems(listAgentSessionSnapshots(agentKey));
   }, [agentKey]);
 
-  // 本地列表和数据库补全都齐了，才允许画出来
-  const publish = useCallback((requestedKey, orphans) => {
-    if (agentKeyRef.current !== requestedKey) return;
-    setLocalItems(listAgentSessionSnapshots(requestedKey));
-    setOrphanDbItems(orphans);
-    setReadyKey(requestedKey);
-    setLoading(false);
-  }, []);
-
-  const loadOrphanDbSessions = useCallback(async () => {
-    const requestedKey = agentKey;
-    if (!open) return;
-    setLoading(true);
+  // 本地快照先画出来。数据库只补还没进本地的任务，而且只取摘要。
+  const loadOrphanDbSessions = useCallback(async (requestedKey, locals) => {
     if (!window.electronAPI?.agent?.listRecentTasks || !listAgentId) {
-      publish(requestedKey, []);
-      return;
+      return { locals, orphans: [] };
     }
-    try {
-      const res = await window.electronAPI.agent.listRecentTasks({ agentId: listAgentId, limit: 25 });
-      if (agentKeyRef.current !== requestedKey) return;
-      if (!res.success || !res.tasks?.length) {
-        publish(requestedKey, []);
-        return;
+    const res = await window.electronAPI.agent.listRecentTasks({ agentId: listAgentId, limit: 25 });
+    if (agentKeyRef.current !== requestedKey) return null;
+    if (!res.success || !res.tasks?.length) return { locals, orphans: [] };
+
+    const untitled = t('debug.history.untitled');
+    const localTaskIds = new Set(
+      (locals || []).flatMap(
+        (it) => (it.conversationTurns || []).map((tr) => tr.taskId).filter(Boolean),
+      ),
+    );
+    const byCli = new Map();
+    for (const it of locals || []) {
+      const sid = String(it.cliSessionId || '').trim();
+      if (sid && !byCli.has(sid)) byCli.set(sid, it);
+    }
+
+    const inboundTasks = [];
+    const pendingCli = [];
+    for (const task of res.tasks) {
+      const inbound = inboundBelongsTo(task, requestedKey);
+      // 发来的会话归到另一个列表（智能体路由 / 具体智能体）的，这里不列
+      if (!inbound && isInboundSessionKey(task.context?.sessionKey)) continue;
+      if (!inbound && !taskMatchesSessionKey(task, requestedKey)) continue;
+      if (isAgentHistoryTaskHidden(task.id) || localTaskIds.has(task.id)) continue;
+      if (inbound) inboundTasks.push(task);
+      else pendingCli.push(task);
+    }
+
+    // 只有还没进本地快照的本机任务才去结果里找 CLI 会话号，避免每次打开都读整段输出
+    let cliIds = {};
+    if (pendingCli.length && window.electronAPI.agent.peekCliSessionIds) {
+      try {
+        const peeked = await window.electronAPI.agent.peekCliSessionIds(pendingCli.map((task) => task.id));
+        if (peeked?.success && peeked.ids) cliIds = peeked.ids;
+      } catch {
+        // 对不上就当成单独一条
       }
-      const untitled = t('debug.history.untitled');
-      let locals = listAgentSessionSnapshots(agentKey);
-      const localTaskIds = new Set(
-        locals.flatMap(
-          it => (it.conversationTurns || []).map(tr => tr.taskId).filter(Boolean),
-        ),
-      );
+    }
+    if (agentKeyRef.current !== requestedKey) return null;
 
-      const orphans = [];
-      // 别的设备发来、在本机跑的（我的其他设备派来的、手机 App 发的）：按会话归成一场
-      const inboundTasks = [];
-      for (const task of res.tasks) {
-        const inbound = inboundBelongsTo(task, agentKey);
-        // 发来的会话归到另一个列表（智能体路由 / 具体智能体）的，这里不列
-        if (!inbound && isInboundSessionKey(task.context?.sessionKey)) continue;
-        if (!inbound && !taskMatchesSessionKey(task, agentKey)) continue;
-        if (isAgentHistoryTaskHidden(task.id) || localTaskIds.has(task.id)) continue;
-
-        // 每次循环用最新本地列表，便于同会话连续并入多条 DB 任务
-        locals = listAgentSessionSnapshots(agentKey);
-        const cliId = String(task.result?.cliSessionId || '').trim();
-        const dir = String(task.context?.workingDir || '').replace(/[\\/]+$/, '');
-        const mergeTarget = cliId
-          ? locals.find(it => String(it.cliSessionId || '').trim() === cliId)
-          : null;
-
-        const running = ['running', 'pending'].includes(task.status);
-        if (mergeTarget?.conversationTurns?.length && !(inbound && running)) {
-          saveAgentSessionSnapshot(agentKey, {
-            conversationTurns: [
-              ...(mergeTarget.conversationTurns || []),
-              {
-                user: String(task.prompt || untitled).trim() || untitled,
-                steps: [],
-                delegations: {},
-                result: task.result || null,
-                status: task.status === 'cancelled' ? 'failed' : (task.status || 'completed'),
-                taskId: task.id,
-                timestamp: task.completed_at || task.created_at || Date.now(),
-              },
-            ],
-            sessionWorkingDir: mergeTarget.sessionWorkingDir || dir,
-            cliSessionId: mergeTarget.cliSessionId || cliId || null,
-            historyThreadId: mergeTarget.sessionKey || null,
-          });
-          localTaskIds.add(task.id);
-          continue;
-        }
-
-        if (inbound) inboundTasks.push(task);
-        else orphans.push(dbTaskToSessionItem(task, untitled));
+    const additions = [];
+    const orphanTasks = [];
+    for (const task of pendingCli) {
+      const cliId = String(cliIds[task.id] || '').trim();
+      const mergeTarget = cliId ? byCli.get(cliId) : null;
+      if (mergeTarget?.conversationTurns?.length) {
+        additions.push({
+          cliSessionId: cliId,
+          turn: {
+            user: String(task.prompt || untitled).trim() || untitled,
+            steps: [],
+            delegations: {},
+            result: null,
+            status: task.status === 'cancelled' ? 'failed' : (task.status || 'completed'),
+            taskId: task.id,
+            timestamp: task.completed_at || task.created_at || Date.now(),
+            sentAt: task.created_at || null,
+          },
+        });
+        continue;
       }
-      publish(requestedKey, [
-        ...orphans,
+      const item = dbTaskToSessionItem(task, untitled);
+      if (cliId) item.cliSessionId = cliId;
+      orphanTasks.push(item);
+    }
+
+    const nextLocals = additions.length
+      ? appendMissingSessionTurns(requestedKey, additions)
+      : locals;
+    return {
+      locals: nextLocals,
+      orphans: [
+        ...orphanTasks,
         ...groupInboundTasks(inboundTasks, { untitled, phoneLabel: t('debug.history.phone') }),
-      ]);
-    } catch {
-      publish(requestedKey, []);
-    }
-  }, [open, agentKey, listAgentId, t, publish]);
+      ],
+    };
+  }, [listAgentId, t]);
 
   useEffect(() => {
-    if (!open) return;
-    refreshLocal();
-    loadOrphanDbSessions();
-  }, [open, refreshLocal, loadOrphanDbSessions]);
+    if (!open) return undefined;
+    let cancelled = false;
+    const requestedKey = agentKey;
+    const locals = listAgentSessionSnapshots(requestedKey);
+    setOrphanDbItems([]);
+    setLocalItems(locals);
+    setReadyKey(requestedKey);
+    setLoading(true);
+    loadOrphanDbSessions(requestedKey, locals).then((result) => {
+      if (cancelled || !result || agentKeyRef.current !== requestedKey) return;
+      setLocalItems(result.locals);
+      setOrphanDbItems(result.orphans);
+      setLoading(false);
+    }).catch(() => {
+      if (cancelled || agentKeyRef.current !== requestedKey) return;
+      setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [open, agentKey, loadOrphanDbSessions]);
 
-  // 统一会话列表：本地多轮优先，孤儿 DB 任务并入同一列表（按时间）
+  // 按最后一次说话排，和每行显示的时间一致。savedAt 是上次写入时间，打开旧会话也会被改成现在。
   const sessions = useMemo(() => {
-    // 还没加载完当前智能体时，列表保持为空，界面只显示 loading
     if (!listReady) return [];
-    const local = (localItems || []).map(it => ({ ...it, source: 'local' }));
+    const local = (localItems || []).map(it => ({ ...it, source: it.source || 'local' }));
     const merged = [...local, ...(orphanDbItems || [])];
-    return merged.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+    return merged.sort((a, b) => sessionLastSpokenAt(b) - sessionLastSpokenAt(a));
   }, [listReady, localItems, orphanDbItems]);
 
   async function handleRestore(item) {

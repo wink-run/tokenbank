@@ -3364,15 +3364,18 @@ class AgentExecutor extends EventEmitter {
   }
 
   /**
-   * 列出某 Agent 最近任务（切换标签页恢复历史）
+   * 列出某 Agent 最近任务（历史列表、切换标签时找一场）。
+   * 只带回列表要用的字段，不读步骤、改过的文件和整段结果。点开某一条再取全量。
    */
   async listRecentTasksForAgent(agentId, limit = 3) {
     const canonicalId = await this.resolveAgentId(agentId);
     const db = this._getDb();
+    const n = Math.min(Math.max(Number(limit) || 3, 1), 50);
     // 多取一些再过滤社区接单，避免本机标签被远程任务占满
-    const fetchLimit = Math.max(limit * 8, 24);
+    const fetchLimit = Math.max(n * 8, 24);
     const rows = db.prepare(`
-      SELECT id FROM agent_tasks
+      SELECT id, agent_id, prompt, status, error, created_at, started_at, completed_at, context
+      FROM agent_tasks
       WHERE agent_id = ?
       ORDER BY created_at DESC
       LIMIT ?
@@ -3381,17 +3384,55 @@ class AgentExecutor extends EventEmitter {
     const { isContributeSessionKey } = require('./contribute-session');
     const tasks = [];
     for (const row of rows) {
+      let context = {};
       try {
-        const status = await this.getTaskStatus(row.id);
-        const ctx = status.context || {};
-        if (ctx.clientId === 'contribute' || isContributeSessionKey(ctx.sessionKey)) continue;
-        tasks.push(status);
-        if (tasks.length >= limit) break;
+        context = row.context ? JSON.parse(row.context) : {};
       } catch {
-        // 忽略损坏记录
+        continue;
       }
+      if (context.clientId === 'contribute' || isContributeSessionKey(context.sessionKey)) continue;
+      tasks.push({
+        id: row.id,
+        agent_id: row.agent_id,
+        prompt: row.prompt,
+        status: row.status,
+        error: row.error || null,
+        created_at: row.created_at,
+        started_at: row.started_at || null,
+        completed_at: row.completed_at || null,
+        context,
+        result: null,
+      });
+      if (tasks.length >= n) break;
     }
     return tasks;
+  }
+
+  /**
+   * 只从结果 JSON 里抽出 CLI 会话号。结果里常带着整段输出，不整份 parse。
+   * 给历史列表把「还没写进本地快照的一轮」并回同一场用，对不上就当单独一条。
+   */
+  peekCliSessionIds(ids) {
+    const unique = [];
+    const seen = new Set();
+    for (const id of ids || []) {
+      const s = String(id || '').trim();
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      unique.push(s);
+      if (unique.length >= 40) break;
+    }
+    if (!unique.length) return {};
+    const stmt = this._getDb().prepare('SELECT result FROM agent_tasks WHERE id = ?');
+    const out = {};
+    for (const id of unique) {
+      try {
+        out[id] = peekCliSessionId(stmt.get(id)?.result);
+      } catch {
+        out[id] = null;
+      }
+    }
+    return out;
   }
 
   /**
@@ -3610,6 +3651,17 @@ class AgentExecutor extends EventEmitter {
       }
     }
   }
+}
+
+/** 从任务结果里抽出 cliSessionId，不解析整段输出 */
+function peekCliSessionId(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const at = raw.indexOf('"cliSessionId"');
+  if (at < 0) return null;
+  const slice = raw.slice(at, at + 180);
+  const matched = /"cliSessionId"\s*:\s*"([^"\\]*)"/.exec(slice);
+  const sid = matched ? matched[1].trim() : '';
+  return sid || null;
 }
 
 /** 像事件流（一行一个 JSON）而不是给人看的正文 */

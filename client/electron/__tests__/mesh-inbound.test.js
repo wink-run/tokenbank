@@ -88,6 +88,26 @@ test('执行端落库：派来的任务带会话号和设备名，按智能体�
   assert.strictEqual(recent.find((t) => t.id === t3).context.meshFrom, null);
 }));
 
+test('最近任务列表只带回摘要，不读步骤和整段结果', () => withExecutor(async (db) => {
+  const big = JSON.stringify({ output: 'x'.repeat(20000), cliSessionId: 'cli-abc' });
+  db.prepare(`INSERT INTO agent_tasks (id, agent_id, prompt, context, status, result, created_at, completed_at)
+    VALUES ('t-big', 'claude-code', 'hi', ?, 'completed', ?, 10, 20)`).run(
+    JSON.stringify({ sessionKey: 'claude-code', workingDir: '/tmp' }),
+    big,
+  );
+  db.prepare(`INSERT INTO agent_task_steps (id, task_id, step_number, step_type, content, created_at)
+    VALUES ('s1', 't-big', 1, 'output', 'step-body', 11)`).run();
+  const recent = await executor.listRecentTasksForAgent('claude-code', 5);
+  const row = recent.find((t) => t.id === 't-big');
+  assert.ok(row);
+  assert.strictEqual(row.result, null);
+  assert.strictEqual(row.steps, undefined);
+  assert.strictEqual(row.prompt, 'hi');
+  assert.strictEqual(row.context.workingDir, '/tmp');
+  assert.strictEqual(executor.peekCliSessionIds(['t-big', 'missing'])['t-big'], 'cli-abc');
+  assert.strictEqual(executor.peekCliSessionIds(['missing']).missing, null);
+}));
+
 test('本机点「停止」：只停本机发起的；其他设备派来的（含它派出的子任务）、手机发的、社区接单接着跑', () => withExecutor(async (db) => {
   const killed = [];
   const origKill = executor._killProcess;

@@ -1628,7 +1628,10 @@ export default function Debug() {
       const recent = res.tasks.find(task => task?.id && !isAgentHistoryTaskHidden(task.id)
         && !isInboundSessionKey(task.context?.sessionKey));
       if (!recent) return;
-      mergeTaskIntoStore(recent);
+      // 列表只有摘要，步骤得再取这一条
+      const full = await window.electronAPI.agent.getTaskStatus(recent.id);
+      if (!full?.success || !full.status) return;
+      mergeTaskIntoStore(full.status);
       syncSessionToStateRef.current?.(syncKey);
     } catch (err) {
       console.warn('[Debug] recoverSessionHistory failed:', err);

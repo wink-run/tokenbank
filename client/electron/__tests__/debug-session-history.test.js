@@ -244,6 +244,59 @@ test('list 时合并旧版每轮重复残留', () => {
   assert.equal(list[0].id, 'h3');
 });
 
+test('列表按最后一次说话排序，不按保存时间', () => {
+  global.localStorage = mockLocalStorage();
+  const spokenOld = new Date('2026-11-18T16:32:00').getTime();
+  const spokenNew = new Date('2026-12-09T09:26:00').getTime();
+  const raw = {
+    version: 1,
+    items: [
+      {
+        id: 'old-talk', agentKey: 'pi', title: 'hi',
+        savedAt: Date.now(),
+        turnCount: 12,
+        sessionKey: 'task:old',
+        conversationTurns: [{ user: 'hi', taskId: 'old', timestamp: spokenOld }],
+      },
+      {
+        id: 'new-talk', agentKey: 'pi', title: '画幅画',
+        savedAt: spokenNew,
+        turnCount: 1,
+        sessionKey: 'task:new',
+        conversationTurns: [{ user: '画幅画', taskId: 'new', timestamp: spokenNew }],
+      },
+    ],
+  };
+  localStorage.setItem('tokenbank.debug.agentSessions', JSON.stringify(raw));
+  const list = H.listAgentSessionSnapshots('pi');
+  assert.deepEqual(list.map((it) => it.id), ['new-talk', 'old-talk']);
+  assert.ok(H.sessionLastSpokenAt(list[0]) > H.sessionLastSpokenAt(list[1]));
+});
+
+test('补进同一场时不把 savedAt 改成现在', () => {
+  global.localStorage = mockLocalStorage();
+  const spokenOld = new Date('2026-11-18T16:32:00').getTime();
+  const spokenNew = new Date('2026-12-09T09:26:00').getTime();
+  localStorage.setItem('tokenbank.debug.agentSessions', JSON.stringify({
+    version: 1,
+    items: [{
+      id: 'h1', agentKey: 'pi', title: 'hi',
+      savedAt: spokenOld,
+      turnCount: 1,
+      sessionKey: 'task:old',
+      cliSessionId: 'cli-1',
+      conversationTurns: [{ user: 'hi', taskId: 'old', timestamp: spokenOld }],
+    }],
+  }));
+  const list = H.appendMissingSessionTurns('pi', [{
+    cliSessionId: 'cli-1',
+    turn: { user: '接着画', taskId: 'new', timestamp: spokenNew, status: 'completed' },
+  }]);
+  assert.equal(list[0].turnCount, 2);
+  assert.equal(list[0].savedAt, spokenOld);
+  assert.equal(H.sessionLastSpokenAt(list[0]), spokenNew);
+});
+
 test('删过的任务记在名单里，不再算可见', () => {
   global.localStorage = mockLocalStorage();
   assert.equal(H.isAgentHistoryTaskHidden('task-1'), false);

@@ -215,8 +215,11 @@ function pathAliases(real) {
   };
   add(real);
   const raw = String(real || '').replace(/\\/g, '/');
-  if (raw.startsWith('/private/tmp/')) add(`/tmp/${raw.slice('/private/tmp/'.length)}`);
-  else if (raw.startsWith('/tmp/')) add(`/private/tmp/${raw.slice('/tmp/'.length)}`);
+  // macOS 的 /tmp、/var（$TMPDIR 在 /var/folders 下）都是 /private 的链接，正文里两种写法都有
+  const priv = raw.match(/^\/private\/(tmp|var)\/(.*)$/);
+  const pub = raw.match(/^\/(tmp|var)\/(.*)$/);
+  if (priv) add(`/${priv[1]}/${priv[2]}`);
+  else if (pub) add(`/private/${pub[1]}/${pub[2]}`);
   const home = raw.match(/^\/(?:Users|home)\/[^/]+(\/.*)?$/);
   if (home) add(`~${home[1] || ''}`);
   return list;

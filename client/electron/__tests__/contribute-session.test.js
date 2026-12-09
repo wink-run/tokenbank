@@ -129,7 +129,8 @@ test('collectWorkspaceArtifacts ships video and subtitle, including paths over 4
   // 和本机执行同一套分类
   assert.equal(mp4.kind, 'video');
   assert.ok(mp4.dataUrl.startsWith('data:video/mp4;base64,'));
-  assert.equal(mp4.localPath, fs.realpathSync(video));
+  // localPath 用正文里的写法（macOS 上 /var 和 /private/var 是同一处），服务端才能把正文里的路径换成地址
+  assert.equal(mp4.localPath, video);
   fs.rmSync(root, { recursive: true, force: true });
 });
 

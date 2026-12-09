@@ -156,6 +156,7 @@ const agent = {
   getTaskStatus: (taskId) => invoke('agent:getStatus', taskId),
   listActiveTasks: call0('agent:listActiveTasks'),
   listRecentTasks: (opts) => invoke('agent:listRecentTasks', opts),
+  peekCliSessionIds: (ids) => invoke('agent:peekCliSessionIds', ids),
   listTodayTasks: (opts) => invoke('agent:listTodayTasks', opts || {}),
   pullMeshFile: (opts) => invoke('agent:pullMeshFile', opts || {}),
   taskStats: call0('agent:taskStats'),

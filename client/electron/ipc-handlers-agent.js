@@ -377,6 +377,15 @@ function registerAgentHandlers() {
     }
   });
 
+  ipcMain.handle('agent:peekCliSessionIds', async (_event, ids) => {
+    try {
+      return { success: true, ids: agentExecutor.peekCliSessionIds(ids) };
+    } catch (error) {
+      console.error('[IPC] agent:peekCliSessionIds error:', error);
+      return { success: false, error: error.message };
+    }
+  });
+
   /**
    * 一键安装 Cursor Agent CLI（游乐场运行时；官方 install 脚本）
    */

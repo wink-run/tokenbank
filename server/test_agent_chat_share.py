@@ -188,3 +188,14 @@ def test_plain_release_is_replaced_by_tool_reply():
 def test_share_drops_empty_chat():
     assert normalize_share_messages([]) == []
     assert normalize_share_messages([{"role": "assistant", "content": "  "}]) == []
+
+
+def test_share_keeps_user_quote_trimmed():
+    out = normalize_share_messages([
+        {"role": "user", "content": "这句展开说说", "quote": "  第二点：先拆图层  "},
+        {"role": "user", "content": "长引用", "quote": "字" * 1000},
+        {"role": "assistant", "content": "好的", "quote": "回复不带引用"},
+    ])
+    assert out[0]["quote"] == "第二点：先拆图层"
+    assert len(out[1]["quote"]) == 400
+    assert "quote" not in out[2]

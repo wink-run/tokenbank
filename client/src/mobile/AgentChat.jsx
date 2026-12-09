@@ -8,6 +8,7 @@ import { useAuth } from '../store/index';
 import { getPublicCommunityAgent } from '../api/client';
 import { StreamMarkdownContent, ZoomImage, LinkifiedText } from '../components/RichMediaContent';
 import { TaskArtifacts } from '../components/ExecutionResult';
+import { quoteSnippet } from '../lib/chat-quote';
 import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
 import {
   useConv, isRunning, setOpenConv, setDraft, newChat, stopChat, useHistory, openHistory, deleteHistory,
@@ -146,7 +147,12 @@ function ErrorBox({ m, isLast, onRetry, onEdit, onSignIn }) {
   );
 }
 
-function Reply({ m, isLast, running, now, onRegenerate, onEdit, onSignIn }) {
+/** 一小段被引用的话：左边一道竖线，最多两行 */
+function QuoteLine({ text, className = '' }) {
+  return <div className={`border-l-2 border-zinc-300 dark:border-zinc-600 pl-2 text-[12px] leading-[17px] text-zinc-500 dark:text-zinc-400 line-clamp-2 break-words ${className}`}>{text}</div>;
+}
+
+function Reply({ m, isLast, running, now, onRegenerate, onEdit, onSignIn, onQuote }) {
   const { t } = useLang();
   const [copied, setCopied] = useState(false);
   const elapsed = (m.endedAt || now) - (m.startedAt || now);
@@ -186,6 +192,9 @@ function Reply({ m, isLast, running, now, onRegenerate, onEdit, onSignIn }) {
             onClick={async () => { if (await copyText(m.content)) { setCopied(true); setTimeout(() => setCopied(false), 1500); } }}>
             {copied ? t('mobile.chat.copied') : t('mobile.chat.copy')}
           </button>
+        )}
+        {showActions && (
+          <button type="button" className="text-zinc-500 dark:text-zinc-400 py-1" onClick={onQuote}>{t('mobile.chat.quote')}</button>
         )}
         {showActions && isLast && !running && !m.error && (
           <button type="button" className="text-zinc-500 dark:text-zinc-400 py-1" onClick={onRegenerate}>{t('mobile.chat.regenerate')}</button>
@@ -278,6 +287,7 @@ export default function AgentChat() {
   const pinned = useRef(true);
   const [jump, setJump] = useState(false);
   const [input, setInput] = useState(conv?.draft || '');
+  const [quote, setQuote] = useState(''); // 这句话要引用的上文
   const [atts, setAtts] = useState([]); // 待发的附件 [{ id, kind, dataUrl, thumb, name }]
   const [attErr, setAttErr] = useState('');
   const fileRef = useRef(null);
@@ -411,8 +421,8 @@ export default function AgentChat() {
     const text = input.trim();
     if ((!text && !atts.length) || running || guestUsed || !agent || foreign) return;
     pinned.current = true;
-    if (sendMessage(key, target, text, { ...ctx, attachments: atts })) {
-      setInput(''); setAtts([]); setAttErr(''); haptic('tap');
+    if (sendMessage(key, target, text, { ...ctx, attachments: atts, quote })) {
+      setInput(''); setQuote(''); setAtts([]); setAttErr(''); haptic('tap');
     }
   }
 
@@ -536,13 +546,15 @@ export default function AgentChat() {
                     ))}
                   </div>
                 )}
+                {m.quote && <QuoteLine text={m.quote} className="max-w-full" />}
                 <div className={`rounded-2xl px-3 py-2 text-[15px] whitespace-pre-wrap break-words select-text ${m.author && m.author !== me ? 'bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100' : 'bg-blue-600 text-white'}`}><LinkifiedText text={m.content} /></div>
                 {m.at ? <div className="px-1 text-[11px] text-zinc-400">{msgTime(t, m.at)}</div> : null}
               </div>
             ) : (
               <Reply key={m.id} m={m} isLast={i === lastIdx} running={running} now={now}
                 onRegenerate={() => regenerate(key, target || conv?.agent, ctx)}
-                onEdit={() => { const text = editFailed(key); if (text) { setInput(text); inputRef.current?.focus(); } }}
+                onEdit={() => { const back = editFailed(key); if (back) { setInput(back.text); setQuote(back.quote); inputRef.current?.focus(); } }}
+                onQuote={() => { const q = quoteSnippet(m.content); if (q) { setQuote(q); inputRef.current?.focus(); } }}
                 onSignIn={signIn} />
             )
           ))}
@@ -588,6 +600,14 @@ export default function AgentChat() {
             </button>
           </div>
         ) : (
+          <>
+          {quote && (
+            <div className="mb-2 flex items-start gap-2">
+              <QuoteLine text={quote} className="flex-1 min-w-0" />
+              <button type="button" onClick={() => setQuote('')} aria-label={t('mobile.chat.clearQuote')}
+                className="shrink-0 w-6 h-6 -mt-0.5 rounded-full text-zinc-400 text-[16px] leading-6 text-center">×</button>
+            </div>
+          )}
           <div className="flex items-end gap-2 pb-2">
             <input ref={fileRef} type="file" multiple className="hidden"
               onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
@@ -616,6 +636,7 @@ export default function AgentChat() {
               </button>
             )}
           </div>
+          </>
         )}
       </div>
     </div>

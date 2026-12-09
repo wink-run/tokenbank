@@ -103,6 +103,8 @@ export default {
   'mobile.chat.note.unreachable': '暂时连不上执行它的设备，连上后会继续。',
   'mobile.chat.stopped': '已停止',
   'mobile.chat.copy': '复制',
+  'mobile.chat.quote': '引用',
+  'mobile.chat.clearQuote': '取消引用',
   'mobile.chat.copied': '已复制',
   'mobile.chat.regenerate': '重新生成',
   'mobile.chat.retry': '重试',

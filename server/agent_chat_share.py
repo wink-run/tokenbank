@@ -89,6 +89,10 @@ def normalize_share_messages(raw) -> list:
             author = str(item.get("author") or "").strip()[:40]
             if author:
                 msg["author"] = author
+            # 这句话引用的上文（只留一小段，用来显示）
+            quote = str(item.get("quote") or "").strip()[:400]
+            if quote:
+                msg["quote"] = quote
         started = item.get("startedAt")
         finished = item.get("finishedAt")
         spoken = item.get("at")
