@@ -91,6 +91,7 @@ export default {
   'mobile.detail.stop': '停止',
   'mobile.detail.working': '正在处理…',
   'mobile.detail.empty': '发一句话试试。未登录可以免费试一轮，登录后可以接着聊（按次扣积分）。',
+  'mobile.detail.emptySignedIn': '发一句话试试。在对方设备上做，每次扣积分，失败自动退回。',
   'mobile.detail.guestOnce': '未登录只能试一轮，登录后可以接着聊。',
   'mobile.detail.signIn': '登录',
   'mobile.detail.offline': '对方设备现在不在线，发了也可能没人接。',

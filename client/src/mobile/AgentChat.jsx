@@ -525,7 +525,7 @@ export default function AgentChat() {
               <AgentAvatar agent={agent} name={name} size={56} />
               {agent?.description && <div className="text-[14px] text-zinc-700 dark:text-zinc-200">{agentDesc(agent, t)}</div>}
               <div className="text-[13px] text-zinc-500 dark:text-zinc-400">
-                {agent?.kind === 'route' ? t('mobile.detail.emptyRoute') : (own && !agent.hired) || agent?.ownPublished ? t('mobile.detail.emptyOwn') : t('mobile.detail.empty')}
+                {agent?.kind === 'route' ? t('mobile.detail.emptyRoute') : (own && !agent.hired) || agent?.ownPublished ? t('mobile.detail.emptyOwn') : user ? t('mobile.detail.emptySignedIn') : t('mobile.detail.empty')}
               </div>
               {/* 起手示例：点了填进输入框，改一改再发（与网页端一致） */}
               {!guestUsed && !foreign && (

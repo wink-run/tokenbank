@@ -91,6 +91,7 @@ export default {
   'mobile.detail.stop': 'Stop',
   'mobile.detail.working': 'Working…',
   'mobile.detail.empty': 'Send a message to try it. Guests get one free turn; sign in to keep chatting (credits per turn).',
+  'mobile.detail.emptySignedIn': 'Send a message to try it. It runs on the owner\'s device; each turn costs credits and failed turns are refunded.',
   'mobile.detail.guestOnce': 'Guests get one turn. Sign in to keep chatting.',
   'mobile.detail.signIn': 'Sign in',
   'mobile.detail.offline': 'The owner\'s device is offline right now; nobody may pick this up.',
