@@ -9,7 +9,8 @@
  *   2. 结束时收取成品：输出目录里的文件，加上正文点名、本轮新写的成品文件（比如写进 /tmp 的图）；
  *   3. 临时目录或管理口读不到的文件复制进输出目录，正文里的原路径换成新路径，结果里带上 artifacts 清单。
  * 客户端按 artifacts 显示：本机窗口直接预览，手机和网页版经管理口 /api/fs 取文件。
- * 出租接单（沙箱里跑的）不走这里，仍由 agent-worker 按工作目录收取。
+ * 出租接单用同一套规则（contribute-session.harvestWorkspace 调这里），只是关在这一单自己的目录里：
+ *   不收工作目录、这一单临时目录以外的文件（/tmp 里刚写、正文点名的成品除外），按开工快照只交本轮的，不复制。
  */
 
 const fs = require('fs');
@@ -40,6 +41,12 @@ const DELIVERABLE_MIME = {
   '.html': 'text/html', '.srt': 'text/plain', '.vtt': 'text/vtt',
 };
 const DELIVERABLE_EXT = Object.keys(DELIVERABLE_MIME).map((e) => e.slice(1));
+// 任务自己的目录（出租那一单的工作目录）里，文字成品也算：报告、数据、脚本是交给调用方的。
+// 用户自己的项目不在此列，改代码时动到的文件不当成品。
+const OWN_DIR_MIME = {
+  ...DELIVERABLE_MIME,
+  '.txt': 'text/plain', '.md': 'text/markdown', '.json': 'application/json', '.py': 'text/x-python',
+};
 // 输出目录里是智能体明确交出来的，类型不限；没登记的按下载处理
 const FALLBACK_MIME = 'application/octet-stream';
 
@@ -114,9 +121,10 @@ function trimMention(raw) {
 
 /**
  * 正文里提到的成品路径：绝对路径（含 ~/、C:\），以及能在工作目录里找到的相对路径或文件名。
+ * searchDirs 是任务自己的目录：只写了文件名（「封面：图.png」）时在里面按名字找。
  * 只返回候选，存不存在、是不是本轮写的由调用方判断。
  */
-function mentionedCandidates(text, baseDirs = []) {
+function mentionedCandidates(text, baseDirs = [], searchDirs = []) {
   const raw = String(text || '').normalize('NFC');
   const ext = DELIVERABLE_EXT.join('|');
   const out = [];
@@ -135,40 +143,54 @@ function mentionedCandidates(text, baseDirs = []) {
     for (const dir of baseDirs) {
       if (dir) out.push(path.resolve(dir, rel));
     }
+    if (!/[\\/]/.test(rel)) {
+      for (const dir of searchDirs) out.push(...findByName(dir, rel));
+    }
   }
   return out;
 }
 
-/** 文件是否能交：普通文件、大小合适、不在隐藏目录和 node_modules 里（输出目录本身除外） */
-function inspect(candidate, { outputDir, trustedDirs = [] }) {
+/** 在目录里按文件名找，最多四层、最多四个，跳过隐藏目录和 node_modules */
+function findByName(root, name) {
+  const hits = [];
+  const want = String(name || '').normalize('NFC');
+  walkFiles(root, (full, ent) => {
+    if (hits.length < 4 && ent.name.normalize('NFC') === want) hits.push(full);
+  });
+  return hits;
+}
+
+/** 逐个访问目录下的普通文件（不跟符号链接，跳过隐藏目录和 node_modules） */
+function walkFiles(dir, visit, depth = 0) {
+  if (!dir || depth > 4) return;
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const ent of entries) {
+    if (ent.name.startsWith('.') || ent.name === 'node_modules') continue;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) walkFiles(full, visit, depth + 1);
+    else if (ent.isFile()) visit(full, ent);
+  }
+}
+
+/**
+ * 文件是否能交：普通文件、不是空的、不在隐藏目录和 node_modules 里。
+ * ownDirs 是任务自己的目录（输出目录、出租那一单的工作目录和临时目录），trustedDirs 是可以本身就在隐藏目录里的位置；
+ * 隐藏目录只看它们下面的部分。
+ */
+function inspect(candidate, { ownDirs = [], trustedDirs = [] }) {
   let st;
   try { st = fs.lstatSync(candidate); } catch { return null; }
   if (st.isSymbolicLink() || !st.isFile()) return null;
   if (st.size <= 0) return null;
   let real;
   try { real = fs.realpathSync(candidate); } catch { return null; }
-  const inOutput = outputDir && within(outputDir, real);
-  if (!inOutput) {
-    // 工作目录、~/.tokenbank 自己可以在隐藏目录里（默认工作区就是），只看它们下面的部分
-    const base = trustedDirs.filter((d) => within(d, real)).sort((a, b) => b.length - a.length)[0] || '';
-    const rest = base ? path.relative(base, real) : real;
-    const segs = rest.split(/[\\/]/).filter(Boolean);
-    if (segs.some((s) => s.startsWith('.') || s === 'node_modules')) return null;
-  }
-  return { real, size: st.size, mtimeMs: st.mtimeMs, name: path.basename(real), inOutput, tooBig: st.size > MAX_BYTES };
-}
-
-function listOutputDir(dir, depth = 0, out = []) {
-  if (!dir || depth > 3 || out.length >= MAX_FILES * 2) return out;
-  let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
-  for (const ent of entries) {
-    if (ent.name.startsWith('.')) continue;
-    const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) listOutputDir(full, depth + 1, out);
-    else if (ent.isFile()) out.push(full);
-  }
-  return out;
+  const own = ownDirs.filter((d) => within(d, real)).sort((a, b) => b.length - a.length)[0] || '';
+  const base = own || trustedDirs.filter((d) => within(d, real)).sort((a, b) => b.length - a.length)[0] || '';
+  const rest = base ? path.relative(base, real) : real;
+  const segs = rest.split(/[\\/]/).filter(Boolean);
+  if (segs.some((seg) => seg.startsWith('.') || seg === 'node_modules')) return null;
+  return { real, size: st.size, mtimeMs: st.mtimeMs, name: path.basename(real), ownDir: own, tooBig: st.size > MAX_BYTES };
 }
 
 /** 输出目录里不重名的位置 */
@@ -201,7 +223,12 @@ function replacePaths(text, pairs) {
 }
 
 function mimeOf(name) {
-  return DELIVERABLE_MIME[path.extname(name).toLowerCase()] || FALLBACK_MIME;
+  return OWN_DIR_MIME[path.extname(name).toLowerCase()] || FALLBACK_MIME;
+}
+
+/** 开工快照里一个文件的记号。contribute-session.snapshotWorkspace 也用它 */
+function fileStamp(info) {
+  return `${info.size}:${info.mtimeMs}`;
 }
 
 function kindOf(mime) {
@@ -212,28 +239,40 @@ function kindOf(mime) {
 }
 
 /**
- * 收取本轮成品。
+ * 收取本轮成品。本机执行和出租接单同一套规则：
+ *   - 任务自己的目录（输出目录；出租那一单的工作目录和临时目录）里本轮新增或改过的文件都交，
+ *     输出目录里类型不限，其它自己的目录里只收成品和文字成品（OWN_DIR_MIME）；
+ *   - 正文点名的文件：在自己的目录里的照收（哪怕是之前写的）；在别处的只收成品类型、只收本轮新写的；
+ *   - 一轮最多 MAX_FILES 个、单个 MAX_BYTES，超出的记进 missing，不悄悄丢掉。
  * @param {object} p
  * @param {string} p.outputDir    prepareOutputDir 给的目录
  * @param {string} p.text         最终回复正文
- * @param {number} p.startedAt    开工时间（毫秒）；正文点名的文件必须是这之后写的
+ * @param {number} p.startedAt    开工时间（毫秒）
  * @param {string[]} [p.workDirs] 工作目录，用来找正文里的相对路径
- * @returns {{ artifacts: object[], text: string }}
- *   artifacts: [{ name, mime, kind, size, path }]，path 是这台机器上的绝对路径，管理口读得到
+ * @param {string[]} [p.ownDirs]  输出目录以外、也只属于这个任务的目录（出租那一单的工作目录、临时目录）
+ * @param {Map} [p.before]        开工快照（真实路径 → fileStamp）。给了就按它判断哪些是本轮的，否则按修改时间
+ * @param {boolean} [p.confine]   出租：自己的目录以外只收临时目录里刚写的成品，不碰这台机器上的其它文件
+ * @param {boolean} [p.copy]      临时目录、管理口读不到的文件复制进输出目录（本机执行）；出租时不复制，直接读原文件
+ * @returns {{ artifacts: object[], missing: object[], text: string }}
+ *   artifacts: [{ name, mime, kind, size, path }]，path 是这台机器上的绝对路径；不复制时另带 localPath（正文里的写法）
  *   text: 正文，复制过的文件路径已换成输出目录里的新路径
  */
-function harvestTaskOutputs({ outputDir, text = '', startedAt = 0, workDirs = [] } = {}) {
+function harvestTaskOutputs({
+  outputDir, text = '', startedAt = 0, workDirs = [], ownDirs = [], before = null, confine = false, copy = true,
+} = {}) {
   const body = String(text || '');
-  if (!outputDir) return { artifacts: [], text: body };
-  let outReal = outputDir;
-  try { outReal = fs.realpathSync(outputDir); } catch { /* 目录没了：只看正文点名的 */ }
+  const realOf = (d) => { try { return fs.realpathSync(d); } catch { return ''; } };
+  let outReal = outputDir ? (realOf(outputDir) || outputDir) : '';
+  const owned = [...new Set([outReal, ...(ownDirs || []).map(realOf)].filter(Boolean))];
+  if (!owned.length) return { artifacts: [], missing: [], text: body };
   const temps = tempRoots();
   const readable = readableRoots();
   const started = Number(startedAt) || 0;
+  const snapshot = before instanceof Map ? before : null;
 
   const trusted = [path.join(os.homedir(), '.tokenbank'), ...(workDirs || [])]
     .filter(Boolean)
-    .map((d) => { try { return fs.realpathSync(d); } catch { return d; } });
+    .map((d) => realOf(d) || d);
 
   const picked = [];
   const seen = new Set();
@@ -244,20 +283,24 @@ function harvestTaskOutputs({ outputDir, text = '', startedAt = 0, workDirs = []
   const miss = (name, reason) => {
     if (missing.length < MAX_FILES) missing.push({ name, reason });
   };
+  const fresh = (info) => (snapshot
+    ? snapshot.get(info.real) !== fileStamp(info)
+    : !!started && info.mtimeMs + CLOCK_SLACK_MS >= started);
 
   const take = (candidate, { mentioned }) => {
-    const info = inspect(candidate, { outputDir: outReal, trustedDirs: trusted });
+    const info = inspect(candidate, { ownDirs: owned, trustedDirs: trusted });
     if (!info || seen.has(info.real)) return;
-    if (mentioned && !info.inOutput) {
-      // 正文点名的、输出目录外的：只收成品类型、只收本轮新写的
+    if (mentioned && !info.ownDir) {
+      // 正文点名的、自己目录外的：只收成品类型、只收本轮新写的；出租时还得在临时目录里
       if (!DELIVERABLE_MIME[path.extname(info.name).toLowerCase()]) return;
       if (!started || info.mtimeMs + CLOCK_SLACK_MS < started) return;
+      if (confine && !temps.some((t) => within(t, info.real))) return;
     }
     seen.add(info.real);
     if (info.tooBig) { miss(info.name, `超过 ${MAX_BYTES / 1048576 / 1024}GB`); return; }
     if (picked.length >= MAX_FILES) { miss(info.name, `一轮最多交 ${MAX_FILES} 个文件`); return; }
     let finalPath = info.real;
-    const unreachable = !info.inOutput
+    const unreachable = copy && !info.ownDir
       && (temps.some((t) => within(t, info.real)) || !readable.some((r) => r === info.real || within(r, info.real)));
     if (unreachable) {
       // 临时目录会被清掉，管理口也读不到：复制一份进输出目录
@@ -275,19 +318,46 @@ function harvestTaskOutputs({ outputDir, text = '', startedAt = 0, workDirs = []
       }
     }
     const mime = mimeOf(info.name);
-    picked.push({ name: path.basename(finalPath), mime, kind: kindOf(mime), size: info.size, path: finalPath });
+    picked.push({
+      name: path.basename(finalPath), mime, kind: kindOf(mime), size: info.size, path: finalPath,
+      // 不复制时正文里还是原来的写法，转发方按它把正文换成调用方打得开的地址
+      ...(copy ? {} : { localPath: preferMentioned(info.real, body) }),
+    });
   };
 
-  // 正文点名的先收（复制时能对上原路径），再收输出目录里其余的
-  const dirs = [...new Set([...(workDirs || []).filter(Boolean), outReal])];
-  for (const c of mentionedCandidates(body, dirs)) take(c, { mentioned: true });
-  for (const f of listOutputDir(outReal)) take(f, { mentioned: false });
+  // 正文点名的先收（复制时能对上原路径），再收自己目录里本轮新增、改过的
+  const dirs = [...new Set([...(workDirs || []).filter(Boolean), outReal].filter(Boolean))];
+  for (const c of mentionedCandidates(body, dirs, owned)) take(c, { mentioned: true });
+  const produced = [];
+  for (const root of owned) {
+    walkFiles(root, (full) => {
+      let st;
+      try { st = fs.lstatSync(full); } catch { return; }
+      const info = { real: realOf(full) || full, size: st.size, mtimeMs: st.mtimeMs };
+      const inOutput = !!outReal && (info.real === outReal || within(outReal, info.real));
+      // 输出目录是专门交东西的，类型不限；没有快照时它里面的都算（每个任务一个新目录）
+      if (!inOutput && !OWN_DIR_MIME[path.extname(full).toLowerCase()]) return;
+      if (snapshot || !inOutput) { if (!fresh(info)) return; }
+      produced.push({ full, mtimeMs: st.mtimeMs });
+    });
+  }
+  produced.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const f of produced) take(f.full, { mentioned: false });
 
-  // 什么都没交的空目录不留
-  if (!picked.length) {
+  // 本机执行：什么都没交的空输出目录不留
+  if (copy && !picked.length && outReal) {
     try { fs.rmdirSync(outReal); } catch { /* 不空或不存在 */ }
   }
   return { artifacts: picked, missing, text: replacePaths(body, replacements) };
+}
+
+/** 正文里出现的那种写法优先（/tmp 与 /private/tmp、~/），转发方才能把这句话换成调用方打得开的地址 */
+function preferMentioned(real, text) {
+  const raw = String(text || '');
+  const hits = pathAliases(real).filter((p) => raw.includes(p));
+  if (!hits.length) return real;
+  hits.sort((a, b) => b.length - a.length);
+  return hits[0];
 }
 
 /** 没交出去的成品，写在正文末尾一句话说明。没有就返回空串 */
@@ -392,5 +462,8 @@ module.exports = {
   outputsRoot,
   kindOf,
   mimeOf,
+  fileStamp,
+  OWN_DIR_MIME,
   MAX_FILES,
+  MAX_BYTES,
 };

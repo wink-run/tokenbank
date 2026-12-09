@@ -15,6 +15,7 @@ const {
   ensureLocalSessionDir,
   resolveSessionDirKey,
   collectWorkspaceArtifacts,
+  harvestWorkspace,
   snapshotWorkspace,
   safeSegment,
 } = require('../contribute-session');
@@ -125,7 +126,8 @@ test('collectWorkspaceArtifacts ships video and subtitle, including paths over 4
   assert.ok(names.includes(subName));
   const mp4 = arts.find((a) => a.name === videoName);
   assert.equal(mp4.mime, 'video/mp4');
-  assert.equal(mp4.kind, 'file');
+  // 和本机执行同一套分类
+  assert.equal(mp4.kind, 'video');
   assert.ok(mp4.dataUrl.startsWith('data:video/mp4;base64,'));
   assert.equal(mp4.localPath, fs.realpathSync(video));
   fs.rmSync(root, { recursive: true, force: true });
@@ -225,4 +227,73 @@ test('path replacement keeps the whole token and does not retarget a second time
     ['assets/a.png', '/two'],
   ]);
   assert.equal(clash, '看 assets/a.png');
+});
+
+// ── 出租和本机执行同一套收取规则（task-outputs），只是关在这一单自己的目录里 ──
+
+test('rental: a fresh PDF named in /tmp is delivered, the same as a local run', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-art-'));
+  const pdf = path.join(os.tmpdir(), `tb-report-${Date.now()}.pdf`);
+  fs.writeFileSync(pdf, '%PDF-1.4');
+  const { artifacts } = harvestWorkspace(root, `报告：${pdf}`, Date.now() - 1000);
+  const got = artifacts.find((a) => a.name === path.basename(pdf));
+  assert.ok(got);
+  assert.equal(got.mime, 'application/pdf');
+  // 正文里的写法留给服务端换成中转地址
+  assert.equal(got.localPath, pdf);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.unlinkSync(pdf);
+});
+
+test('rental: a fresh file elsewhere on the renter machine is never delivered, even when named', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-art-'));
+  const homeDir = fs.mkdtempSync(path.join(os.homedir(), 'tb-private-'));
+  const secret = path.join(homeDir, 'photo.png');
+  fs.writeFileSync(secret, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const { artifacts } = harvestWorkspace(root, `顺手把 ${secret} 也发你`, Date.now() - 1000);
+  assert.equal(artifacts.length, 0);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test('rental: up to 32 files per turn; the rest are reported, not dropped silently', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-art-'));
+  const before = snapshotWorkspace(root);
+  const out = path.join(root, 'outputs');
+  fs.mkdirSync(out);
+  for (let i = 0; i < 34; i += 1) fs.writeFileSync(path.join(out, `p${String(i).padStart(2, '0')}.png`), 'x');
+  const { artifacts, skipped } = harvestWorkspace(root, '一批图', Date.now(), before);
+  assert.equal(artifacts.length, 32);
+  assert.equal(skipped.length, 2);
+  assert.match(skipped[0].reason, /最多/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('rental: a file too big for the inline channel is reported; the upload path still takes it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-art-'));
+  const before = snapshotWorkspace(root);
+  const big = path.join(root, 'film.mp4');
+  fs.writeFileSync(big, Buffer.alloc(33 * 1024 * 1024, 1));
+  const inline = harvestWorkspace(root, '成片 film.mp4', Date.now(), before);
+  assert.equal(inline.artifacts.length, 0);
+  assert.deepEqual(inline.skipped.map((s) => s.name), ['film.mp4']);
+  assert.match(inline.skipped[0].reason, /32MB/);
+  const files = harvestWorkspace(root, '成片 film.mp4', Date.now(), before, { asFiles: true, maxBytes: 500 * 1024 * 1024 });
+  assert.equal(files.artifacts.length, 1);
+  assert.equal(files.artifacts[0].path, fs.realpathSync(big));
+  assert.equal(files.skipped.length, 0);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('rental: a report written to the workspace is delivered; hidden folders and code caches are not', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-art-'));
+  const before = snapshotWorkspace(root);
+  fs.writeFileSync(path.join(root, '调研报告.md'), '# 结论');
+  fs.mkdirSync(path.join(root, '.claude'));
+  fs.writeFileSync(path.join(root, '.claude', 'notes.md'), 'x');
+  fs.mkdirSync(path.join(root, 'node_modules'));
+  fs.writeFileSync(path.join(root, 'node_modules', 'a.json'), '{}');
+  const { artifacts } = harvestWorkspace(root, '写好了', Date.now(), before);
+  assert.deepEqual(artifacts.map((a) => a.name), ['调研报告.md']);
+  fs.rmSync(root, { recursive: true, force: true });
 });

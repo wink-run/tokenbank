@@ -30,9 +30,10 @@ const {
   contributeSessionKey,
   resolveSessionDirKey,
   ensureContributeWorkspace,
-  collectWorkspaceArtifacts,
+  harvestWorkspace,
   snapshotWorkspace,
 } = require('./contribute-session');
+const { missingNote } = require('./task-outputs');
 
 // 云端任务号 → 本机执行器任务，供中途暂停时杀掉 CLI
 const liveAgentTasks = new Map();
@@ -916,23 +917,27 @@ async function collectAgentCardsForRegister(cfg) {
 }
 
 /**
- * 本轮的产出。经云端转发时先试 COS：不读进内存，直传后交引用（单个 500MB 以内）；
- * 服务端没配 COS、或结果送回雇佣方设备（设备通道）时，照旧 base64。传失败的记进缺失。
- * @returns {Promise<{ artifacts: object[], failed: string[] }>}
+ * 本轮的产出，收取规则和本机执行同一套（contribute-session.harvestWorkspace → task-outputs）。
+ * 经云端转发时先试 COS：不读进内存，直传后交引用（单个 500MB 以内）；
+ * 服务端没配 COS、或结果送回雇佣方设备（设备通道）时，照旧 base64。
+ * failed：传失败的，进清单的 missing（服务端按缺文件处理）。
+ * skipped：超出送法上限、一轮个数上限的，写进正文末尾告诉调用方，不影响结算。
+ * @returns {Promise<{ artifacts: object[], failed: string[], skipped: object[] }>}
  */
 async function collectDeliverables(workingDir, text, started, before, { viaCloud }) {
   if (viaCloud) {
     try {
       const cloudFiles = require('./cloud-files');
-      const files = collectWorkspaceArtifacts(workingDir, text, started, before, { asFiles: true, maxBytes: cloudFiles.MAX_BYTES });
-      if (!files.length) return { artifacts: [], failed: [] };
-      const up = await cloudFiles.uploadArtifacts(files, { log });
-      if (up) return up;
+      const files = harvestWorkspace(workingDir, text, started, before, { asFiles: true, maxBytes: cloudFiles.MAX_BYTES });
+      if (!files.artifacts.length) return { artifacts: [], failed: [], skipped: files.skipped };
+      const up = await cloudFiles.uploadArtifacts(files.artifacts, { log });
+      if (up) return { ...up, skipped: files.skipped };
     } catch (e) {
       log(`[agent] artifacts via COS failed, fall back: ${e.message}`);
     }
   }
-  return { artifacts: collectWorkspaceArtifacts(workingDir, text, started, before), failed: [] };
+  const got = harvestWorkspace(workingDir, text, started, before);
+  return { artifacts: got.artifacts, failed: [], skipped: got.skipped };
 }
 
 /** 清单先于字节。服务端哈希到齐才算完成。读不出内容的文件记入缺失。 */
@@ -1313,8 +1318,9 @@ async function handleAgentTask(msg, cfg, sink) {
       const partial = String(textAcc || '').slice(0, 200_000);
       let artifacts = [];
       let failedArtifacts = [];
+      let skipped = [];
       try {
-        ({ artifacts, failed: failedArtifacts } = await collectDeliverables(workingDir, deliveryText(partial, parts), started, beforeWorkspace, { viaCloud: !sink }));
+        ({ artifacts, failed: failedArtifacts, skipped } = await collectDeliverables(workingDir, deliveryText(partial, parts), started, beforeWorkspace, { viaCloud: !sink }));
       } catch (e) {
         log(`[agent] timeout artifacts failed: ${e.message}`);
       }
@@ -1322,7 +1328,7 @@ async function handleAgentTask(msg, cfg, sink) {
       commitAgentOutput(send, taskId, {
         status: 'timeout',
         error: `Agent task timeout (${Math.round(localTimeoutMs / 1000)}s)`,
-        output: partial,
+        output: hireGuard.redact(`${partial}${missingNote(skipped)}`, { workingDir }).slice(0, 200_000),
         usage: { duration_ms: Date.now() - started },
       }, artifacts, failedArtifacts);
       noteRoute(false, `Agent task timeout (${Math.round(localTimeoutMs / 1000)}s)`);
@@ -1353,8 +1359,9 @@ async function handleAgentTask(msg, cfg, sink) {
     // 工作目录里本轮写出的图片和文件，回传给网页展示或下载
     let artifacts = [];
     let failedArtifacts = [];
+    let skipped = [];
     try {
-      ({ artifacts, failed: failedArtifacts } = await collectDeliverables(workingDir, deliveryText(finalBody, parts), started, beforeWorkspace, { viaCloud: !sink }));
+      ({ artifacts, failed: failedArtifacts, skipped } = await collectDeliverables(workingDir, deliveryText(finalBody, parts), started, beforeWorkspace, { viaCloud: !sink }));
     } catch (e) {
       log(`[agent] collect artifacts failed: ${e.message}`);
     }
@@ -1364,7 +1371,7 @@ async function handleAgentTask(msg, cfg, sink) {
     commitAgentOutput(send, taskId, {
       status: ok ? 'completed' : (status?.status || 'failed'),
       // 交回前本机再抹一遍密钥和本机路径
-      output: hireGuard.redact(finalBody, { workingDir }).slice(0, 200_000),
+      output: hireGuard.redact(`${finalBody}${missingNote(skipped)}`, { workingDir }).slice(0, 200_000),
       error: ok ? null : hireGuard.redact(status?.error || status?.result?.output || 'failed', { workingDir }),
       usage: { duration_ms: Date.now() - started },
       cli_session_id: cliSessionId || undefined,

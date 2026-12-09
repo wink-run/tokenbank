@@ -97,40 +97,10 @@ function ensureLocalSessionDir(projectDir, threadId) {
   return dir;
 }
 
-// 回传给调用方的成品：图片和视频可直接看，字幕等其它文件可下载。
+// 收哪些文件、一轮几个由 task-outputs 统一定；这里只管 base64 送法的上限（与服务端 /media/agent 一致）。
 // 短视频常见 5–20MB，旧的 4MB 上限会把成片留在出租方磁盘上。
-// 一批图常见十几张。少传的文件会在正文里留下出租方本机文件名。
-const ARTIFACT_MAX = 16;
 const ARTIFACT_MAX_BYTES = 32 * 1024 * 1024;
 const ARTIFACT_TOTAL_CHARS = 64_000_000;
-const ARTIFACT_MIME = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
-  '.pdf': 'application/pdf',
-  '.txt': 'text/plain',
-  '.md': 'text/markdown',
-  '.json': 'application/json',
-  '.csv': 'text/csv',
-  '.html': 'text/html',
-  '.zip': 'application/zip',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.m4a': 'audio/mp4',
-  '.mp4': 'video/mp4',
-  '.m4v': 'video/x-m4v',
-  '.webm': 'video/webm',
-  '.mov': 'video/quicktime',
-  '.mkv': 'video/x-matroska',
-  '.srt': 'text/plain',
-  '.vtt': 'text/vtt',
-  '.py': 'text/x-python',
-};
-const ARTIFACT_EXT = Object.keys(ARTIFACT_MIME).map((ext) => ext.slice(1)).join('|').replace('jpeg|', 'jpe?g|');
-
 // 配图、成片经常写进临时目录，不在工作目录里。只收图片和音视频，不收临时目录里的文本。
 const TEMP_MEDIA_EXT = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg',
@@ -292,15 +262,6 @@ function replaceExactPaths(text, pairs) {
   return String(text || '').replace(re, (hit) => map.get(hit.replace(/\\/g, '/')) || hit);
 }
 
-/** 正文里出现的那种写法优先，服务端才能把这句话换成调用方打得开的地址。 */
-function preferMentioned(real, text) {
-  const raw = String(text || '');
-  const hits = pathAliases(real).filter((p) => raw.includes(p));
-  if (!hits.length) return real;
-  hits.sort((a, b) => b.length - a.length);
-  return hits[0];
-}
-
 /** 真实路径必须落在工作目录内，挡掉符号链接和工作目录外的路径。 */
 function containedFile(rootReal, candidate) {
   let st;
@@ -313,81 +274,6 @@ function containedFile(rootReal, candidate) {
   const segs = rel.split(path.sep);
   if (segs.some((seg) => seg.startsWith('.') || seg === 'node_modules')) return null;
   return { real, size: st.size, mtimeMs: st.mtimeMs, name: path.basename(real) };
-}
-
-function containedInRoots(roots, candidate) {
-  for (const root of roots || []) {
-    const info = containedFile(root.real, candidate);
-    if (info) return info;
-  }
-  return null;
-}
-
-/** 文件名两侧的标点。中文冒号、句号也要切开，否则「封面：图.png。」对不上磁盘上的文件。 */
-const MENTION_STOP = '：:，。、；;！!？?）)】》」』';
-
-function mentionName(raw) {
-  return String(raw || '').normalize('NFC').replace(/[)\]】》」』，。、；：,.!?;:]+$/u, '');
-}
-
-/** 从回复正文里找出工作目录内的文件路径（绝对路径或相对路径）。 */
-function mentionedPaths(text, workingDir) {
-  const raw = String(text || '').normalize('NFC');
-  const found = [];
-  const absRe = new RegExp(
-    String.raw`(?:^|[^\w./\\~])((?:\/|~\/|[A-Za-z]:[\\/])[^\s'"\`<>|*?\u0000]+?\.(?:${ARTIFACT_EXT}))`,
-    'gim',
-  );
-  let m;
-  while ((m = absRe.exec(raw))) {
-    let p = m[1];
-    if (p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
-    found.push(p);
-  }
-  // 文件名本体。标点不算进名字，中文也能当名字。反引号单独放进字符类，避免 u 标志把转义判错。
-  const piece = `[^\\s'"\`<>|*?\\u0000/\\\\${MENTION_STOP}]{1,120}`;
-  // 目录和文件名可以是中文，例如 outputs/宣传片.srt
-  const relRe = new RegExp(
-    `((?:${piece}[\\\\/])+${piece}\\.(?:${ARTIFACT_EXT}))`,
-    'gi',
-  );
-  while ((m = relRe.exec(raw))) {
-    const rel = mentionName(m[1]);
-    if (!rel || rel.split(/[\\/]/).includes('..')) continue;
-    if (/^[a-z]+:/i.test(rel)) continue;
-    found.push(path.resolve(workingDir, rel));
-  }
-  // 封面常只写文件名，例如 封面：轻记账.png。没有目录、也没有反引号，也要能找到。
-  const bareRe = new RegExp(
-    `(?<![\\w\\u4e00-\\u9fff._/-])(${piece}\\.(?:${ARTIFACT_EXT}))`,
-    'gi',
-  );
-  const bareNames = [];
-  while ((m = bareRe.exec(raw))) bareNames.push(mentionName(m[1]));
-  for (const name of bareNames) {
-    if (!name) continue;
-    for (const hit of findByBasename(workingDir, name)) found.push(hit);
-  }
-  return found;
-}
-
-/** 在工作目录里按文件名查找，深度与最近文件扫描一致。 */
-function findByBasename(root, base) {
-  const hits = [];
-  const walk = (dir, depth) => {
-    if (depth > 4 || hits.length >= 4) return;
-    let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const ent of entries) {
-      if (hits.length >= 4) return;
-      if (ent.name.startsWith('.') || ent.name === 'node_modules') continue;
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) walk(full, depth + 1);
-      else if (ent.isFile() && ent.name.normalize('NFC') === String(base || '').normalize('NFC')) hits.push(full);
-    }
-  };
-  walk(root, 0);
-  return hits;
 }
 
 function visitWorkspaceFiles(dir, rootReal, depth, visit) {
@@ -408,8 +294,9 @@ function visitWorkspaceFiles(dir, rootReal, depth, visit) {
   }
 }
 
+/** 和 task-outputs 的收取对照用同一种记号 */
 function fileStamp(info) {
-  return `${info.size}:${info.mtimeMs}`;
+  return require('./task-outputs').fileStamp(info);
 }
 
 /** 任务开始前记下工作目录。结束时用这份对照，不靠正文猜哪些文件是这轮写的。 */
@@ -425,76 +312,71 @@ function snapshotWorkspace(workingDir) {
 }
 
 /**
- * 收集本轮成品。正文点名的文件优先；有开工快照时，多出来或改过的文件都算交付。
- * 没有快照时仍按修改时间。不读工作目录以外的路径。
+ * 收集本轮成品，和本机执行同一套规则（task-outputs.harvestTaskOutputs），关在这一单自己的目录里：
+ * 工作目录、这一单的临时目录里本轮新增或改过的文件，加上正文点名、刚写进 /tmp 的成品。
+ * 有开工快照按快照判断哪些是本轮的，没有就按修改时间。不读这些地方以外的文件。
+ *
+ * 再按送法打包：
+ *   opts.asFiles：不读进内存，只给本机路径和大小（交给 COS 直传），单个上限 opts.maxBytes；
+ *   否则读成 data URL，单个 32MB、一轮合计 64M 字符（与服务端 /media/agent 一致）。
+ * 送不了的记进 skipped（名字和原因），由调用方写进正文告诉对方，不悄悄丢掉。
+ * @returns {{ artifacts: object[], skipped: { name: string, reason: string }[] }}
  */
-/**
- * opts.asFiles：不读进内存转 base64，只给本机路径和大小（交给 COS 直传），单个上限 opts.maxBytes
- */
-function collectWorkspaceArtifacts(workingDir, text, startedAt = 0, before = null, opts = {}) {
-  const asFiles = !!opts.asFiles;
-  const maxBytes = asFiles ? Number(opts.maxBytes) || ARTIFACT_MAX_BYTES : ARTIFACT_MAX_BYTES;
+function harvestWorkspace(workingDir, text, startedAt = 0, before = null, opts = {}) {
   const roots = outputRoots(workingDir);
-  if (!roots.length) return [];
-  const rootReal = roots.find((r) => !r.extra)?.real || roots[0].real;
-
-  const picked = [];
-  const seen = new Set();
-  let totalChars = 0;
-
-  const pushFile = (abs) => {
-    if (picked.length >= ARTIFACT_MAX) return;
-    // 工作目录、这一单的临时目录，或正文点名且刚写进 /tmp 的图片和音视频
-    const info = containedInRoots(roots, abs) || freshTempMedia(abs, started);
-    if (!info || seen.has(info.real)) return;
-    const ext = path.extname(info.name).toLowerCase();
-    const mime = ARTIFACT_MIME[ext];
-    if (!mime) return;
-    if (info.size <= 0 || info.size > maxBytes) return;
-    if (asFiles) {
-      seen.add(info.real);
-      picked.push({
-        name: info.name.normalize('NFC').slice(0, 120), mime,
-        kind: mime.startsWith('image/') && ext !== '.svg' ? 'image' : 'file',
-        path: info.real, size: info.size, localPath: preferMentioned(info.real, text),
-      });
-      return;
+  if (!roots.length) return { artifacts: [], skipped: [] };
+  const outputs = require('./task-outputs');
+  const main = roots.find((r) => !r.extra)?.real || roots[0].real;
+  const got = outputs.harvestTaskOutputs({
+    outputDir: path.join(main, 'outputs'),
+    text,
+    startedAt,
+    workDirs: [main],
+    ownDirs: roots.map((r) => r.real),
+    before,
+    confine: true,
+    copy: false,
+  });
+  const skipped = [...got.missing];
+  const artifacts = [];
+  const mb = (n) => `${Math.round(n / 1048576)}MB`;
+  if (opts.asFiles) {
+    const maxBytes = Number(opts.maxBytes) || ARTIFACT_MAX_BYTES;
+    for (const a of got.artifacts) {
+      if (a.size > maxBytes) { skipped.push({ name: a.name, reason: `超过 ${mb(maxBytes)} 的上传上限` }); continue; }
+      artifacts.push({ name: a.name.normalize('NFC').slice(0, 120), mime: a.mime, kind: a.kind, path: a.path, size: a.size, localPath: a.localPath });
     }
-    const dataUrl = `data:${mime};base64,${fs.readFileSync(info.real).toString('base64')}`;
-    if (totalChars + dataUrl.length > ARTIFACT_TOTAL_CHARS) return;
-    seen.add(info.real);
+    return { artifacts, skipped };
+  }
+  let totalChars = 0;
+  for (const a of got.artifacts) {
+    if (a.size > ARTIFACT_MAX_BYTES) { skipped.push({ name: a.name, reason: `超过 ${mb(ARTIFACT_MAX_BYTES)}，这条通道送不了` }); continue; }
+    // base64 约是原大小的 4/3：先估再读，超了不读进内存
+    const est = Math.ceil(a.size / 3) * 4 + a.mime.length + 13;
+    if (totalChars + est > ARTIFACT_TOTAL_CHARS) { skipped.push({ name: a.name, reason: '这一轮的文件合计太大' }); continue; }
+    let dataUrl;
+    try {
+      dataUrl = `data:${a.mime};base64,${fs.readFileSync(a.path).toString('base64')}`;
+    } catch (e) {
+      skipped.push({ name: a.name, reason: `读不出来：${e.code || e.message}` });
+      continue;
+    }
     totalChars += dataUrl.length;
-    const kind = mime.startsWith('image/') && ext !== '.svg' ? 'image' : 'file';
-    picked.push({
-      name: info.name.normalize('NFC').slice(0, 120),
-      mime,
-      kind,
+    artifacts.push({
+      name: a.name.normalize('NFC').slice(0, 120),
+      mime: a.mime,
+      kind: a.kind,
       dataUrl,
       // 服务端用它把正文里的本机路径换成中转地址，不会原样发给调用方
-      localPath: preferMentioned(info.real, text),
-    });
-  };
-
-  const started = Number(startedAt) || 0;
-  for (const p of mentionedPaths(text, rootReal)) pushFile(p);
-  const produced = [];
-  const hasBefore = before instanceof Map;
-  // 工作目录和这一单的临时目录都看。临时目录里的成图不在项目树里，也要交出去
-  for (const root of roots) {
-    visitWorkspaceFiles(root.real, root.real, 0, (info) => {
-      if (root.extra && !ARTIFACT_MIME[path.extname(info.name).toLowerCase()]) return;
-      if (hasBefore) {
-        if (before.get(info.real) !== fileStamp(info)) produced.push(info);
-        return;
-      }
-      // 没有快照时，只带本轮新写的文件，给 2 秒时钟误差
-      if (started && info.mtimeMs + 2000 < started) return;
-      produced.push(info);
+      localPath: a.localPath,
     });
   }
-  produced.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  for (const item of produced) pushFile(item.real);
-  return picked;
+  return { artifacts, skipped };
+}
+
+/** 只要成品清单的旧调用 */
+function collectWorkspaceArtifacts(workingDir, text, startedAt = 0, before = null, opts = {}) {
+  return harvestWorkspace(workingDir, text, startedAt, before, opts).artifacts;
 }
 
 /**
@@ -516,7 +398,7 @@ function listChangedFiles(workingDir, before, { max = 50, skip } = {}) {
       if (typeof skip === 'function' && skip(info.real)) return;
       const item = { path: info.real, name: info.name, size: info.size, mtimeMs: info.mtimeMs };
       if (root.extra) {
-        if (!ARTIFACT_MIME[path.extname(info.name).toLowerCase()]) return;
+        if (!require('./task-outputs').OWN_DIR_MIME[path.extname(info.name).toLowerCase()]) return;
         extra.push(item);
         return;
       }
@@ -541,6 +423,7 @@ module.exports = {
   ensureContributeWorkspace,
   ensureLocalSessionDir,
   collectWorkspaceArtifacts,
+  harvestWorkspace,
   snapshotWorkspace,
   mentionedTempOutputs,
   pathAliases,

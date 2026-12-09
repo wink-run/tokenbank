@@ -14,7 +14,8 @@ AGENT_MEDIA_DIR = Path(__file__).resolve().parent / "data" / "agent_media"
 # 中转成品默认留 7 天，可用 AGENT_MEDIA_TTL_DAYS 覆盖
 _DEFAULT_TTL_DAYS = 7
 # 一批图常见十几张。上限太小会把后面的文件留在出租方磁盘上，正文里就只剩本机文件名。
-_ARTIFACT_MAX = 16
+# 一轮最多几个成品，和客户端收取（task-outputs MAX_FILES）一致
+_ARTIFACT_MAX = 32
 _ARTIFACT_MAX_CHARS = 64_000_000
 # 短视频常见几 MB 到二十多 MB；太小的上限会把成片留在出租方本机
 _ARTIFACT_MAX_BYTES = 32 * 1024 * 1024
