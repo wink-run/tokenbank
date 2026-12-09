@@ -327,8 +327,7 @@ function Market() {
   const sections = useMemo(() => {
     const q = query.trim().toLowerCase();
     const hiredKey = (aid, owner) => `${aid || ''}|${String(owner || '').toLowerCase()}`;
-    const marketVis = new Map(agents.map((a) => [hiredKey(a.assistant_id || a.id, a.owner_nickname), a.visibility]));
-    const marketCircles = new Map(agents.map((a) => [hiredKey(a.assistant_id || a.id, a.owner_nickname), a.circle_ids]));
+    const marketCard = new Map(agents.map((a) => [hiredKey(a.assistant_id || a.id, a.owner_nickname), a]));
     // 圈子智能体带上圈子名（只认得出自己所在的圈子）
     const withCircles = (a, ids) => {
       const names = [...new Set((ids || []).map((id) => circleNames.get(Number(id))).filter(Boolean))];
@@ -356,10 +355,18 @@ function Market() {
       .filter((a) => !isSelf(a))
       .filter((a) => !hiredKeys.has(hiredKey(a.assistant_id || a.id, a.owner_nickname)))
       .map((a) => withCircles({ ...a, kind: 'market' }, a.circle_ids));
-    const hired = mine.filter((a) => a.hired).map((a) => withCircles({
-      ...a,
-      visibility: marketVis.get(hiredKey(a.assistantId, a.owner_nickname)) || a.raw?.visibility || 'public',
-    }, marketCircles.get(hiredKey(a.assistantId, a.owner_nickname))));
+    // 最近用过的：在线、调用次数、简介跟市场里那张名片走（本机记录里没有），对方下线了就显示离线
+    const hired = mine.filter((a) => a.hired).map((a) => {
+      const card = marketCard.get(hiredKey(a.assistantId, a.owner_nickname));
+      return withCircles({
+        ...a,
+        description: card?.description || a.description,
+        runtime: card?.runtime || a.runtime,
+        online: card ? !!card.online : a.online,
+        call_count: card?.call_count ?? card?.hire_count,
+        visibility: card?.visibility || a.raw?.visibility || 'public',
+      }, card?.circle_ids);
+    });
     const keep = (a) => {
       if (onlineOnly && !a.online) return false;
       if (!q) return true;
@@ -367,10 +374,10 @@ function Market() {
       return [name, owner, a.description, a.runtime, ...(a.variants || []).map((v) => v.device), ...(a.circleNames || [])]
         .some((x) => String(x || '').toLowerCase().includes(q));
     };
-    // 同组内：最近用过的在前（老会话没有 lastUsedAt 就看它最后更新的时间），没用过的再按在线、热度
+    // 同组内：最近用过的在前（本机会话的时间，或后端记的最近使用时间；老会话没有 lastUsedAt 就看它最后更新的时间），没用过的再按在线、热度
     const usedAt = (a) => {
       const c = chats.convs[a.id];
-      return c?.lastUsedAt || (c?.messages?.length ? c.updatedAt || 0 : 0);
+      return Math.max(c?.lastUsedAt || (c?.messages?.length ? c.updatedAt || 0 : 0), Number(a.raw?.lastUsedAt) || 0);
     };
     const sort = (list) => [...list].sort((a, b) => (usedAt(b) - usedAt(a))
       || (Number(!!b.online) - Number(!!a.online))
