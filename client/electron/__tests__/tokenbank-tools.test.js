@@ -216,13 +216,11 @@ test('tb_list_models：按类型列；给 preferred 时检查并换成同类能�
   assert.equal(tools.inferModelTypeFromName('dall-e-3'), 'image');
 });
 
-test('不能把任务派给自己；旧的雇佣工具按派活处理', async () => {
+test('不能把任务派给自己；旧的雇佣工具已经没有了', async () => {
   const ctx = { selfAgentId: 'external:grok-bot' };
   assert.match(text(await call('tb_dispatch_agent', { agent_id: 'external:grok-bot', prompt: 'x' }, ctx)), /不能把任务派给你自己/);
   const full = { ...ctx, level: 'full' };
-  assert.match(text(await call('tb_hire_community_agent', { assistant_id: 'external:grok-bot' }, full)), /不能把任务派给你自己/);
-  assert.match(text(await call('tb_hire_community_agent', { assistant_id: 'pi', owner: 'ada' }, full)), /不用雇佣.*community:pi@ada/);
-  assert.match(text(await call('tb_hire_community_agent', { assistant_id: 'pi' }, { level: 'operate' })), /没有权限/);
+  assert.match(text(await call('tb_hire_community_agent', { assistant_id: 'pi', owner: 'ada' }, full)), /没有这个工具/);
 });
 
 test('改资产的工具只给智能管家；智能管家看的是资产库全表', async () => {

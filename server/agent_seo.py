@@ -166,7 +166,7 @@ def render_agent_intro(card: dict, related: list | None = None) -> str:
     meta = _meta_description(card)
     runtime = _runtime_label(card.get("runtime"))
     online = True if "online" not in card else bool(card.get("online"))
-    raw_calls = card.get("call_count", card.get("hire_count"))
+    raw_calls = card.get("call_count")
     hires = int(raw_calls or 0) if str(raw_calls or "0").isdigit() else 0
     page = public_origin() + agent_intro_path(aid)
     chat = "/a/" + quote(aid, safe="")

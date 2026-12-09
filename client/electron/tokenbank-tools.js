@@ -10,8 +10,6 @@ const os = require('os');
 const path = require('path');
 
 const LEVELS = ['off', 'read', 'operate', 'full'];
-// 已经去掉的「雇佣」工具：不再列出，旧客户端调用时按派活处理
-const LEGACY_HIRE = 'tb_hire_community_agent';
 const GUARDIAN_CLIENT_ID = 'guardian-chat';
 
 /** 连上时给模型看一次的用法说明（以前每次 tb_list_agents 都附一段规则，现在只说这一次） */
@@ -731,7 +729,6 @@ async function notesTool(args, ctx) {
 
 /**
  * 不走路由时派给社区智能体：最近用过的「派活」权限就行；没用过的要花用户的积分去试新的，要「完全控制」
- * （以前要先 tb_hire_community_agent，那一步也要完全控制）
  */
 function checkCommunityAccess(agentId, ctx = {}) {
   if (!String(agentId || '').startsWith('community:')) return;
@@ -741,17 +738,6 @@ function checkCommunityAccess(agentId, ctx = {}) {
   if (recentCommunity().some((a) => store.sameAgent(a.id, agentId))) return;
   try { if (store.listVisible().some((h) => store.sameAgent(h.id, agentId))) return; } catch { /* 名单读不到 */ }
   throw new Error(`${agentId} 是没用过的社区智能体，派给它要花用户的积分。请用户先在 Token Bank 里用一次，或者给你「完全控制」权限`);
-}
-
-/** 旧工具名：以前要先雇再派，现在直接派。带 prompt 就派一次，不带就告诉它直接用 tb_dispatch_agent */
-async function legacyHire(args, ctx) {
-  const assistantId = String(args.assistant_id || '').trim();
-  if (!assistantId) return textResult('缺少 assistant_id', true);
-  if (ctx.selfAgentId && assistantId === ctx.selfAgentId) return textResult('不能把任务派给你自己', true);
-  const id = require('./community-agents').makeCommunityAgentId(assistantId, args.owner);
-  const prompt = String(args.prompt || '').trim();
-  if (!prompt) return textResult(`社区智能体不用雇佣，直接用 tb_dispatch_agent(agent_id="${id}", prompt=...) 派活，每次扣积分。`);
-  return dispatchAgent({ agent_id: id, prompt }, ctx);
 }
 
 // ── 模型 ────────────────────────────────────────────────────────────────────
@@ -1354,11 +1340,6 @@ async function callTool(name, args, ctx = {}) {
     } catch (e) {
       return textResult(`接口调用失败：${e.message}`, true);
     }
-  }
-  if (name === LEGACY_HIRE) {
-    // 旧客户端还在调：只给原来就有这个权限的（完全控制）
-    if (normalizeLevel(ctx.level) !== 'full') return textResult(`没有权限用 ${name}：请改用 tb_dispatch_agent`, true);
-    return withInbox(await legacyHire(a, ctx), ctx);
   }
   if (!TOOLS.some((t) => t.name === name)) return textResult(`没有这个工具：${name}`, true);
   if (!allowedNames(ctx.level).has(name)) {

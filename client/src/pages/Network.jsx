@@ -170,7 +170,7 @@ function aggregateAgentsByName(list) {
     if (owner) g.owners.add(owner);
     // 无昵称时用 worker_id 区分提供者，避免多人被压成 1
     g.providerKeys.add(owner || String(a.worker_id || a.id || ''));
-    g.call_count += Math.max(0, Number(a.call_count ?? a.hire_count) || 0);
+    g.call_count += Math.max(0, Number(a.call_count) || 0);
   }
   return [...map.values()]
     .map((g) => ({

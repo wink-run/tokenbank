@@ -1194,9 +1194,9 @@ function CommunityAgentIcon({ agent, name, selected, small = false }) {
   );
 }
 
-/** 名片上的调用次数（旧服务端只有 hire_count） */
+/** 名片上的调用次数 */
 function callCount(a) {
-  return Number(a?.call_count ?? a?.hire_count) || 0;
+  return Number(a?.call_count) || 0;
 }
 
 /** 排序用：调用量 × 成功率（没有成功率按 0.9 算，新上架不至于垫底太多） */

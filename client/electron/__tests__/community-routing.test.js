@@ -91,10 +91,10 @@ test('market route: search first, then only what was found in this batch can be 
   assert.match(text(other), /名单里没有/);
 });
 
-test('the old hire tool inside a route cannot widen the route', async () => {
+test('the old hire tool is gone, even inside a route', async () => {
   const r = routes.save({ name: 'recent-only', communityScope: 'recent' });
   const res = await tools.callTool('tb_hire_community_agent', { assistant_id: 'poster', owner: 'yun', prompt: 'x' }, ctxFor(r.id, 'p5'));
-  assert.match(text(res), /名单里没有/);
+  assert.match(text(res), /没有这个工具/);
   assert.ok(!dispatched.includes('community:poster@yun'));
 });
 

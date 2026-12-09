@@ -261,7 +261,7 @@ function searchMarket(route, cards = [], { query = '', limit = 0, selfOwner = ''
     seen.add(id);
     out.push({ id, card: c, owner, score });
   }
-  out.sort((a, b) => b.score - a.score || (Number(b.card.call_count ?? b.card.hire_count) || 0) - (Number(a.card.call_count ?? a.card.hire_count) || 0));
+  out.sort((a, b) => b.score - a.score || (Number(b.card.call_count) || 0) - (Number(a.card.call_count) || 0));
   const n = Math.max(1, Math.min(m.maxResults, Number(limit) > 0 ? Math.round(Number(limit)) : m.maxResults));
   return out.slice(0, n);
 }

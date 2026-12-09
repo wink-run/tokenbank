@@ -1223,20 +1223,6 @@ async def api_agent_detail(assistant_id: str, uid: int = Depends(auth_api_key_or
     raise HTTPException(404, "agent not found, offline, or not visible")
 
 
-class AgentHireBody(BaseModel):
-    assistant_id: str
-    worker_id: Optional[str] = None
-
-
-@app.post("/api/agents/hire")
-async def api_agent_hire(body: AgentHireBody, uid: int = Depends(auth_api_key_or_jwt)):
-    """已经没有「雇佣」：旧客户端还会上报，收下不记。调用次数按实际扣分的调用统计。"""
-    aid = (body.assistant_id or "").strip()
-    if not aid:
-        raise HTTPException(400, "missing assistant_id")
-    return {"ok": True, "assistant_id": aid, "hire_count": pool.agent_call_fields(aid)["call_count"]}
-
-
 class AgentTaskBody(BaseModel):
     assistant_id: str
     prompt: str = ""

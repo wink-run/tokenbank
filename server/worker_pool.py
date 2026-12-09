@@ -967,8 +967,7 @@ class WorkerPool:
     MIN_CALLS_FOR_RATE = 5
 
     def agent_call_fields(self, assistant_id: str, owner_user=None) -> dict:
-        """名片上的 call_count、success_rate（0–1，样本太少时为 None）。
-        hire_count 跟 call_count 一样，给还认这个字段的旧客户端。"""
+        """名片上的 call_count、success_rate（0–1，样本太少时为 None）。"""
         aid = str(assistant_id or "").strip()
         try:
             owner = int(owner_user) if owner_user is not None else None
@@ -981,7 +980,7 @@ class WorkerPool:
         calls = int((s or {}).get("calls") or 0)
         done = int((s or {}).get("completed") or 0) + int((s or {}).get("refunded") or 0)
         rate = round(int(s["completed"]) / done, 4) if s and done >= self.MIN_CALLS_FOR_RATE else None
-        return {"call_count": calls, "success_rate": rate, "hire_count": calls}
+        return {"call_count": calls, "success_rate": rate}
 
     def rehydrate_blank_agent_cards(self, by_owner: dict) -> None:
         """在线节点名片是空的、且该账号只有这一台在线时，把库里的上架挂回去。

@@ -93,7 +93,7 @@ export function agentMeta(t, a, owner) {
   }
   const by = owner ? `${t('mobile.detail.by', { owner })} · ` : '';
   if (a.hired) return `${by}${t('mobile.market.hiredTag')} · ${t('mobile.market.paid')}`;
-  const calls = Number(a.call_count ?? a.hire_count) || 0;
+  const calls = Number(a.call_count) || 0;
   return calls ? `${by}${t('mobile.market.hired', { n: calls })} · ${t('mobile.market.paid')}` : `${by}${t('mobile.market.paid')}`;
 }
 

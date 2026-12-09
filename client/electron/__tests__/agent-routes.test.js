@@ -81,8 +81,8 @@ test('found agents are remembered per batch', () => {
 
 test('market search filters by the route conditions and ranks by keywords', () => {
   const cards = [
-    { id: 'ppt', display_name: 'PPT 制作', description: '汇报 PPT', owner_nickname: 'ada', hire_count: 3 },
-    { id: 'ppt2', display_name: '演示文稿', description: '做 PPT 汇报', owner_nickname: 'bob', hire_count: 9, success_rate: 0.7 },
+    { id: 'ppt', display_name: 'PPT 制作', description: '汇报 PPT', owner_nickname: 'ada', call_count: 3 },
+    { id: 'ppt2', display_name: '演示文稿', description: '做 PPT 汇报', owner_nickname: 'bob', call_count: 9, success_rate: 0.7 },
     { id: 'law', display_name: '合同审阅', description: '合同', owner_nickname: 'kai' },
     { id: 'off', display_name: 'PPT 离线', owner_nickname: 'zed', online: false },
     { id: 'circle', display_name: 'PPT 圈内', owner_nickname: 'ivy', visibility: 'circle' },

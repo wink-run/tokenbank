@@ -225,7 +225,7 @@ def test_list_agents_exposes_only_shared_circle_ids():
         pool._workers = prev
 
 
-def test_call_stats_on_cards_replace_hire_counts():
+def test_call_stats_on_cards():
     """市场名片：调用次数和成功率来自扣分记录，按出租方分开；样本太少不给成功率"""
     from worker_pool import WorkerPool
 
@@ -236,9 +236,9 @@ def test_call_stats_on_cards_replace_hire_counts():
         {"assistant_id": "ppt", "owner_user": None, "calls": 7, "completed": 6, "refunded": 1},
     ])
     a = p.agent_call_fields("app:claude-code", 1)
-    assert a == {"call_count": 12, "success_rate": 0.9, "hire_count": 12}
+    assert a == {"call_count": 12, "success_rate": 0.9}
     b = p.agent_call_fields("app:claude-code", 2)
     assert b["call_count"] == 3 and b["success_rate"] is None
     # 老记录没有出租方：同名的算在一起
     assert p.agent_call_fields("ppt", 5)["call_count"] == 7
-    assert p.agent_call_fields("nobody", 1) == {"call_count": 0, "success_rate": None, "hire_count": 0}
+    assert p.agent_call_fields("nobody", 1) == {"call_count": 0, "success_rate": None}

@@ -365,7 +365,7 @@ function Market() {
         description: card?.description || a.description,
         runtime: card?.runtime || a.runtime,
         online: card ? !!card.online : a.online,
-        call_count: card?.call_count ?? card?.hire_count,
+        call_count: card?.call_count,
         visibility: card?.visibility || a.raw?.visibility || 'public',
       }, card?.circle_ids);
     });
@@ -383,7 +383,7 @@ function Market() {
     };
     const sort = (list) => [...list].sort((a, b) => (usedAt(b) - usedAt(a))
       || (Number(!!b.online) - Number(!!a.online))
-      || ((Number(b.call_count ?? b.hire_count) || 0) - (Number(a.call_count ?? a.hire_count) || 0)));
+      || ((Number(b.call_count) || 0) - (Number(a.call_count) || 0)));
     const own = [...mine.filter((a) => !a.hired && a.kind !== 'route'), ...published];
     // 「全部」里自己发布的只出现在「我的」；单独筛圈子或公开时也列出来，看得到自己往哪里发了什么
     const selfShared = scope === 'circle' || scope === 'public'
