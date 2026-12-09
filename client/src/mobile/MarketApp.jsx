@@ -279,6 +279,7 @@ function AgentRow({ agent: a, conv, first }) {
 let cachedAgents = null;
 // 最近一次的游乐场智能体（已按设备合并）：工作台「试一下」按 id 找到要打开的那个
 let lastMine = [];
+let lastReloadMine = null;
 // 上次选的范围：全部 / 我的 / 圈子 / 公开
 let lastScope = '';
 
@@ -295,6 +296,7 @@ function Market() {
   const setScope = (v) => { lastScope = v; setScopeState(v); };
   const { agents: mine, reload: reloadMine } = usePlaygroundAgents();
   lastMine = mine;
+  lastReloadMine = reloadMine;
   const chats = useChats();
   // 我所在的圈子：圈子智能体按 id 写出是哪个圈子的
   const [circleNames, setCircleNames] = useState(() => new Map());
@@ -731,11 +733,15 @@ function Shell({ onPushed }) {
   useEffect(() => {
     const open = (e) => {
       const id = e.detail?.id || '';
-      const hit = lastMine.find((a) => a.id === id || a.variants?.some((v) => v.id === id));
-      setTimeout(() => {
+      const find = () => lastMine.find((a) => a.id === id || a.variants?.some((v) => v.id === id));
+      const go = (hit) => setTimeout(() => {
         if (!hit) { navigate('/market'); return; }
         navigate(`/market/${encodeURIComponent(hit.id)}`, { state: { agent: hit, playground: true, deviceId: id } });
       }, 120);
+      const hit = find();
+      // 交易页市场里刚点开的社区智能体：后端已记进「最近用过」，重新拉一次列表再找
+      if (hit || !id.startsWith('community:') || !lastReloadMine) { go(hit); return; }
+      Promise.resolve(lastReloadMine()).catch(() => {}).then(() => setTimeout(() => go(find()), 60));
     };
     window.addEventListener('tb:open-agent', open);
     return () => window.removeEventListener('tb:open-agent', open);

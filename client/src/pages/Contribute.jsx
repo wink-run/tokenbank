@@ -28,11 +28,9 @@ import ServiceIcon from '../components/ServiceIcon';
 import { resolveBrandIcon } from '../lib/brandIcons';
 import { getServerUrl } from '../config';
 import { copyText } from '../lib/resource-enable';
-import { isNativeApp } from '../platform/native';
 
-// iOS App 里「市场」就是智能体栏，交易页只留出租和收支
-const NATIVE = isNativeApp();
-const DEFAULT_TRADE_TAB = NATIVE ? 'supply' : 'hire';
+// 交易页三栏：市场 / 出租 / 收支，桌面、网页（Docker）、iOS App 一样；iOS 没有游乐场，开始对话会转到「智能体」栏
+const DEFAULT_TRADE_TAB = 'hire';
 function multiplierToStars(m) {
   const n = m >= 1.3 ? 5 : m >= 1.1 ? 4 : m >= 0.9 ? 3 : m >= 0.7 ? 2 : 1;
   return '★'.repeat(n) + '☆'.repeat(5 - n);
@@ -1471,8 +1469,8 @@ function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onSc
           {t('contribute.filterHired')}<span className="tabular-nums opacity-60">{recentCount}</span>
         </button>
         </>)}
-        <div className="ml-auto flex items-center gap-1">
-          {agents.length > 0 && <div className="relative w-full sm:w-56">
+        <div className="ml-auto flex items-center gap-1 w-full sm:w-auto">
+          {agents.length > 0 && <div className="relative flex-1 min-w-0 sm:flex-none sm:w-56">
             <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" aria-hidden>
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="w-3.5 h-3.5"><circle cx="9" cy="9" r="5.5" /><path d="M13.5 13.5 17 17" strokeLinecap="round" /></svg>
             </span>
@@ -1908,7 +1906,7 @@ export default function Contribute() {
   const [tab, setTab] = useState(() => {
     try {
       const v = localStorage.getItem('tokenbank.trade.tab') || DEFAULT_TRADE_TAB;
-      const ok = NATIVE ? ['supply', 'earnings'] : ['hire', 'supply', 'earnings'];
+      const ok = ['hire', 'supply', 'earnings'];
       return ok.includes(v) ? v : DEFAULT_TRADE_TAB;
     } catch { return DEFAULT_TRADE_TAB; }
   });
@@ -1947,7 +1945,6 @@ export default function Contribute() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 每次导航触发一次
   }, [location.key]);
   function changeTab(id) {
-    if (NATIVE && id === 'hire') id = DEFAULT_TRADE_TAB;
     setTab(id);
     try { localStorage.setItem('tokenbank.trade.tab', id); } catch { /* ignore */ }
   }
@@ -2070,7 +2067,7 @@ export default function Contribute() {
   }, [tab, latestSettlement, earnSeen, markEarnSeen]);
 
   const TABS = [
-    ...(NATIVE ? [] : [{ id: 'hire', label: t('contribute.tab.buy') }]),
+    { id: 'hire', label: t('contribute.tab.buy') },
     { id: 'supply', label: t('contribute.tab.sell'), count: liveTaskCount || null },
     { id: 'earnings', label: t('contribute.tab.money'), count: newSettlements || null },
   ];

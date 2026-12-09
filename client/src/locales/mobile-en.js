@@ -13,7 +13,7 @@ export default {
   'mobile.work.desc.gateway': 'Apps, agents and routes',
   'mobile.work.desc.providers': 'Providers and models',
   'mobile.work.desc.resources': 'Skills, prompts, MCP and agent templates',
-  'mobile.work.desc.contribute': 'Rent out spare quota, earnings',
+  'mobile.work.desc.contribute': 'Market, rent out, earnings',
   'mobile.work.desc.dashboard': 'Usage and spend',
   'mobile.work.guideTitle': 'Connect your own backend to open the workbench',
   'mobile.work.guideDesc': 'The workbench is the web app of your own backend: model gateway, assets, trades and reports. Sign in, then tap one of your account’s devices below to connect.',

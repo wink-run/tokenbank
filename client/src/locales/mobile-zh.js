@@ -13,7 +13,7 @@ export default {
   'mobile.work.desc.gateway': '应用接入、智能体和路由',
   'mobile.work.desc.providers': '模型供应商和可用模型',
   'mobile.work.desc.resources': '技能、提示词、MCP 和智能体模板',
-  'mobile.work.desc.contribute': '出租闲置额度和收支',
+  'mobile.work.desc.contribute': '市场、出租和收支',
   'mobile.work.desc.dashboard': '用量和花费',
   'mobile.work.guideTitle': '绑定你自己的后端，打开工作台',
   'mobile.work.guideDesc': '工作台就是你部署的后端网页版：模型网关、资产、交易和盘点都在这里。登录后在下面点一下账号下的设备就能连上。',
