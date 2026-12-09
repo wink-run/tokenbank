@@ -160,6 +160,7 @@ async function describeSelf() {
 const saved = { gatewayPort: null, publicListen: true, log: null };
 let cloud = null;            // MeshCloud：登录后才有
 let cloudTimer = null;
+let bookTimer = null;
 const cloudState = { lastSync: 0, error: '', peers: 0, addressBook: [], awaitingApproval: false, pending: [] };
 let approvalTimer = null;
 // 设备列表平时不变，不必每分钟报地址。漏一轮也不该让云端把直连地址清掉（服务端保留 2 小时）
@@ -274,6 +275,11 @@ async function ensureCloudCert({ force = false, rotated = false } = {}) {
 
 const PLACEHOLDER_NAMES = new Set(['cli', '桌面设备', 'cli 设备']);
 
+/** 网页没有电脑名时写成「CLI :11430」，不是一台设备 */
+function isNamelessCli(name) {
+  return /^cli\s*:\s*\d+$/i.test(String(name || '').trim());
+}
+
 function normDeviceName(name) {
   return String(name || '').replace(/\s·\sCLI\s:\d+$/i, '').replace(/\.local$/i, '').trim().toLowerCase();
 }
@@ -318,7 +324,7 @@ function buildAddressBook(accountDevices, peers, { selfId } = {}) {
     const id = String(deviceId || '');
     const n = normDeviceName(name);
     const fam = platformFamily(platform);
-    if (!id || id === String(selfId || '')) return;
+    if (!id || id === String(selfId || '') || isNamelessCli(name)) return;
     if (self && sameComputer(name, platform, id, self.name, self.platform, self.id || self.device_id)) return;
     if (byId.has(id)) return;
     // 同名且系统是一类（或一边没报）就并进已有的一行，不管谁先出现
@@ -353,14 +359,29 @@ function buildAddressBook(accountDevices, peers, { selfId } = {}) {
   return rows.map((r) => ({ name: r.name, device_id: r.device_id }));
 }
 
-/** 入网的去拨；地址簿用账号设备。account 为 null 表示名单没拿到，别把已有的簿清掉 */
-function adoptPeers(peers, account, selfEndpoint) {
+/** 云端地址簿里给本机看的名单：自己不列，没有电脑名的 CLI 不列。 */
+function displayAddressBook(rows, { selfId } = {}) {
+  const book = [];
+  const seen = new Set();
+  for (const d of rows || []) {
+    const id = String(d?.device_id || '');
+    if (!id || id === String(selfId || '') || isNamelessCli(d?.name)) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    book.push({ name: String(d.name || '').trim() || id, device_id: id });
+  }
+  return book;
+}
+
+/** 入网的去拨。book 为 false，或云端地址簿已经可用时，不在本地另拼一份名单。account 为 null 表示名单没拿到，别把已有的簿清掉 */
+function adoptPeers(peers, account, selfEndpoint, opts = {}) {
   const selfEp = selfEndpoint || '';
   for (const p of peers || []) {
     rememberAddrs([p.device_id, p.endpoint_id], p.direct_addrs || []);
     if (!node || !p.endpoint_id || p.endpoint_id === selfEp) continue;
     node.ensurePeer({ endpoint_id: p.endpoint_id, device_id: p.device_id, relay_url: p.relay_url, direct_addrs: p.direct_addrs || [], name: p.name }, 'cloud');
   }
+  if (opts.book === false || cloudBookLive) return;
   if (account == null) {
     if ((cloudState.addressBook || []).length) return;
     account = [];
@@ -371,6 +392,57 @@ function adoptPeers(peers, account, selfEndpoint) {
 }
 
 let cloudSyncing = false;
+// 云端地址簿接口可用。这时不再用账号设备在本地拼名单。
+let cloudBookLive = false;
+
+function applyCloudBook(rows) {
+  const selfId = cloud?.deviceId || node?.deviceId;
+  const book = displayAddressBook(rows, { selfId });
+  cloudState.addressBook = book;
+  cloudState.peers = book.length;
+  if (!node) return;
+  const selfEp = node.addrInfo?.().endpoint_id || '';
+  for (const d of rows || []) {
+    if (!d?.endpoint_id || d.endpoint_id === selfEp) continue;
+    if (String(d.device_id || '') === String(selfId || '') || isNamelessCli(d.name)) continue;
+    rememberAddrs([d.device_id, d.endpoint_id], d.direct_addrs || []);
+    node.ensurePeer({
+      endpoint_id: d.endpoint_id, device_id: d.device_id, relay_url: d.relay_url,
+      direct_addrs: d.direct_addrs || [], name: d.name,
+    }, 'cloud');
+  }
+}
+
+/** 拉云端地址簿。老服务端没有这个接口时返回 false，调用方再用账号设备拼一份。 */
+async function syncAddressBook() {
+  if (!cloud?.ready) return false;
+  try {
+    applyCloudBook(await cloud.addressBook());
+    cloudBookLive = true;
+    return true;
+  } catch (e) {
+    if (e.status === 404) {
+      cloudBookLive = false;
+      return false;
+    }
+    logLine(`[mesh] 拉地址簿失败：${e.message}`);
+    return cloudBookLive;
+  }
+}
+
+/** 本机登记进云端地址簿。刷新清空之后，别的设备要能看见这台。 */
+async function registerSelfInBook() {
+  if (!cloud?.ready || !node) return;
+  const a = node.addrInfo();
+  await cloud.registerAddress({
+    deviceId: cloud.deviceId || node.deviceId,
+    name: selfName(),
+    platform: reportedPlatform(),
+    endpointId: a.endpoint_id,
+    relayUrl: a.relay_url,
+    directAddrs: a.direct_addrs || [],
+  });
+}
 
 /** 大约每 30 分钟：续证书、报地址、拉吊销列表和地址簿 */
 async function cloudSync() {
@@ -412,11 +484,15 @@ async function cloudSync() {
     } catch (e) { errors.push(`吊销列表：${e.message}`); }
     try { cloudState.pending = await cloud.pending(); } catch { /* 老服务端没有这个接口 */ }
     let peers = [];
-    try { peers = await cloud.peers(); } catch (e) { errors.push(`地址簿：${e.message}`); }
-    // 账号里的设备都写进地址簿。只拿已入网的名单会把还没领证书的那台漏掉
-    let account = null;
-    try { account = await cloud.accountDevices(); } catch (e) { errors.push(`设备列表：${e.message}`); }
-    adoptPeers(peers, account, a.endpoint_id);
+    try { peers = await cloud.peers(); } catch (e) { errors.push(`在线设备：${e.message}`); }
+    adoptPeers(peers, null, a.endpoint_id, { book: false });
+    // 地址簿以云端登记为准。老服务端没有这个接口时，才用账号设备在本地拼一份
+    const pulled = await syncAddressBook();
+    if (!pulled) {
+      let account = null;
+      try { account = await cloud.accountDevices(); } catch (e) { errors.push(`设备列表：${e.message}`); }
+      adoptPeers(peers, account, a.endpoint_id);
+    }
     Object.assign(cloudState, { lastSync: Date.now(), error: errors.join('；') });
     if (errors.length) logLine(`[mesh] 和云端同步有一步失败：${errors.join('；')}`);
     try { require('../agent-worker').refreshMeshHireCap(); } catch { /* 没开出租 */ }
@@ -615,6 +691,14 @@ async function publishOwnAddress() {
   }
 }
 
+/** 地址簿清空。记住的云端地址也丢掉，已经连上的不拆。 */
+function clearAddressBook() {
+  cloudState.addressBook = [];
+  cloudState.peers = 0;
+  addrBook.clear();
+  if (node && typeof node.forgetCloudAddrs === 'function') node.forgetCloudAddrs();
+}
+
 let peerBookAt = 0;
 /** 直连的局域网地址握不上手：拉一次地址簿，换掉对方已经不用的 IP。force 时不等 20 秒，手动刷新要用。 */
 async function refreshPeerBook({ force = false } = {}) {
@@ -624,9 +708,14 @@ async function refreshPeerBook({ force = false } = {}) {
   peerBookAt = now;
   try {
     const peers = await cloud.peers();
-    let account = null;
-    try { account = await cloud.accountDevices(); } catch { /* 列表失败时仍拨已经入网的 */ }
-    adoptPeers(peers, account, node.addrInfo().endpoint_id);
+    const ep = node.addrInfo().endpoint_id;
+    adoptPeers(peers, null, ep, { book: false });
+    const pulled = await syncAddressBook();
+    if (!pulled) {
+      let account = null;
+      try { account = await cloud.accountDevices(); } catch { /* 老服务端没有云端地址簿时，用账号设备拼一份 */ }
+      adoptPeers(peers, account, ep);
+    }
   } catch (e) {
     logLine(`[mesh] 刷新地址簿失败：${e.message}`);
   }
@@ -661,25 +750,65 @@ async function cleanupDevices() {
   }
   try {
     const peers = await cloud.peers();
-    const account = await cloud.accountDevices();
-    adoptPeers(peers, account, node?.addrInfo()?.endpoint_id);
+    const ep = node?.addrInfo()?.endpoint_id;
+    adoptPeers(peers, null, ep, { book: false });
+    const pulled = await syncAddressBook();
+    if (!pulled) {
+      const account = await cloud.accountDevices();
+      adoptPeers(peers, account, ep);
+    }
   } catch { /* 名单下次同步再拉 */ }
   return { ...(await getSelfSettings()), removed: Array.isArray(r?.removed) ? r.removed : [] };
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref?.();
+  });
+}
+
 /**
- * 刷新按钮，或某台设备两分钟还没握上手：重新报本机地址、拉地址簿，再拨那些没连上的。
- * 已经连上的不拆。云端慢时这一轮仍会把卡住的连接拆掉重拨。
+ * 刷新按钮：清空云端地址簿，本机重新登记，再等别的设备登记回来才拨。
+ * 长时间连不上时只重拨，不清空。已经连上的不拆。
  */
 async function reconnectNow(why = '手动刷新') {
   if (!node) return { ok: false, error: '设备网络没开' };
   if (reconnecting) return reconnecting;
+  const manual = why === '手动刷新';
   reconnecting = (async () => {
-    logLine(`[mesh] ${why}，重新连接还没握上手的设备`);
+    let cloudBook = false;
+    if (manual) {
+      logLine('[mesh] 手动刷新：清空云端地址簿，等设备重新登记');
+      clearAddressBook();
+      if (cloud?.ready) {
+        try {
+          await cloud.resetAddressBook();
+          cloudBook = true;
+          cloudBookLive = true;
+        } catch (e) {
+          cloudBookLive = false;
+          if (e.status !== 404) logLine(`[mesh] 清空云端地址簿失败：${e.message}`);
+        }
+      }
+    } else {
+      logLine(`[mesh] ${why}，重新连接还没握上手的设备`);
+    }
     await publishOwnAddress();
-    await refreshPeerBook({ force: true });
+    if (manual && cloudBook) {
+      try { await registerSelfInBook(); } catch (e) { logLine(`[mesh] 登记本机地址失败：${e.message}`); }
+    }
+    // 别的设备大约每分钟心跳一次，心跳时把自己登记回来。只等到一轮。
+    const deadline = Date.now() + (manual ? (cloudBook ? 70000 : 12000) : 0);
+    let book = cloudState.addressBook || [];
+    do {
+      await refreshPeerBook({ force: true });
+      book = cloudState.addressBook || [];
+      if (!manual || book.length || Date.now() >= deadline) break;
+      await sleep(cloudBook ? 3000 : 1500);
+    } while (Date.now() < deadline);
     const redialed = node ? node.reconnectStuck() : 0;
-    return { ok: true, redialed };
+    return { ok: true, redialed, peers: book.length };
   })().finally(() => { reconnecting = null; });
   return reconnecting;
 }
@@ -690,11 +819,18 @@ function startCloudSync() {
   const ms = Number(readConfig()?.cloud_sync_ms);
   cloudTimer = setInterval(cloudSync, Number.isFinite(ms) && ms >= 1000 ? ms : CLOUD_SYNC_MS);
   cloudTimer.unref?.();
+  // 地址簿以云端为准。设备心跳大约每分钟登记一次，这里跟着拉，不等半小时一轮同步
+  if (!bookTimer) {
+    bookTimer = setInterval(() => { syncAddressBook().catch(() => {}); }, 60 * 1000);
+    bookTimer.unref?.();
+  }
 }
 
 function stopCloudSync() {
   if (cloudTimer) clearInterval(cloudTimer);
   cloudTimer = null;
+  if (bookTimer) clearInterval(bookTimer);
+  bookTimer = null;
 }
 
 /**
@@ -1692,5 +1828,5 @@ module.exports = {
   isMeshKey, isMeshRequest, isHop, checkIncoming, mapWorkspace, prevOfflineError, pullFile, pullInputs, selfDeviceId,
   devicesView, extraModels, extraHarnesses, reconnectNow, resetMesh, cleanupDevices,
   routeChat, routeAgentCreate, routeAgentById, resolveWorkspace, setName, setSelfName,
-  _internal: { sseRewriter, rewriteResponse, parseMeshTaskId, describeSelf, buildAddressBook, isDesktopApp },
+  _internal: { sseRewriter, rewriteResponse, parseMeshTaskId, describeSelf, buildAddressBook, displayAddressBook, isDesktopApp },
 };

@@ -8,7 +8,7 @@
 import React, { useState } from 'react';
 import { useLang } from '../store/lang';
 import { useMeshDevices } from '../api/meshDevices';
-import { deviceIdentityKey } from '../lib/device-display';
+import { deviceIdentityKey, isNamelessCliName } from '../lib/device-display';
 
 const ROW = 112;         // 每台设备一行的高度（卡片要放下名字、地址、系统、设备号，线才对得上）
 const LINK_W = 72;       // 这台电脑到标签之间画曲线的宽度
@@ -102,7 +102,7 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
     return (a.last_seen_sec_ago ?? 1e12) <= (b.last_seen_sec_ago ?? 1e12) ? a : b;
   };
   const used = new Set();
-  const rows = devices.filter((d) => !isMe(d)).map((d) => {
+  const rows = devices.filter((d) => !isMe(d) && !isNamelessCliName(titleOf(d)) && !isNamelessCliName(d.name)).map((d) => {
     let m = null;
     for (const peer of meshOthers) {
       if (!sameMachine(d, peer)) continue;
@@ -115,6 +115,7 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
   for (const m of meshOthers) {
     if (used.has(m.device_id) || selfIds.has(String(m.device_id))) continue;
     const title = m.label || m.name || m.device_id;
+    if (isNamelessCliName(title) || isNamelessCliName(m.name) || isNamelessCliName(m.label)) continue;
     const key = machineKey(title, m.platform, m.device_id);
     const prev = key ? rows.find((r) => machineKey(r.title, r.device?.platform || r.m?.platform, r.device?.device_id) === key) : null;
     if (prev) {

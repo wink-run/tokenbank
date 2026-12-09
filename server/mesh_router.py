@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 import database as db
 import mesh_cert
 from auth import get_current_user_id
-from device_identity import is_placeholder_device_name
+from device_identity import is_placeholder_device_name, visible_address_entries
 from pg_compat import connect
 
 logger = logging.getLogger(__name__)
@@ -98,6 +98,20 @@ async def _ensure_tables() -> None:
             )
         """)
         await db.execute("CREATE INDEX IF NOT EXISTS idx_mesh_approvals_user ON mesh_approvals(user_id)")
+        # 地址簿以云端为准。各端设备登记进来，别的设备只读这份，不在本地另拼一份。
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS mesh_address_book (
+                user_id      INTEGER NOT NULL,
+                device_id    TEXT NOT NULL,
+                name         TEXT NOT NULL DEFAULT '',
+                platform     TEXT NOT NULL DEFAULT '',
+                endpoint_id  TEXT NOT NULL DEFAULT '',
+                relay_url    TEXT,
+                direct_addrs TEXT NOT NULL DEFAULT '[]',
+                updated_at   BIGINT NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, device_id)
+            )
+        """)
         await db.commit()
     _tables_ready = True
 
@@ -129,7 +143,71 @@ async def revoke_device(device_id: str, user_id: int) -> None:
             await _revoke(db, user_id=user_id, device_id=device_id, endpoint_id=row[0])
             await db.execute("DELETE FROM mesh_endpoints WHERE device_id=? AND user_id=?", (device_id, user_id))
         await db.execute("DELETE FROM mesh_approvals WHERE device_id=? AND user_id=?", (device_id, user_id))
+        await db.execute("DELETE FROM mesh_address_book WHERE device_id=? AND user_id=?", (device_id, user_id))
         await db.commit()
+
+
+async def note_address(uid: int, device_id: str, *, name: str = "", platform: str = "",
+                       endpoint_id: str = "", relay_url: str | None = None,
+                       direct_addrs: list | None = None) -> None:
+    """设备登记进云端地址簿。不传 direct_addrs 时保留已有地址，只刷新名字和登记时间。"""
+    from device_identity import is_nameless_cli_device
+    device_id = str(device_id or "").strip()
+    if not uid or not device_id:
+        return
+    name = str(name or "").strip()
+    if not name:
+        _owner, db_name = await _device_owner(device_id)
+        name = str(db_name or "").strip()
+    if is_nameless_cli_device(name):
+        return
+    await ensure_tables()
+    now = int(time.time())
+    platform = str(platform or "").strip()
+    endpoint_id = str(endpoint_id or "").strip().lower()
+    relay = (str(relay_url).strip()[:200] or None) if relay_url else None
+    async with connect() as conn:
+        if direct_addrs is None:
+            await conn.execute(
+                """INSERT INTO mesh_address_book
+                     (user_id, device_id, name, platform, endpoint_id, relay_url, direct_addrs, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, '[]', ?)
+                   ON CONFLICT (user_id, device_id) DO UPDATE SET
+                     name=CASE WHEN excluded.name <> '' THEN excluded.name ELSE mesh_address_book.name END,
+                     platform=CASE WHEN excluded.platform <> '' THEN excluded.platform ELSE mesh_address_book.platform END,
+                     endpoint_id=CASE WHEN excluded.endpoint_id <> '' THEN excluded.endpoint_id ELSE mesh_address_book.endpoint_id END,
+                     relay_url=COALESCE(excluded.relay_url, mesh_address_book.relay_url),
+                     updated_at=excluded.updated_at""",
+                (uid, device_id, name, platform, endpoint_id, relay, now),
+            )
+        else:
+            await conn.execute(
+                """INSERT INTO mesh_address_book
+                     (user_id, device_id, name, platform, endpoint_id, relay_url, direct_addrs, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (user_id, device_id) DO UPDATE SET
+                     name=CASE WHEN excluded.name <> '' THEN excluded.name ELSE mesh_address_book.name END,
+                     platform=CASE WHEN excluded.platform <> '' THEN excluded.platform ELSE mesh_address_book.platform END,
+                     endpoint_id=CASE WHEN excluded.endpoint_id <> '' THEN excluded.endpoint_id ELSE mesh_address_book.endpoint_id END,
+                     relay_url=COALESCE(excluded.relay_url, mesh_address_book.relay_url),
+                     direct_addrs=excluded.direct_addrs,
+                     updated_at=excluded.updated_at""",
+                (uid, device_id, name, platform, endpoint_id, relay, json.dumps(_clean_addrs(direct_addrs)), now),
+            )
+        await conn.commit()
+
+
+async def forget_address(uid: int, device_id: str) -> None:
+    device_id = str(device_id or "").strip()
+    if not uid or not device_id:
+        return
+    await ensure_tables()
+    async with connect() as conn:
+        await conn.execute(
+            "DELETE FROM mesh_address_book WHERE user_id=? AND device_id=?",
+            (uid, device_id),
+        )
+        await conn.commit()
 
 
 def _clean_addrs(addrs) -> list[str]:
@@ -215,6 +293,7 @@ async def request_cert(req: CertRequest, request: Request, uid: int = Depends(ge
             (device_id, uid, endpoint_id, exp, int(time.time())),
         )
         await conn.commit()
+    await note_address(uid, device_id, name=req.name.strip() or (db_name or ""), endpoint_id=endpoint_id)
     iss = issuer()
     return {
         "cert": cert,
@@ -427,8 +506,59 @@ async def publish_address(req: AddressRequest, request: Request, uid: int = Depe
         await db.commit()
     if getattr(cur, "rowcount", 1) == 0:
         raise HTTPException(404, "这台设备还没领证书")
+    await note_address(
+        uid, req.device_id.strip(), endpoint_id=endpoint_id,
+        relay_url=req.relay_url.strip(), direct_addrs=addrs,
+    )
     observed = _client_ip(request)
     return {"ok": True, "verified": verified, "observed_ip": observed}
+
+
+class AddressBookEntry(BaseModel):
+    device_id: str
+    name: str = ""
+    platform: str = ""
+    endpoint_id: str = ""
+    relay_url: str = ""
+    direct_addrs: list[str] = Field(default_factory=list)
+
+
+@router.post("/mesh/address-book")
+async def register_address_book(req: AddressBookEntry, uid: int = Depends(get_current_user_id)):
+    """端侧设备把自己登记进云端地址簿。设备要先属于这个账号。"""
+    device_id = req.device_id.strip()
+    owner = await db.get_device_owner(device_id)
+    if owner != uid:
+        raise HTTPException(404, "设备没有注册，或不属于这个账号")
+    await note_address(
+        uid, device_id, name=req.name, platform=req.platform, endpoint_id=req.endpoint_id,
+        relay_url=req.relay_url, direct_addrs=req.direct_addrs,
+    )
+    return {"ok": True}
+
+
+@router.post("/mesh/address-book/reset")
+async def reset_address_book(uid: int = Depends(get_current_user_id)):
+    """清空这个账号的云端地址簿。各端再把自己登记进来。"""
+    await ensure_tables()
+    async with connect() as conn:
+        await conn.execute("DELETE FROM mesh_address_book WHERE user_id=?", (uid,))
+        await conn.commit()
+    return {"ok": True}
+
+
+@router.get("/mesh/address-book")
+async def get_address_book(uid: int = Depends(get_current_user_id)):
+    """云端地址簿。端侧只显示这里有的设备。"""
+    await ensure_tables()
+    async with connect() as conn:
+        async with conn.execute(
+            """SELECT device_id, name, platform, endpoint_id, relay_url, direct_addrs, updated_at
+               FROM mesh_address_book WHERE user_id=? ORDER BY updated_at DESC""",
+            (uid,),
+        ) as cur:
+            rows = await cur.fetchall()
+    return {"devices": visible_address_entries(rows)}
 
 
 @router.get("/mesh/revoked-endpoints")
@@ -498,6 +628,19 @@ async def cleanup_devices(req: CleanupRequest, uid: int = Depends(get_current_us
                     )
                     keep_approval = True
                 await conn.execute("DELETE FROM devices WHERE id=? AND user_id=?", (extra, uid))
+                async with conn.execute(
+                    "SELECT 1 FROM mesh_address_book WHERE device_id=? AND user_id=?", (keep, uid),
+                ) as cur:
+                    keep_book = await cur.fetchone()
+                if keep_book:
+                    await conn.execute(
+                        "DELETE FROM mesh_address_book WHERE device_id=? AND user_id=?", (extra, uid),
+                    )
+                else:
+                    await conn.execute(
+                        "UPDATE mesh_address_book SET device_id=? WHERE device_id=? AND user_id=?",
+                        (keep, extra, uid),
+                    )
                 removed.append({"id": extra, "kept": keep})
         await conn.commit()
     return {"ok": True, "removed": removed, "device_id": adopt}

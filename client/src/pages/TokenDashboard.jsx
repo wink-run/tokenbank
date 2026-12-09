@@ -15,7 +15,7 @@ import { getReportedDeviceId, requestAccountsHeartbeat } from '../hooks/useDevic
 import { renameDevice, deviceNameError } from '../api/deviceName';
 import SelfDeviceSettings from '../components/SelfDeviceSettings';
 import DeviceConnectionMap, { DeviceConnectionMapLoading } from '../components/DeviceConnectionMap';
-import { reconnectDevices, resetMesh, cleanupMesh, useMeshDevices } from '../api/meshDevices';
+import { reconnectDevices, cleanupMesh, useMeshDevices } from '../api/meshDevices';
 import { isAppIcon, appIconSvg } from '../lib/appIcons';
 import { rpcOr } from '../api/rpc';
 
@@ -782,12 +782,15 @@ function DevicesSection() {
 
   async function refreshDevices() {
     setRefreshing(true);
-    setTick((n) => n + 1);
-    // 一次做完：清掉重复设备号、换一把密钥重新入网、再拨还没握上手的
+    // 先把图清空。地址簿清掉之后，等设备重新登记再画。
+    setDevices(null);
     try { await cleanupMesh(); } catch { /* 没登录或云端还没这个接口时，继续刷新 */ }
-    try { await resetMesh(); } catch { /* 重置失败仍重连、重画 */ }
-    const reconnect = reconnectDevices().catch(() => {});
-    try { await Promise.race([reconnect, new Promise((r) => setTimeout(r, 8000))]); } catch { /* 重连失败时仍刷新画面 */ }
+    try {
+      await Promise.race([
+        reconnectDevices(),
+        new Promise((resolve) => setTimeout(resolve, 75000)),
+      ]);
+    } catch { /* 重连失败时仍刷新画面 */ }
     try { await mesh.refresh(); } catch { /* 连接图下次轮询再补 */ }
     setTick((n) => n + 1);
     setRefreshing(false);

@@ -1373,6 +1373,24 @@ class MeshNode extends EventEmitter {
   }
 
   /**
+   * 刷新前清掉云端地址簿留下的直连地址。已经握上手的不拆。
+   * 局域网刚发现的地址留着。下一轮登记到的地址再写回来。
+   */
+  forgetCloudAddrs() {
+    for (const entry of this.knownPeers.values()) {
+      const lan = cleanAddrs(entry.lanAddrs);
+      entry.cloudAddrs = [];
+      entry.direct_addrs = lan;
+      entry.attempts = {};
+      const id = entry.device_id;
+      const ready = !!(id && this.sessions.get(id)?.ready && (this.links.has(id) || this.inbound.has(id)));
+      if (ready) continue;
+      const link = id && this.links.get(id);
+      if (link && !link.closed) this._abandonDirect(id, link);
+    }
+  }
+
+  /**
    * 手动刷新或长时间连不上：拆掉还没握上手的连接，马上再拨。
    * 已经端到端连上的不动，避免把正在用的路掐掉。
    * @returns {number} 重新拨了几台

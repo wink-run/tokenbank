@@ -29,6 +29,27 @@ test('地址簿按账号里的设备列：同一台的另一个设备号并进�
   assert.equal(book.find((d) => d.name === 'macmini').device_id, 'dev-cc4da');
 });
 
+test('云端地址簿：自己不列，没有电脑名的 CLI 不列', () => {
+  const book = glue._internal.displayAddressBook([
+    { device_id: 'dev-self', name: 'macbookair', platform: 'macOS' },
+    { device_id: 'dev-ghost', name: 'CLI :11430', platform: 'macOS' },
+    { device_id: 'dev-mini', name: 'macmini', platform: 'macOS' },
+    { device_id: 'dev-mini', name: 'macmini', platform: 'macOS' },
+  ], { selfId: 'dev-self' });
+  assert.deepEqual(book, [{ name: 'macmini', device_id: 'dev-mini' }]);
+});
+
+test('地址簿：只有端口没有电脑名的 CLI 不算一台', () => {
+  const book = glue._internal.buildAddressBook([
+    { id: 'dev-self', name: 'macbookair', platform: 'macOS', online: 1 },
+    { id: 'dev-ghost', name: 'CLI :11430', platform: 'macOS', online: 1 },
+    { id: 'dev-mini', name: 'macmini', platform: 'macOS', online: 1 },
+  ], [
+    { device_id: 'dev-ghost', name: 'CLI :11430', endpoint_id: 'ep-ghost' },
+  ], { selfId: 'dev-self' });
+  assert.deepEqual(book.map((d) => d.device_id), ['dev-mini']);
+});
+
 test('地址簿：没报系统的同名设备并进报了 macOS 的那条，本机的另一个号不列', () => {
   const book = glue._internal.buildAddressBook([
     { id: 'dev-e3c7', name: 'macmini', platform: '', online: 1 },

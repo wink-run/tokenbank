@@ -948,7 +948,7 @@ export default {
   "profile.thisDeviceSettings": "This computer",
   'profile.devicesRefresh': 'Refresh',
   'profile.devicesRefreshing': 'Refreshing…',
-  'profile.devicesRefreshHint': 'Reconnect, make a new device key, and remove duplicate device ids',
+  'profile.devicesRefreshHint': 'Clear the cloud address book and wait for each device to register again',
   'profile.conn.title': "Connections",
   'profile.conn.notConnected': "Online, not on the device network",
   'profile.conn.meshOff': "Device network is off here",

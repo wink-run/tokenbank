@@ -17,17 +17,49 @@ function persistServerUrl(url) {
   return next;
 }
 
-function Field({ label, type = 'text', value, onChange, placeholder }) {
+// 手机上：输入框 16px 字（iOS 小于 16px 会自动放大页面）、48px 高，好点好输
+const MOBILE_INPUT = 'w-full h-12 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl px-3.5 text-[16px] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:border-blue-500 transition-colors';
+const DESKTOP_INPUT = 'w-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl px-3 py-2.5 text-[13px] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:border-blue-400 focus:bg-white dark:focus:bg-zinc-700/50 transition-colors';
+
+/** 系统自动填充、键盘类型按字段给：邮箱弹邮箱键盘，密码能用钥匙串 */
+const AUTOFILL = {
+  email: { autoComplete: 'email', inputMode: 'email', autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false },
+  password: { autoComplete: 'current-password' },
+  newPassword: { autoComplete: 'new-password' },
+  code: { autoComplete: 'one-time-code', inputMode: 'numeric' },
+  nickname: { autoComplete: 'nickname' },
+  plain: { autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false },
+};
+
+function Field({ label, type = 'text', value, onChange, placeholder, mobile = false, fill }) {
+  const [show, setShow] = useState(false);
+  const isPw = type === 'password';
+  const attrs = AUTOFILL[fill || (type === 'email' ? 'email' : isPw ? 'password' : 'plain')] || {};
   return (
     <div>
-      <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5 uppercase tracking-wider">{label}</label>
-      <input
-        type={type}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        className="w-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl px-3 py-2.5 text-[13px] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:border-blue-400 focus:bg-white dark:focus:bg-zinc-700/50 transition-colors"
-      />
+      <label className={mobile
+        ? 'block text-[13px] font-medium text-zinc-600 dark:text-zinc-300 mb-1.5'
+        : 'block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5 uppercase tracking-wider'}>{label}</label>
+      <div className="relative">
+        <input
+          type={isPw && show ? 'text' : type}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          {...attrs}
+          className={`${mobile ? MOBILE_INPUT : DESKTOP_INPUT}${isPw && mobile ? ' pr-12' : ''}`}
+        />
+        {/* 手机上输密码看不清：给个显示/隐藏 */}
+        {isPw && mobile && (
+          <button type="button" onClick={() => setShow((v) => !v)} aria-label={show ? 'hide' : 'show'}
+            className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center text-zinc-400">
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" />
+              {show && <path d="M4 4l16 16" />}
+            </svg>
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -39,7 +71,7 @@ function safeReturnPath(from) {
 }
 
 /** 登录 / 注册 / 找回密码页（与设置页分离，未登录也可从侧栏进入） */
-export default function Login() {
+export default function Login({ mobile = false }) {
   const { user, loginSuccess, enterGuest } = useAuth();
   const { t } = useLang();
   const navigate = useNavigate();
@@ -212,19 +244,60 @@ export default function Login() {
 
   if (user) return null;
 
+  const m = mobile;
+  // 主按钮 / 次要文字：手机上放大到能轻松点中
+  const primaryBtn = m
+    ? 'tb-press w-full h-12 bg-blue-600 active:bg-blue-700 disabled:opacity-50 rounded-xl text-[16px] font-semibold text-white'
+    : 'tb-press w-full py-2.5 bg-blue-600 hover:bg-blue-500 dark:bg-[#3f6699] dark:hover:bg-[#4a73a8] active:bg-blue-700 disabled:opacity-50 rounded-xl text-[13px] font-semibold text-white';
+  const switchLine = m ? 'text-center text-[15px] text-zinc-600 dark:text-zinc-400 pt-1' : 'text-center text-sm text-zinc-600 dark:text-zinc-500';
+  const linkBtn = m ? 'text-blue-600 dark:text-blue-400 font-medium ml-1 py-2' : 'text-blue-500 hover:underline ml-1';
+  const msgCls = m ? 'text-[14px]' : 'text-sm';
+  const fieldProps = { mobile: m };
+
+  // 自建服务端：桌面放在表单上方；手机上收到底部，不占首屏
+  const serverBlock = !(showServerField || (serverUrl && serverUrl !== normalizeServerBase(DEFAULT_TOKEN_SERVER_URL))) ? (
+    <div className="flex justify-center">
+      <button type="button" onClick={() => setShowServerField(true)}
+        className={m ? 'text-[13px] text-zinc-400 py-2 px-3' : 'text-xs text-zinc-400 hover:text-blue-500 transition-colors'}>
+        {t('config.serverAdvanced')}
+      </button>
+    </div>
+  ) : (
+    <div className="space-y-2">
+      <label className={m ? 'block text-[13px] font-medium text-zinc-600 dark:text-zinc-300 mb-1.5' : 'block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5 uppercase tracking-wider'}>{t('config.serverUrl')}</label>
+      <input
+        type="url"
+        value={serverUrl}
+        onChange={(e) => setServerUrl(e.target.value)}
+        onBlur={(e) => {
+          const v = persistServerUrl(e.target.value);
+          setServerUrl(v);
+        }}
+        placeholder={SERVER_URL_PLACEHOLDER}
+        {...AUTOFILL.plain}
+        inputMode="url"
+        className={m ? MOBILE_INPUT : DESKTOP_INPUT}
+      />
+    </div>
+  );
+
   return (
-    <div className="flex h-full items-center justify-center bg-transparent">
-      <div className="w-full max-w-[360px] px-5 sm:px-8 py-8 sm:py-10 space-y-5">
-        <div className="flex flex-col items-center gap-3 mb-2">
-          <img src={logo} alt="Token Bank" className="w-14 h-14" />
+    <div className={m ? 'flex-1 min-h-full flex flex-col bg-transparent' : 'flex h-full items-center justify-center bg-transparent'}>
+      <div className={m
+        ? 'w-full max-w-[440px] mx-auto px-6 pt-6 pb-8 space-y-6 flex-1 flex flex-col'
+        : 'w-full max-w-[360px] px-5 sm:px-8 py-8 sm:py-10 space-y-5'}>
+        <div className={m ? 'flex flex-col items-center gap-3' : 'flex flex-col items-center gap-3 mb-2'}>
+          <img src={logo} alt="Token Bank" className={m ? 'w-16 h-16' : 'w-14 h-14'} />
           <div className="text-center">
-            <h1 className="text-[17px] font-bold text-zinc-900 dark:text-zinc-100 tracking-tight">Token Bank</h1>
-            <p className="text-xs text-zinc-400 dark:text-zinc-500 mt-0.5">{t('sidebar.tagline')}</p>
+            <h1 className={m ? 'text-[24px] font-bold text-zinc-900 dark:text-zinc-100 tracking-tight' : 'text-[17px] font-bold text-zinc-900 dark:text-zinc-100 tracking-tight'}>
+              Token Bank
+            </h1>
+            <p className={m ? 'text-[14px] text-zinc-500 dark:text-zinc-400 mt-1' : 'text-xs text-zinc-400 dark:text-zinc-500 mt-0.5'}>{t('sidebar.tagline')}</p>
           </div>
         </div>
 
         {mode !== 'forgot' && (
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center leading-relaxed px-1">
+          <p className={m ? 'text-[14px] text-zinc-500 dark:text-zinc-400 text-center leading-[20px]' : 'text-xs text-zinc-500 dark:text-zinc-400 text-center leading-relaxed px-1'}>
             {t('config.loginBenefits')}
           </p>
         )}
@@ -235,70 +308,48 @@ export default function Login() {
           </div>
         )}
 
-        {!(showServerField || (serverUrl && serverUrl !== normalizeServerBase(DEFAULT_TOKEN_SERVER_URL))) ? (
-          <div className="flex justify-center">
-            <button type="button" onClick={() => setShowServerField(true)}
-              className="text-xs text-zinc-400 hover:text-blue-500 transition-colors">
-              {t('config.serverAdvanced')}
-            </button>
-          </div>
-        ) : (
-        <div className="space-y-2">
-          <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5 uppercase tracking-wider">{t('config.serverUrl')}</label>
-          <input
-            type="text"
-            value={serverUrl}
-            onChange={(e) => setServerUrl(e.target.value)}
-            onBlur={(e) => {
-              const v = persistServerUrl(e.target.value);
-              setServerUrl(v);
-            }}
-            placeholder={SERVER_URL_PLACEHOLDER}
-            className="w-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl px-3 py-2.5 text-[13px] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:border-blue-400 focus:bg-white dark:focus:bg-zinc-700/50 transition-colors"
-          />
-        </div>
-        )}
+        {!m && serverBlock}
 
         {mode === 'login' ? (
-          <form onSubmit={handleLogin} className="space-y-3">
-            <Field label={t('config.email')} type="email" value={email} onChange={setEmail} placeholder="you@example.com" />
-            <Field label={t('config.password')} type="password" value={password} onChange={setPassword} placeholder="••••••" />
-            <div className="flex justify-end -mt-1">
+          <form onSubmit={handleLogin} className={m ? 'space-y-4' : 'space-y-3'}>
+            <Field {...fieldProps} label={t('config.email')} type="email" value={email} onChange={setEmail} placeholder="you@example.com" />
+            <Field {...fieldProps} label={t('config.password')} type="password" value={password} onChange={setPassword} placeholder="••••••" />
+            <div className={m ? 'flex justify-end -mt-2' : 'flex justify-end -mt-1'}>
               <button type="button" onClick={() => switchMode('forgot')}
-                className="text-xs text-blue-500 hover:underline">{t('config.forgotPassword')}</button>
+                className={m ? 'text-[14px] text-blue-600 dark:text-blue-400 py-2' : 'text-xs text-blue-500 hover:underline'}>{t('config.forgotPassword')}</button>
             </div>
-            {error && <p className="text-red-500 dark:text-red-400 text-sm">{error}</p>}
-            {okMsg && <p className="text-green-600 dark:text-green-400 text-sm">{okMsg}</p>}
+            {error && <p className={`text-red-500 dark:text-red-400 ${msgCls}`}>{error}</p>}
+            {okMsg && <p className={`text-green-600 dark:text-green-400 ${msgCls}`}>{okMsg}</p>}
             <button type="submit" disabled={saving}
-              className="tb-press w-full py-2.5 bg-blue-600 hover:bg-blue-500 dark:bg-[#3f6699] dark:hover:bg-[#4a73a8] active:bg-blue-700 disabled:opacity-50 rounded-xl text-[13px] font-semibold text-white">
+              className={primaryBtn}>
               {saving ? t('config.loggingIn') : t('config.login')}
             </button>
-            <p className="text-center text-sm text-zinc-600 dark:text-zinc-500">
+            <p className={switchLine}>
               {t('config.noAccount')}
               <button type="button" onClick={() => switchMode('register')}
-                className="text-blue-500 hover:underline ml-1">{t('config.register')}</button>
+                className={linkBtn}>{t('config.register')}</button>
             </p>
           </form>
         ) : mode === 'register' ? (
-          <form onSubmit={handleRegister} className="space-y-3">
-            <Field label={t('config.email')} type="email" value={email} onChange={setEmail} placeholder="you@example.com" />
-            <Field label={t('config.nickname')} type="text" value={nickname} onChange={setNickname} placeholder={t('config.nicknamePh')} />
-            <Field label={t('config.password')} type="password" value={password} onChange={setPassword} placeholder={t('config.passwordMin')} />
-            <Field label={t('config.referral')} type="text" value={referralCode} onChange={setReferralCode} placeholder={t('config.referralPh')} />
+          <form onSubmit={handleRegister} className={m ? 'space-y-4' : 'space-y-3'}>
+            <Field {...fieldProps} label={t('config.email')} type="email" value={email} onChange={setEmail} placeholder="you@example.com" />
+            <Field {...fieldProps} fill="nickname" label={t('config.nickname')} type="text" value={nickname} onChange={setNickname} placeholder={t('config.nicknamePh')} />
+            <Field {...fieldProps} fill="newPassword" label={t('config.password')} type="password" value={password} onChange={setPassword} placeholder={t('config.passwordMin')} />
+            <Field {...fieldProps} label={t('config.referral')} type="text" value={referralCode} onChange={setReferralCode} placeholder={t('config.referralPh')} />
             {inviteCircleCode && (
               <p className="text-xs text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/20 rounded-lg px-3 py-2">
                 注册后将自动加入邀请圈子 🎉
               </p>
             )}
-            {error && <p className="text-red-500 dark:text-red-400 text-sm">{error}</p>}
+            {error && <p className={`text-red-500 dark:text-red-400 ${msgCls}`}>{error}</p>}
             <button type="submit" disabled={saving}
-              className="tb-press w-full py-2.5 bg-blue-600 hover:bg-blue-500 dark:bg-[#3f6699] dark:hover:bg-[#4a73a8] active:bg-blue-700 disabled:opacity-50 rounded-xl text-[13px] font-semibold text-white">
+              className={primaryBtn}>
               {saving ? t('config.registering') : t('config.registerBtn')}
             </button>
-            <p className="text-center text-sm text-zinc-600 dark:text-zinc-500">
+            <p className={switchLine}>
               {t('config.hasAccount')}
               <button type="button" onClick={() => switchMode('login')}
-                className="text-blue-500 hover:underline ml-1">{t('config.goLogin')}</button>
+                className={linkBtn}>{t('config.goLogin')}</button>
             </p>
           </form>
         ) : (
@@ -308,21 +359,21 @@ export default function Login() {
             <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center leading-relaxed">{t('config.forgotHint')}</p>
             {forgotStep === 1 ? (
               <form onSubmit={handleSendCode} className="space-y-3">
-                <Field label={t('config.email')} type="email" value={email} onChange={setEmail} placeholder="you@example.com" />
-                {error && <p className="text-red-500 dark:text-red-400 text-sm">{error}</p>}
+                <Field {...fieldProps} label={t('config.email')} type="email" value={email} onChange={setEmail} placeholder="you@example.com" />
+                {error && <p className={`text-red-500 dark:text-red-400 ${msgCls}`}>{error}</p>}
                 <button type="submit" disabled={saving}
-                  className="tb-press w-full py-2.5 bg-blue-600 hover:bg-blue-500 dark:bg-[#3f6699] dark:hover:bg-[#4a73a8] active:bg-blue-700 disabled:opacity-50 rounded-xl text-[13px] font-semibold text-white">
+                  className={primaryBtn}>
                   {saving ? t('config.sendingCode') : t('config.sendCode')}
                 </button>
               </form>
             ) : (
               <form onSubmit={handleResetPassword} className="space-y-3">
-                <Field label={t('config.email')} type="email" value={email} onChange={setEmail} placeholder="you@example.com" />
-                <Field label={t('config.resetCode')} type="text" value={resetCode} onChange={setResetCode} placeholder={t('config.resetCodePh')} />
-                <Field label={t('config.newPassword')} type="password" value={newPassword} onChange={setNewPassword} placeholder={t('config.passwordMin')} />
-                <Field label={t('config.confirmPassword')} type="password" value={confirmPassword} onChange={setConfirmPassword} placeholder={t('config.passwordMin')} />
-                {okMsg && <p className="text-green-600 dark:text-green-400 text-sm">{okMsg}</p>}
-                {error && <p className="text-red-500 dark:text-red-400 text-sm">{error}</p>}
+                <Field {...fieldProps} label={t('config.email')} type="email" value={email} onChange={setEmail} placeholder="you@example.com" />
+                <Field {...fieldProps} fill="code" label={t('config.resetCode')} type="text" value={resetCode} onChange={setResetCode} placeholder={t('config.resetCodePh')} />
+                <Field {...fieldProps} fill="newPassword" label={t('config.newPassword')} type="password" value={newPassword} onChange={setNewPassword} placeholder={t('config.passwordMin')} />
+                <Field {...fieldProps} fill="newPassword" label={t('config.confirmPassword')} type="password" value={confirmPassword} onChange={setConfirmPassword} placeholder={t('config.passwordMin')} />
+                {okMsg && <p className={`text-green-600 dark:text-green-400 ${msgCls}`}>{okMsg}</p>}
+                {error && <p className={`text-red-500 dark:text-red-400 ${msgCls}`}>{error}</p>}
                 {contactInfo ? (
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
                     {t('config.contactAdmin')} <span className="text-zinc-700 dark:text-zinc-300">{contactInfo}</span>
@@ -331,7 +382,7 @@ export default function Login() {
                   <p className="text-xs text-zinc-400 dark:text-zinc-500">{t('config.contactAdmin')}{t('config.noContact')}</p>
                 )}
                 <button type="submit" disabled={saving}
-                  className="tb-press w-full py-2.5 bg-blue-600 hover:bg-blue-500 dark:bg-[#3f6699] dark:hover:bg-[#4a73a8] active:bg-blue-700 disabled:opacity-50 rounded-xl text-[13px] font-semibold text-white">
+                  className={primaryBtn}>
                   {saving ? t('config.resetting') : t('config.resetBtn')}
                 </button>
                 <button type="button" onClick={() => { setForgotStep(1); setError(''); setOkMsg(''); }}
@@ -340,12 +391,15 @@ export default function Login() {
                 </button>
               </form>
             )}
-            <p className="text-center text-sm text-zinc-600 dark:text-zinc-500">
+            <p className={switchLine}>
               <button type="button" onClick={() => switchMode('login')}
-                className="text-blue-500 hover:underline">{t('config.backToLogin')}</button>
+                className={m ? 'text-blue-600 dark:text-blue-400 font-medium py-2' : 'text-blue-500 hover:underline'}>{t('config.backToLogin')}</button>
             </p>
           </div>
         )}
+
+        {m && <div className="flex-1" />}
+        {m && mode !== 'forgot' && serverBlock}
 
         {/* 桌面版未登录可以先看社区网络。Docker / CLI Web 必须登录后才能进各页。 */}
         {isElectron() && mode !== 'forgot' && (

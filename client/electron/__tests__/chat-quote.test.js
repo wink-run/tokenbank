@@ -16,3 +16,8 @@ test('withQuote puts a markdown quote block before the message', async () => {
   assert.equal(withQuote('展开说说', '第二点\n先拆图层'), '> 第二点\n> 先拆图层\n\n展开说说');
   assert.equal(withQuote('只有正文', ''), '只有正文');
 });
+
+test('quoteSnippet keeps underscores in paths and drops list markers', async () => {
+  const { quoteSnippet } = await import('../../src/lib/chat-quote.js');
+  assert.equal(quoteSnippet('- **PNG:** `/data/mesh_dev/a_b.png`\n> 引用'), 'PNG: /data/mesh_dev/a_b.png 引用');
+});

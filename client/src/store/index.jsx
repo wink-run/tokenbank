@@ -157,6 +157,10 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [guest, setGuest] = useState(false);  // 游客模式：不登录浏览（记忆在 localStorage，直到主动登录）
   const timerRef = useRef(null);
+  // 登录状态变了就广播一下：不在这个 Provider 里的页面（手机工作台引导页）靠它刷新账号下的设备
+  useEffect(() => {
+    if (!loading) window.dispatchEvent(new Event('tb:auth'));
+  }, [user, loading]);
 
   const profileReadyRef = useRef(false);
   const sessionGenRef = useRef(0);

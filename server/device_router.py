@@ -1,5 +1,6 @@
 """设备注册、心跳、列表、删除"""
 
+import logging
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,6 +9,18 @@ from pydantic import BaseModel, Field
 import database as db
 from auth import get_current_user_id
 from device_assets import devices_with_assets
+from device_identity import is_nameless_cli_device
+
+logger = logging.getLogger(__name__)
+
+
+async def _touch_address_book(uid: int, device_id: str, name: str = "", platform: str = "") -> None:
+    """登记进云端地址簿。云端是这份名单的权威，登记失败不挡设备注册和心跳。"""
+    try:
+        from mesh_router import note_address
+        await note_address(uid, device_id, name=name or "", platform=platform or "")
+    except Exception as e:
+        logger.warning("address book: %s", e)
 
 router = APIRouter()
 
@@ -39,6 +52,11 @@ async def register_device(req: RegisterRequest, uid: int = Depends(get_current_u
     sent = req.device_id.strip()
     device_id = sent
     owner_id = await db.get_device_owner(device_id) if device_id else None
+    # 网页没有电脑名时会报到「CLI :端口」。这不是一台设备，有旧记录就删掉。
+    if is_nameless_cli_device(req.name):
+        if device_id and owner_id == uid:
+            await db.delete_device(device_id, uid)
+        return {"ok": True, "ignored": True}
     if owner_id is not None and owner_id != uid:
         # 这个 id 是别人的，本机另外生成，不能并到对方那条记录上
         device_id = ""
@@ -76,6 +94,7 @@ async def register_device(req: RegisterRequest, uid: int = Depends(get_current_u
     )
     if (req.type or "").strip() == "cli":
         await db.delete_cli_device_duplicates(uid, device_id, req.name, req.platform)
+    await _touch_address_book(uid, device_id, req.name, req.platform)
     return row
 
 
@@ -85,6 +104,14 @@ async def device_heartbeat(req: HeartbeatRequest, uid: int = Depends(get_current
     owner_id = await db.get_device_owner(req.device_id)
     if owner_id != uid:
         raise HTTPException(404, "Device not found")
+    if is_nameless_cli_device(req.name):
+        await db.delete_device(req.device_id, uid)
+        try:
+            from mesh_router import forget_address
+            await forget_address(uid, req.device_id)
+        except Exception as e:
+            logger.warning("address book: %s", e)
+        return {"ok": True, "removed": True}
     stats = req.stats or {}
     inventory = stats.get("inventory")
     if isinstance(inventory, dict) and not inventory:
@@ -103,13 +130,25 @@ async def device_heartbeat(req: HeartbeatRequest, uid: int = Depends(get_current
         type_=req.type.strip(),
         admin_urls=req.admin_urls,
     )
+    await _touch_address_book(uid, req.device_id, req.name, req.platform)
     return {"ok": True}
 
 
 @router.get("/user/devices")
 async def list_devices(uid: int = Depends(get_current_user_id)):
     devices = await db.get_user_devices(uid)
-    return {"devices": devices}
+    kept = []
+    for dev in devices:
+        if is_nameless_cli_device(dev.get("name") or ""):
+            await db.delete_device(dev["id"], uid)
+            try:
+                from mesh_router import forget_address
+                await forget_address(uid, dev["id"])
+            except Exception as e:
+                logger.warning("address book: %s", e)
+            continue
+        kept.append(dev)
+    return {"devices": kept}
 
 
 @router.get("/user/devices/assets")

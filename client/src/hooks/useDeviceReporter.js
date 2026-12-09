@@ -84,7 +84,7 @@ function _browserPlatform() {
 /** 「CLI」是拿不到电脑名时的占位，不能当成机器名上报。 */
 function _usableDeviceName(name) {
   const n = String(name || '').trim();
-  if (!n || /^cli$/i.test(n)) return '';
+  if (!n || /^cli$/i.test(n) || /^cli\s*:\s*\d+$/i.test(n)) return '';
   return n;
 }
 
@@ -112,11 +112,13 @@ async function _collectDeviceMeta(port) {
     } catch { /* 开发态 Vite 没有这条接口时走下面的兜底 */ }
   }
 
-  // 设了「设备名称」（交易页 / 盘点里改的）就用它；否则用电脑名
+  // 设了「设备名称」（交易页 / 盘点里改的）就用它；否则用电脑名。
+  // 网页打不开本机身份时不要编一个「CLI :端口」——那不是一台设备。
   let custom = '';
   try { custom = String((await getConfig().read())?.name || '').trim(); } catch { custom = ''; }
-  const name = custom || _usableDeviceName(identity?.name)
-    || (type === 'desktop' ? '桌面设备' : `CLI :${port}`);
+  const named = custom || _usableDeviceName(identity?.name);
+  if (!named && type !== 'desktop') return null;
+  const name = named || '桌面设备';
   // 10.15.7 是 Chromium 冻结的 UA，不能覆盖系统读到的真实版本
   const platform = (identity?.platform && !/10\.15\.7/.test(identity.platform))
     ? identity.platform
@@ -133,7 +135,9 @@ async function _doRegister() {
     const cfg = await getConfig().read().catch(() => ({}));
     const storedId = await _resolveDeviceId(cfg);
 
-    const { type, name, platform, version } = await _collectDeviceMeta(port);
+    const meta = await _collectDeviceMeta(port);
+    if (!meta) return;
+    const { type, name, platform, version } = meta;
     _deviceMeta = { name, platform, version, type };
 
     const res   = await registerDevice({ device_id: storedId, type, name, platform, version, gateway_port: port });
@@ -247,7 +251,8 @@ async function _sendHeartbeat() {
     // 每次心跳重新读电脑名和系统版本，避免第一次失败后一直上报 CLI / 10.15.7
     const gwStatus = await getGateway().status().catch(() => null);
     const meta = await _collectDeviceMeta(gwStatus?.port || 11430);
-    if (meta?.name) _deviceMeta = meta;
+    if (!meta?.name) return;
+    _deviceMeta = meta;
     const inv = await _collectInventory();
     const d1 = inv['1'] || {};
     // 桌面版开了「允许手机连接」：报出手机能连的地址；关着报空，云端清掉旧地址

@@ -145,10 +145,32 @@ class MeshCloud {
 
   async peers() { return (await this.call('GET', '/mesh/peers')).peers || []; }
 
-  /** 账号下登记过的设备。地址簿按这个列，不限于已经领到设备网络证书的 */
+  /** 账号下登记过的设备。老服务端没有云端地址簿时，才用这个在本地拼一份 */
   async accountDevices() {
     const j = await this.call('GET', '/user/devices');
     return Array.isArray(j.devices) ? j.devices : [];
+  }
+
+  /** 云端地址簿。各端登记进来的设备，显示以这份为准 */
+  async addressBook() {
+    return (await this.call('GET', '/mesh/address-book')).devices || [];
+  }
+
+  /** 清空这个账号的云端地址簿，等各端重新登记 */
+  resetAddressBook() {
+    return this.call('POST', '/mesh/address-book/reset', {});
+  }
+
+  /** 本机登记进云端地址簿 */
+  registerAddress({ deviceId, name, platform, endpointId, relayUrl, directAddrs } = {}) {
+    return this.call('POST', '/mesh/address-book', {
+      device_id: deviceId || this.deviceId,
+      name: name || '',
+      platform: platform || '',
+      endpoint_id: endpointId || '',
+      relay_url: relayUrl || '',
+      direct_addrs: directAddrs || [],
+    });
   }
 
   /** 删掉同一台电脑的重复设备号，入网记录挪到留下的那条 */

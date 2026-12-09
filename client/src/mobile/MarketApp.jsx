@@ -8,9 +8,9 @@ import { LangProvider, useLang } from '../store/lang';
 import { CurrencyProvider } from '../store/currency';
 import { AuthProvider, useAuth } from '../store/index';
 import Login from '../pages/Login';
-import { listCommunityAgents, listPublicCommunityAgents } from '../api/client';
+import { listCommunityAgents, listPublicCommunityAgents, listJoinedCircles } from '../api/client';
 import { getServerUrl, DEFAULT_TOKEN_SERVER_URL } from '../config';
-import { getBackendUrl } from '../platform/native';
+import { getBackendUrl, setBackendUrl, markOnboarded, reloadApp } from '../platform/native';
 import BackendSettings from './BackendSettings';
 import useEdgeSwipeBack, { usePushAnimation } from './useEdgeSwipeBack';
 import { useMeshDevices, withMeshAgents, deviceLabel } from '../api/meshDevices';
@@ -261,6 +261,10 @@ function AgentRow({ agent: a, conv, first }) {
             <span className="shrink-0 rounded-full px-2 py-px text-[10px] bg-blue-100 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">{t('mobile.market.running')}</span>
           )}
           {!busy && conv?.unread && <span className="shrink-0 w-2 h-2 rounded-full bg-blue-600" aria-label="unread" />}
+          {/* 圈子里的：右上角写是哪个圈子 */}
+          {a.circleNames?.length > 0 && (
+            <span className="ml-auto shrink-0 max-w-[45%] truncate text-[11px] text-zinc-400">{a.circleNames.join('、')}</span>
+          )}
         </div>
         <div className={`text-[12px] truncate ${conv?.unread ? 'text-zinc-800 dark:text-zinc-200' : 'text-zinc-500 dark:text-zinc-400'}`}>{lastText || agentDesc(a, t) || a.runtime}</div>
         <div className="text-[11px] text-zinc-400 truncate">{agentMeta(t, a, owner)}</div>
@@ -291,6 +295,14 @@ function Market() {
   const { agents: mine, reload: reloadMine } = usePlaygroundAgents();
   lastMine = mine;
   const chats = useChats();
+  // 我所在的圈子：圈子智能体按 id 写出是哪个圈子的
+  const [circleNames, setCircleNames] = useState(() => new Map());
+  useEffect(() => {
+    if (!user) { setCircleNames(new Map()); return; }
+    listJoinedCircles()
+      .then((r) => setCircleNames(new Map((r.data?.circles || []).map((c) => [Number(c.id), String(c.name || '')]))))
+      .catch(() => {});
+  }, [user]);
 
   async function refresh() {
     if (!cachedAgents) setLoading(true);
@@ -315,6 +327,12 @@ function Market() {
     const q = query.trim().toLowerCase();
     const hiredKey = (aid, owner) => `${aid || ''}|${String(owner || '').toLowerCase()}`;
     const marketVis = new Map(agents.map((a) => [hiredKey(a.assistant_id || a.id, a.owner_nickname), a.visibility]));
+    const marketCircles = new Map(agents.map((a) => [hiredKey(a.assistant_id || a.id, a.owner_nickname), a.circle_ids]));
+    // 圈子智能体带上圈子名（只认得出自己所在的圈子）
+    const withCircles = (a, ids) => {
+      const names = [...new Set((ids || []).map((id) => circleNames.get(Number(id))).filter(Boolean))];
+      return names.length ? { ...a, circleNames: names } : a;
+    };
     const hiredKeys = new Set(mine.filter((a) => a.hired && a.assistantId).map((a) => hiredKey(a.assistantId, a.owner_nickname)));
     // 认出自己发布出去的（账号名和服务端同口径：昵称，没有就用邮箱 @ 前一段）
     const self = String(user?.nickname || String(user?.email || '').split('@')[0] || '').trim().toLowerCase();
@@ -326,7 +344,9 @@ function Market() {
       for (const a of list) {
         const k = `${withScope ? scopeOf(a) : ''}|${parseAgent(a).name.toLowerCase()}`;
         const prev = byKey.get(k);
-        if (!prev || (!prev.online && a.online)) byKey.set(k, { ...a, kind: 'market', ownPublished: true });
+        const ids = [...(prev?.circle_ids || []), ...(a.circle_ids || [])];
+        if (!prev || (!prev.online && a.online)) byKey.set(k, { ...a, circle_ids: ids, kind: 'market', ownPublished: true });
+        else prev.circle_ids = ids;
       }
       return [...byKey.values()];
     };
@@ -334,16 +354,16 @@ function Market() {
     const market = agents
       .filter((a) => !isSelf(a))
       .filter((a) => !hiredKeys.has(hiredKey(a.assistant_id || a.id, a.owner_nickname)))
-      .map((a) => ({ ...a, kind: 'market' }));
-    const hired = mine.filter((a) => a.hired).map((a) => ({
+      .map((a) => withCircles({ ...a, kind: 'market' }, a.circle_ids));
+    const hired = mine.filter((a) => a.hired).map((a) => withCircles({
       ...a,
       visibility: marketVis.get(hiredKey(a.assistantId, a.owner_nickname)) || a.raw?.visibility || 'public',
-    }));
+    }, marketCircles.get(hiredKey(a.assistantId, a.owner_nickname))));
     const keep = (a) => {
       if (onlineOnly && !a.online) return false;
       if (!q) return true;
       const { name, owner } = parseAgent(a);
-      return [name, owner, a.description, a.runtime, ...(a.variants || []).map((v) => v.device)]
+      return [name, owner, a.description, a.runtime, ...(a.variants || []).map((v) => v.device), ...(a.circleNames || [])]
         .some((x) => String(x || '').toLowerCase().includes(q));
     };
     // 同组内：最近用过的在前（老会话没有 lastUsedAt 就看它最后更新的时间），没用过的再按在线、热度
@@ -357,7 +377,7 @@ function Market() {
     const own = [...mine.filter((a) => !a.hired && a.kind !== 'route'), ...published];
     // 「全部」里自己发布的只出现在「我的」；单独筛圈子或公开时也列出来，看得到自己往哪里发了什么
     const selfShared = scope === 'circle' || scope === 'public'
-      ? mergeOwn(agents.filter(isSelf), true)
+      ? mergeOwn(agents.filter(isSelf), true).map((a) => (scopeOf(a) === 'circle' ? withCircles(a, a.circle_ids) : a))
       : [];
     const others = [...hired, ...market, ...selfShared];
     return [
@@ -366,7 +386,7 @@ function Market() {
       { key: 'circle', scope: 'circle', items: sort(others.filter((a) => scopeOf(a) === 'circle').filter(keep)) },
       { key: 'public', scope: 'public', items: sort(others.filter((a) => scopeOf(a) === 'public').filter(keep)) },
     ].filter((g) => g.items.length && (scope === 'all' || g.scope === scope));
-  }, [mine, agents, query, onlineOnly, scope, user, chats]);
+  }, [mine, agents, query, onlineOnly, scope, user, chats, circleNames]);
   const total = sections.reduce((n, g) => n + g.items.length, 0);
   const onRefresh = () => Promise.all([refresh(), reloadMine()]);
 
@@ -397,7 +417,7 @@ function Market() {
 
         {!loading && !failed && !total && !(scope === 'mine' && !getBackendUrl()) && (
           <div className="rounded-2xl bg-white dark:bg-zinc-900 p-4 text-center text-[13px] text-zinc-500">
-            {query.trim() || onlineOnly ? t('mobile.market.noMatch') : t(scope === 'all' ? 'mobile.market.empty' : `mobile.market.emptyScope.${scope}`)}
+            {query.trim() || onlineOnly ? t('mobile.market.noMatch') : t(scope === 'all' ? 'mobile.market.empty' : `mobile.market.emptyScope.${scope === 'circle' && user ? 'circleIn' : scope}`)}
           </div>
         )}
         {sections.map((g) => (
@@ -479,6 +499,27 @@ function DeviceInfo({ d }) {
   );
 }
 
+/** 没连后端时「我的设备」改用云端账号下的设备列表（和工作台同一份），登录后才拉 */
+function useAccountDevices(enabled) {
+  const [devices, setDevices] = useState([]);
+  const load = React.useCallback(async () => {
+    if (!enabled) { setDevices([]); return; }
+    let token = '';
+    try { token = localStorage.getItem('token') || ''; } catch { token = ''; }
+    if (!token) { setDevices([]); return; }
+    try {
+      const r = await fetch(`${getServerUrl() || DEFAULT_TOKEN_SERVER_URL}/user/devices`, { headers: { Authorization: `Bearer ${token}` } });
+      const data = r.ok ? await r.json() : null;
+      // 离线又没报过地址的旧记录不列，和工作台一致
+      setDevices((data?.devices || [])
+        .filter((d) => d.online || (d.admin_urls || []).length)
+        .map((d) => ({ device_id: d.id, name: d.name || d.id, online: !!d.online, platform: d.platform || '', version: d.version || '' })));
+    } catch { /* 拉不到就先不显示 */ }
+  }, [enabled]);
+  useEffect(() => { load(); }, [load]);
+  return { devices, refresh: load };
+}
+
 function Me() {
   const { t, lang, setLang } = useLang();
   const { theme, setTheme } = useTheme();
@@ -486,6 +527,9 @@ function Me() {
   const navigate = useNavigate();
   const backend = getBackendUrl();
   const mesh = useMeshDevices({ intervalMs: 30000 });
+  // 连着后端用后端的设备网络（带连接方式、延迟）；没连就用账号下的设备列表
+  const cloud = useAccountDevices(!!user && !backend);
+  const devList = backend ? (mesh.enabled ? mesh.devices : []) : cloud.devices;
   const [devicesOpen, setDevicesOpen] = useState(false);
   const version = useAppVersion();
   const server = getServerUrl() || DEFAULT_TOKEN_SERVER_URL;
@@ -494,9 +538,9 @@ function Me() {
   const value = 'text-[14px] text-zinc-500 dark:text-zinc-400 truncate ml-3';
   const select = 'bg-transparent text-right text-[14px] text-zinc-500 dark:text-zinc-400 outline-none';
   const credits = user?.credits_balance;
-  const online = mesh.devices.filter((d) => d.online || d.self).length;
+  const online = devList.filter((d) => d.online || d.self).length;
   const signOut = () => { if (window.confirm(t('mobile.me.signOutConfirm'))) logout(); };
-  const onRefresh = () => Promise.all([refreshUser?.().catch(() => {}), backend ? mesh.refresh() : null]);
+  const onRefresh = () => Promise.all([refreshUser?.().catch(() => {}), !user ? null : backend ? mesh.refresh() : cloud.refresh()]);
   return (
     <TabScreen title={t('mobile.me.title')} onRefresh={onRefresh}>
         <div className="flex items-center gap-3 rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 p-3">
@@ -513,7 +557,8 @@ function Me() {
           )}
         </div>
 
-        <div className={card}>
+        {/* 积分、设备都只在登录后显示：没登录时整张卡片不占位 */}
+        <div className={`${card} empty:hidden`}>
           {user && (
             <div className={row}>
               <span>{t('mobile.me.creditsLabel')}</span>
@@ -521,18 +566,19 @@ function Me() {
             </div>
           )}
           {/* 后端连接在工作台「后端」卡片里切换，这里不再放入口 */}
-          {backend && mesh.enabled && mesh.devices.length > 0 && (
+          {/* 设备是账号名下的：只在登录后列出 */}
+          {user && devList.length > 0 && (
             <div>
               <button type="button" onClick={() => setDevicesOpen((v) => !v)} aria-expanded={devicesOpen} className={`${row} w-full`}>
                 <span>{t('mobile.me.devices')}</span>
                 <span className={value}>
-                  {t('mobile.me.devicesOnline', { n: online, total: mesh.devices.length })}
+                  {t('mobile.me.devicesOnline', { n: online, total: devList.length })}
                   <span className={`inline-block ml-1 transition-transform ${devicesOpen ? 'rotate-90' : ''}`} aria-hidden>›</span>
                 </span>
               </button>
               {devicesOpen && (
                 <div className="pb-2 flex flex-col gap-2">
-                  {[...mesh.devices].sort((a, b) => (b.self - a.self) || ((b.online ? 1 : 0) - (a.online ? 1 : 0))).map((d) => (
+                  {[...devList].sort((a, b) => (b.self - a.self) || ((b.online ? 1 : 0) - (a.online ? 1 : 0))).map((d) => (
                     <DeviceInfo key={d.device_id} d={d} />
                   ))}
                 </div>
@@ -595,15 +641,32 @@ function LoginRoute() {
   const location = useLocation();
   const from = location.state?.from || '/me';
   return (
-    <div className="h-full overflow-y-auto tb-ios-screen">
-      <button type="button" onClick={() => navigate(from, { replace: true })} className="mx-4 text-[15px] text-blue-600 dark:text-blue-400 py-1">‹</button>
-      <Login />
+    <div className="h-full overflow-y-auto tb-ios-screen flex flex-col">
+      <div className="shrink-0 px-2">
+        <button type="button" onClick={() => navigate(from, { replace: true })} aria-label="back"
+          className="w-11 h-11 flex items-center justify-center text-blue-600 dark:text-blue-400">
+          <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6" /></svg>
+        </button>
+      </div>
+      <div className="flex-1 flex flex-col"><Login mobile /></div>
     </div>
   );
 }
 
 function Shell({ onPushed }) {
-  const { loading } = useAuth();
+  const { loading, user } = useAuth();
+  // 退出登录（或登录失效）时一起断开后端：后端是那个账号的，留着会继续看到他的设备和智能体
+  const hadUser = useRef(false);
+  useEffect(() => {
+    if (loading) return;
+    if (user) { hadUser.current = true; return; }
+    if (hadUser.current && getBackendUrl()) {
+      setBackendUrl('');
+      markOnboarded();
+      reloadApp();
+    }
+    hadUser.current = false;
+  }, [user, loading]);
   const location = useLocation();
   const swipe = useEdgeSwipeBack(location.pathname.startsWith('/market/') ? '/market'
     : (location.pathname === '/backend' || location.pathname === '/login') ? (location.state?.from || '/me')
@@ -619,6 +682,12 @@ function Shell({ onPushed }) {
     const open = () => setTimeout(() => navigate('/backend', { state: { from: '/me' } }), 120);
     window.addEventListener('tb:open-backend', open);
     return () => window.removeEventListener('tb:open-backend', open);
+  }, [navigate]);
+  // 工作台「登录」：同样等切到「我的」后再进登录页，登录完回到「我的」
+  useEffect(() => {
+    const open = () => setTimeout(() => navigate('/login', { state: { from: '/me' } }), 120);
+    window.addEventListener('tb:open-login', open);
+    return () => window.removeEventListener('tb:open-login', open);
   }, [navigate]);
   // 工作台「试一下」：打开这个智能体的对话（合并过的按设备找到那一行，并默认选中那台设备）
   useEffect(() => {

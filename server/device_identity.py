@@ -2,16 +2,49 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 # 「桌面设备」「CLI」不是电脑名。两台机器都会报到这个名字，不能用来认设备。
 _PLACEHOLDER_DEVICE_NAMES = frozenset({"cli", "桌面设备", "cli 设备"})
+# 浏览器打不开本机电脑名时临时写成「CLI :11430」。这不是一台设备。
+_NAMELESS_CLI = re.compile(r"^cli\s*:\s*\d+$", re.I)
 
 
 def is_placeholder_device_name(name: str) -> bool:
     raw = re.sub(r"\s·\sCLI\s:\d+$", "", (name or "").strip())
     raw = re.sub(r"\.local$", "", raw, flags=re.I).strip().casefold()
     return raw in _PLACEHOLDER_DEVICE_NAMES
+
+
+def is_nameless_cli_device(name: str) -> bool:
+    """只有端口、没有电脑名。网页打不开本机身份时会报到这个名字，不能算一台设备。"""
+    return bool(_NAMELESS_CLI.match((name or "").strip()))
+
+
+def visible_address_entries(rows) -> list[dict]:
+    """云端地址簿里给端侧看的行。没有电脑名的 CLI :端口 不算一台。
+
+    每行是 (device_id, name, platform, endpoint_id, relay_url, direct_addrs, updated_at)。
+    """
+    devices = []
+    for r in rows:
+        if is_nameless_cli_device(r[1] or ""):
+            continue
+        try:
+            addrs = json.loads(r[5] or "[]")
+        except (json.JSONDecodeError, TypeError):
+            addrs = []
+        devices.append({
+            "device_id": r[0],
+            "name": r[1] or "",
+            "platform": r[2] or "",
+            "endpoint_id": r[3] or "",
+            "relay_url": r[4] or None,
+            "direct_addrs": addrs if isinstance(addrs, list) else [],
+            "updated_at": int(r[6] or 0),
+        })
+    return devices
 
 
 def _norm_name(name: str) -> str:

@@ -4,7 +4,7 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { LangProvider, useLang } from '../store/lang';
 import TabBarView, { TAB_ICONS } from './TabBarView';
-import BackendSettings from './BackendSettings';
+import BackendSettings, { useAccountToken } from './BackendSettings';
 import { getBackendUrl, probeBackend, reloadApp } from '../platform/native';
 
 const MarketApp = lazy(() => import('./MarketApp'));
@@ -24,9 +24,33 @@ function Bar({ tab, onSelect }) {
   );
 }
 
-/** 没连后端时的工作台：说明能解锁什么，下面直接填地址、测试、保存 */
+/** 没登录时的工作台：说清工作台是什么，一个按钮去登录 */
+function SignedOutWork() {
+  const { t } = useLang();
+  return (
+    <div className="tb-ios-root h-full overflow-y-auto bg-zinc-100 dark:bg-zinc-950">
+      <div className="tb-ios-screen px-6 min-h-full flex flex-col items-center justify-center text-center pb-16">
+        <div className="w-16 h-16 rounded-[20px] bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 shadow-sm flex items-center justify-center">
+          <svg viewBox="0 0 24 24" className="w-8 h-8 text-zinc-800 dark:text-zinc-100" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d={TAB_ICONS.work} />
+          </svg>
+        </div>
+        <h2 className="mt-5 text-[22px] font-bold tracking-tight text-zinc-900 dark:text-zinc-100">{t('mobile.work.signedOutTitle')}</h2>
+        <p className="mt-2 max-w-[300px] text-[15px] leading-[22px] text-zinc-500 dark:text-zinc-400">{t('mobile.work.signedOutDesc')}</p>
+        <button type="button" onClick={() => window.dispatchEvent(new Event('tb:open-login'))}
+          className="tb-press mt-7 w-full max-w-[300px] h-12 rounded-2xl bg-zinc-900 dark:bg-white text-[16px] font-semibold text-white dark:text-zinc-900">
+          {t('mobile.work.signIn')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** 没连后端时的工作台：登录了就列账号下的设备，点一下即连 */
 function WorkGuide() {
   const { t } = useLang();
+  const token = useAccountToken();
+  if (!token) return <SignedOutWork />;
   return (
     <div className="tb-ios-root h-full overflow-y-auto bg-zinc-100 dark:bg-zinc-950">
       <div className="tb-ios-screen px-4 pt-2 flex flex-col gap-2">
@@ -117,6 +141,12 @@ export default function NativeShell({ App = null }) {
     const go = () => setTab('agents');
     window.addEventListener('tb:open-agent', go);
     return () => window.removeEventListener('tb:open-agent', go);
+  }, []);
+  // 工作台里点了「登录」：切到「我的」，由那边打开登录页
+  useEffect(() => {
+    const go = () => setTab('me');
+    window.addEventListener('tb:open-login', go);
+    return () => window.removeEventListener('tb:open-login', go);
   }, []);
   const hide = (on) => (on ? undefined : { display: 'none' });
   const hideBar = keyboard || (tab !== 'work' && pushed);

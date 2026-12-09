@@ -1,5 +1,5 @@
-// iOS App：配置自己的 Docker 后端。登录了账号就先列出账号下报过地址的后端，点一下即连；
-// 下面仍可手填地址：测试通过才能保存，保存或断开后整页重载。
+// iOS App：连自己的后端。只从账号下报过地址的设备里选，点一下即连，不再手填地址；
+// 连上或断开后整页重载。
 import React, { useEffect, useState } from 'react';
 import { useLang } from '../store/lang';
 import { getServerUrl, DEFAULT_TOKEN_SERVER_URL } from '../config';
@@ -30,17 +30,29 @@ function switchTo(url, embedded, name = '') {
   reloadApp();
 }
 
-/** 账号下的设备：报过管理口地址的能点一下直接连，其余标出为什么连不了 */
+/** 当前账号令牌。工作台引导页不在登录状态的 Provider 里，靠 store 发的 tb:auth 事件跟着登录/退出走 */
+export function useAccountToken() {
+  const [token, setToken] = useState(accountToken);
+  useEffect(() => {
+    const sync = () => setToken(accountToken());
+    window.addEventListener('tb:auth', sync);
+    window.addEventListener('storage', sync);
+    return () => { window.removeEventListener('tb:auth', sync); window.removeEventListener('storage', sync); };
+  }, []);
+  return token;
+}
+
+/** 账号下的设备：报过管理口地址的能点一下直接连，其余标出为什么连不了。登录后自动拉，退出后清掉 */
 function MyDevices({ embedded, current }) {
   const { t } = useLang();
-  const token = accountToken();
+  const token = useAccountToken();
   const [devices, setDevices] = useState(null);
   const [busy, setBusy] = useState('');
   const [errId, setErrId] = useState('');
   const [errCode, setErrCode] = useState('unreachable_all');
 
   useEffect(() => {
-    if (!token) return undefined;
+    if (!token) { setDevices(null); return undefined; }
     let alive = true;
     fetch(`${getServerUrl() || DEFAULT_TOKEN_SERVER_URL}/user/devices`, { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.json() : null))
@@ -77,7 +89,26 @@ function MyDevices({ embedded, current }) {
     }
   }
 
-  if (!token || !devices?.length) return null;
+  // 没登录：工作台引导页自己画登录引导，这里不占位
+  if (!token) return null;
+  // 登录后先拉账号下的设备
+  if (devices === null) {
+    return <div className="text-[13px] text-zinc-500 dark:text-zinc-400">{t('mobile.backend.loadingDevices')}</div>;
+  }
+  // 账号下还没有能连的设备：告诉用户去自己的电脑/服务器装后端
+  if (!devices.length) {
+    const site = String(getServerUrl() || DEFAULT_TOKEN_SERVER_URL).replace(/\/+$/, '');
+    return (
+      <div className="flex flex-col gap-1.5">
+        <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 px-3 py-3">
+          <div className="text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">{t('mobile.backend.noDevices')}</div>
+          <div className="mt-1 text-[13px] leading-[19px] text-zinc-500 dark:text-zinc-400">{t('mobile.backend.noDevicesHint')}</div>
+          <a href={`${site}/#download`} target="_blank" rel="noopener noreferrer"
+            className="mt-2 inline-block text-[14px] font-medium text-blue-600 dark:text-blue-400 py-1">{t('mobile.backend.install')} ›</a>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-1.5">
       <div className="text-[12px] text-zinc-500 dark:text-zinc-400">{t('mobile.backend.myDevices')}</div>
@@ -105,7 +136,6 @@ function MyDevices({ embedded, current }) {
           );
         })}
       </div>
-      <div className="mt-2 text-[12px] text-zinc-500 dark:text-zinc-400">{t('mobile.backend.orManual')}</div>
     </div>
   );
 }
@@ -114,42 +144,12 @@ function MyDevices({ embedded, current }) {
 export default function BackendSettings({ onBack, embedded = false, underBar = false }) {
   const { t } = useLang();
   const current = getBackendUrl();
-  const [url, setUrl] = useState(current);
-  const [testing, setTesting] = useState(false);
-  const [result, setResult] = useState(null);
-
-  const normalized = normalizeBackendUrl(url);
-  // 改了地址就要重新测，避免保存一个没测过的地址
-  const testedOk = !!(result?.ok && result.url === normalized);
-
-  async function test() {
-    setTesting(true);
-    setResult(null);
-    try {
-      setResult(await probeBackend(url));
-    } finally {
-      setTesting(false);
-    }
-  }
-
-  function save() {
-    if (!testedOk) return;
-    setBackendUrl(normalized);
-    markOnboarded();
-    // 从工作台绑定的：重载后直接停在工作台
-    if (embedded) {
-      try { sessionStorage.setItem('tb.startTab', 'work'); } catch { /* 停在默认栏 */ }
-    }
-    reloadApp();
-  }
-
   function disconnect() {
     setBackendUrl('');
     markOnboarded();
     reloadApp();
   }
 
-  const gw = result?.gateway;
   return (
     <div className={embedded ? 'flex flex-col pt-3 pb-4' : 'tb-ios-screen flex flex-col min-h-full'}>
       {!embedded && !underBar && <div className="tb-ios-nav flex items-center gap-2 px-4 pb-2">
@@ -165,60 +165,6 @@ export default function BackendSettings({ onBack, embedded = false, underBar = f
           <div className="text-[12px] text-zinc-500 dark:text-zinc-400 break-all">{t('mobile.backend.current', { url: current })}</div>
         )}
         <MyDevices embedded={embedded} current={current} />
-        <label className="text-[12px] text-zinc-500 dark:text-zinc-400" htmlFor="tb-backend-url">{t('mobile.backend.label')}</label>
-        <input
-          id="tb-backend-url"
-          type="url"
-          inputMode="url"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          value={url}
-          placeholder={t('mobile.backend.placeholder')}
-          onChange={(e) => { setUrl(e.target.value); setResult(null); }}
-          onKeyDown={(e) => { if (e.key === 'Enter') test(); }}
-          className="w-full rounded-xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-900 px-3 py-3 text-[15px] text-zinc-900 dark:text-zinc-100 outline-none focus:ring-2 focus:ring-zinc-900/20 dark:focus:ring-white/20"
-        />
-        <button
-          type="button"
-          onClick={test}
-          disabled={testing || !url.trim()}
-          className="tb-press rounded-xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-900 py-3 text-[15px] font-semibold text-zinc-800 dark:text-zinc-100 disabled:opacity-50"
-        >
-          {testing ? t('mobile.backend.testing') : t('mobile.backend.test')}
-        </button>
-
-        {result && (
-          <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 p-3 text-[13px]">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-zinc-900 dark:text-zinc-100 break-all">{result.url || url}</span>
-              <span className={`shrink-0 ml-2 rounded-full px-2 py-0.5 text-[11px] ${result.ok ? 'bg-green-100 text-green-700 dark:bg-green-500/15 dark:text-green-400' : 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-400'}`}>
-                {result.ok ? t('mobile.backend.ok') : t('mobile.backend.fail')}
-              </span>
-            </div>
-            {result.ok ? (
-              <div className="mt-1 text-zinc-500 dark:text-zinc-400">
-                <div>{t('mobile.backend.gateway', { state: gw?.running ? t('mobile.backend.running') : t('mobile.backend.stopped'), port: gw?.port ?? '—' })}</div>
-                <div className={result.bridge ? '' : 'text-amber-600 dark:text-amber-400'}>
-                  {result.bridge ? t('mobile.backend.bridgeOk') : t('mobile.backend.bridgeOld')}
-                </div>
-              </div>
-            ) : (
-              <div className="mt-1 text-zinc-500 dark:text-zinc-400">
-                {result.error && result.error.startsWith('HTTP') ? result.error : t(`mobile.backend.err.${result.error || 'unreachable'}`)}
-              </div>
-            )}
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={save}
-          disabled={!testedOk}
-          className="tb-press rounded-xl bg-zinc-900 dark:bg-white py-3 text-[15px] font-semibold text-white dark:text-zinc-900 disabled:opacity-40"
-        >
-          {t('mobile.backend.save')}
-        </button>
         {current && (
           <button
             type="button"
@@ -228,7 +174,6 @@ export default function BackendSettings({ onBack, embedded = false, underBar = f
             {t('mobile.backend.disconnect')}
           </button>
         )}
-        <p className="text-[12px] leading-relaxed text-zinc-500 dark:text-zinc-400">{t('mobile.backend.note')}</p>
       </div>
     </div>
   );

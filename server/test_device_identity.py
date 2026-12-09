@@ -20,6 +20,16 @@ def test_placeholder_cli_name_is_not_reused():
     assert reuse_cli_device_id(False, "dev-old", "cli", "CLI 设备 · CLI :11430") is None
 
 
+def test_browser_port_label_is_not_a_device():
+    """网页没有电脑名时写成 CLI :11430。真机器名带端口后缀的仍是那一台。"""
+    from device_identity import is_nameless_cli_device
+    assert is_nameless_cli_device("CLI :11430")
+    assert is_nameless_cli_device("cli:11431")
+    assert not is_nameless_cli_device("macbookair · CLI :11430")
+    assert not is_nameless_cli_device("CLI 设备 · CLI :11430")
+    assert not is_nameless_cli_device("macbookair")
+
+
 def test_existing_computer_is_reused_instead_of_a_new_id():
     """开发时本机又生成了一个号：同名同系统已经有记录，就沿用，不再新建。"""
     from device_identity import pick_existing_device_id
@@ -78,3 +88,15 @@ def test_same_name_same_family_is_one_device_even_without_platform():
         {"id": "dev-b", "name": "box", "platform": ""},
         {"id": "dev-c", "name": "box", "platform": "Linux · x64"},
     ]) == {}
+
+
+def test_address_book_hides_nameless_cli():
+    """云端地址簿里，CLI :端口 不是一台设备。"""
+    from device_identity import visible_address_entries
+    rows = [
+        ("dev-ghost", "CLI :11430", "macOS", "", None, "[]", 1),
+        ("dev-mini", "macmini", "macOS", "ep", None, '["192.168.1.9:11430"]', 2),
+    ]
+    out = visible_address_entries(rows)
+    assert [d["device_id"] for d in out] == ["dev-mini"]
+    assert out[0]["direct_addrs"] == ["192.168.1.9:11430"]

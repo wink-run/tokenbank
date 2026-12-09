@@ -527,6 +527,19 @@ export default function AgentChat() {
               <div className="text-[13px] text-zinc-500 dark:text-zinc-400">
                 {agent?.kind === 'route' ? t('mobile.detail.emptyRoute') : (own && !agent.hired) || agent?.ownPublished ? t('mobile.detail.emptyOwn') : t('mobile.detail.empty')}
               </div>
+              {/* 起手示例：点了填进输入框，改一改再发（与网页端一致） */}
+              {!guestUsed && !foreign && (
+                <div className="mt-2 w-full grid grid-cols-2 gap-2 text-left">
+                  {[1, 2, 3, 4].map((n) => (
+                    <button key={n} type="button"
+                      onClick={() => { setInput(t(`mobile.chat.sug${n}.d`)); inputRef.current?.focus(); }}
+                      className="tb-press rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 px-3 py-2.5">
+                      <div className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">{t(`mobile.chat.sug${n}.t`)}</div>
+                      <div className="mt-0.5 text-[12px] leading-[16px] text-zinc-500 dark:text-zinc-400 line-clamp-2">{t(`mobile.chat.sug${n}.d`)}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {messages.map((m, i) => (
