@@ -4529,6 +4529,37 @@ function buildDefaultModelList() {
   return data;
 }
 
+function callerIp(req) {
+  return String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+}
+
+function gatewayCallerKey(req) {
+  const raw = String(req.headers?.authorization || req.headers?.['x-api-key'] || '');
+  return raw.toLowerCase().startsWith('bearer ') ? raw.slice(7).trim() : raw.trim();
+}
+
+/** 这把钥匙是本机网关认的（网关钥匙、应用钥匙、智能体钥匙） */
+function knownGatewayKey(req) {
+  const key = gatewayCallerKey(req);
+  if (!key) return false;
+  if (_appKeys.has(key) || (_agentApiKey && key === _agentApiKey)) return true;
+  try { return !!require('./agent-keys').agentForKey(key); } catch { return false; }
+}
+
+/**
+ * Docker 把 :11430 公布到公网。本地状态（设备列表、用量、网关状态）没钥匙就 401。
+ * 容器里的回环（管理口反代、本机健康检查）不挡。经 docker-proxy 进来的公网请求不是回环。
+ * @returns {boolean} 可以继续处理
+ */
+function ensureLocalStatusAuth(req, res) {
+  const ip = callerIp(req);
+  if (ip === '::1' || ip.startsWith('127.')) return true;
+  if (knownGatewayKey(req)) return true;
+  res.writeHead(401, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: { message: 'invalid api key', type: 'auth_error' } }));
+  return false;
+}
+
 function handleRequest(req, res) {
   // 设备网络挂在这个端口上，不另开端口
   try {
@@ -4669,16 +4700,18 @@ function handleRequest(req, res) {
     return;
   }
 
-  // 设备网络：本人所有设备的在线状态和能力
+  // 设备网络：本人所有设备的在线状态和能力。公网要网关钥匙。
   if (method === 'GET' && cleanPath === '/v1/devices') {
+    if (!ensureLocalStatusAuth(req, res)) return;
     const view = require('./mesh/glue').devicesView();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ object: 'list', enabled: view.enabled, ready: view.ready !== false, error: view.error || '', relay: view.relay || null, official: view.official || null, address_book: view.addressBook ?? null, address_book_devices: view.addressBookDevices ?? null, address_book_ready: view.addressBookReady !== false, unreached: view.unreached || [], data: view.devices }));
     return;
   }
 
-  // Local stats query — used by CLI/browser frontend
+  // 本地用量。公网要网关钥匙；网页走管理口，不直接打这里。
   if (method === 'GET' && url.startsWith('/api/local-stats')) {
+    if (!ensureLocalStatusAuth(req, res)) return;
     const qs   = new URL('http://x' + url).searchParams;
     const days = Math.max(1, Math.min(365, parseInt(qs.get('days'), 10) || 1));
     const data = _localStats ? _localStats.queryDashboard(days) : {
@@ -4694,6 +4727,7 @@ function handleRequest(req, res) {
   }
 
   if (method === 'GET' && url.startsWith('/api/model-provider-latency')) {
+    if (!ensureLocalStatusAuth(req, res)) return;
     const qs   = new URL('http://x' + url).searchParams;
     const days = Math.max(1, Math.min(365, parseInt(qs.get('days'), 10) || 7));
     const since = _localStats?.sinceTsForDays ? _localStats.sinceTsForDays(days) : Math.floor(Date.now() / 1000) - days * 86400;
@@ -4705,8 +4739,9 @@ function handleRequest(req, res) {
     return;
   }
 
-  // 压缩比统计（盘点页用）
+  // 压缩比统计（盘点页用）。公网要网关钥匙。
   if (method === 'GET' && url.startsWith('/api/compression-stats')) {
+    if (!ensureLocalStatusAuth(req, res)) return;
     const qs   = new URL('http://x' + url).searchParams;
     const days = Math.max(1, Math.min(365, parseInt(qs.get('days'), 10) || 1));
     let summary = { count: 0, before: 0, after: 0, saved: 0, ratio: 0, saved_usd: 0, models: [] };
@@ -4722,8 +4757,9 @@ function handleRequest(req, res) {
     return;
   }
 
-  // Gateway status for CLI frontend
+  // 网关状态。公网要网关钥匙；管理口上的同名路径另有账号鉴权。
   if (method === 'GET' && cleanPath === '/api/gateway/status') {
+    if (!ensureLocalStatusAuth(req, res)) return;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(getStatus()));
     return;
@@ -5140,6 +5176,7 @@ function setLocalConfigReader(fn) {
 module.exports = {
   _providerHasModel: providerHasModel,
   start, stop, restart, setStrategy, getStatus, getLog, recordAgentRouteLog, setGuardianListener, localModelNames, localProviderSummary,
+  ensureLocalStatusAuth,
   setKeySceneMap, setClaudeShimScene, setCodexGptFallback, setRouterModelMap, setPeerModels, setBackendConfig, setUserAuth,
   setStatsRecorder, setLocalStats, setLocalConfigReader, setAppControls, setAgentApiKey,
   setClaudeModels,
