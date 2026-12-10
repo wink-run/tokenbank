@@ -959,7 +959,7 @@ export default {
   'profile.conn.whyOfflineSince': "It's offline. Last seen {when}",
   'profile.conn.whyMeshOff': "The device network is off on this computer. Turn it on under \"This computer\" above",
   'profile.conn.whyStarting': "Device network is on and still connecting",
-  'profile.conn.whyNotInMesh': "It isn't on the device network yet: its device network is off, or it's still syncing (once a minute)",
+  'profile.conn.whyNotInMesh': "It isn't on the device network yet: its device network is off, or its address is still syncing",
   'profile.conn.whyWaiting': "It's supposed to connect first; still waiting for it",
   'profile.conn.whyRelayWait': "This computer is the relay and is waiting for it to connect, on the gateway port that's already open",
   'profile.conn.whyTried': "Direct {addr}: {error}",

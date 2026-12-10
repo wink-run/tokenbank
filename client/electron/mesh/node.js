@@ -882,7 +882,8 @@ class MeshNode extends EventEmitter {
    */
   async _dialKnown(entry) {
     const id = entry.device_id;
-    const sessionReady = id && this.sessions.get(id)?.ready && (this.links.has(id) || this.inbound.has(id));
+    // 直连或对方连入才停。只走官方中继时继续试直连，但不拆已经握上的会话（_abandonDirect 会看 ready）。
+    const sessionReady = this._sessionReady(id) && (this.links.has(id) || this.inbound.has(id));
     // 本机是中继：别人连到这台已有的网关端口，这里不去拨对方的入口
     const relaySelf = this._pickRelay().target === 'self';
     // 两边同时连会建两条：约定 endpoint_id 小的一方连；对方迟迟不来时再自己连
@@ -918,12 +919,10 @@ class MeshNode extends EventEmitter {
     }
     entry.waiting = false;
     entry.relayWait = false;
-    let failedLan = false;
     for (const addr of targets) {
-      if (entry.device_id && this.sessions.get(entry.device_id)?.ready) return;
+      if (this._sessionReady(entry.device_id)) return;
       const cur = entry.device_id && this.links.get(entry.device_id);
       if (cur && !cur.closed && cur.url !== wsUrl(addr)) this._abandonDirect(entry.device_id, cur);
-      const onLan = addrKind(addr) === 'lan' || addrKind(addr) === 'tailscale';
       try {
         const link = await this._dial(addr);
         const dev = link.info.device_id;
@@ -937,15 +936,15 @@ class MeshNode extends EventEmitter {
           return;
         }
         entry.attempts[addr] = { ok: false, error: '连上了，但握手没有回音', at: Date.now() };
-        if (onLan) failedLan = true;
         this._abandonDirect(dev, link);
       } catch (e) {
         entry.attempts[addr] = { ok: false, error: friendlyDialError(e), at: Date.now() };
-        if (onLan) failedLan = true;
       }
     }
-    // 局域网地址都没握上手：让上层去云端把地址簿刷新一次，旧 IP 可能已经换了
-    if (failedLan && !(entry.device_id && this.sessions.get(entry.device_id)?.ready)) this.emit('need-peers');
+    // 这一轮没握上手：马上让上层拉一次地址簿，不必等每分钟的定时拉取。
+    // 公网地址失败也要拉；只在局域网失败时拉，会把换了公网地址的设备一直漏掉。
+    // 限流在 refreshPeerBook（20 秒），拨号每 10 秒重试不会把云端打满。
+    if (!this._sessionReady(entry.device_id)) this.emit('need-peers');
   }
 
   /** 等这台设备的端到端会话就绪。握手完成时 MeshNode 会发出 peer。 */
@@ -1411,16 +1410,22 @@ class MeshNode extends EventEmitter {
   }
 
   /**
+   * 端到端会话已经就绪。走官方中继时没有直连 link，也算连上。
+   * 不能只认直连或对方连入，否则中继上已经握上手的会被当成没连上，拆掉重拨。
+   */
+  _sessionReady(id) {
+    return !!(id && this.sessions.get(id)?.ready);
+  }
+
+  /**
    * 还没握上手的记一笔。超过两分钟仍没连上就喊一次，让上层重新拉地址簿再拨。
-   * 已经连上的清掉计时。同一台两分钟内只喊一次，避免每 5 秒都重来一遍。
+   * 已经连上的（含只走官方中继）清掉计时。同一台两分钟内只喊一次，避免每 5 秒都重来一遍。
    */
   _noteStuck(now = Date.now()) {
     const wait = this.opts.stuckRedialMs || STUCK_REDIAL_MS;
     let stuck = false;
     for (const entry of this.knownPeers.values()) {
-      const id = entry.device_id;
-      const ready = !!(id && this.sessions.get(id)?.ready && (this.links.has(id) || this.inbound.has(id)));
-      if (ready) { entry.downSince = 0; continue; }
+      if (this._sessionReady(entry.device_id)) { entry.downSince = 0; continue; }
       if (!entry.downSince) { entry.downSince = now; continue; }
       if (now - entry.downSince < wait) continue;
       if (now - (entry.stuckNoted || 0) < wait) continue;
@@ -1441,16 +1446,16 @@ class MeshNode extends EventEmitter {
       entry.direct_addrs = lan;
       entry.attempts = {};
       const id = entry.device_id;
-      const ready = !!(id && this.sessions.get(id)?.ready && (this.links.has(id) || this.inbound.has(id)));
-      if (ready) continue;
+      // 已经握上手的不拆，含只走官方中继、没有直连 link 的。
+      if (this._sessionReady(id)) continue;
       const link = id && this.links.get(id);
       if (link && !link.closed) this._abandonDirect(id, link);
     }
   }
 
   /**
-   * 手动刷新或长时间连不上：拆掉还没握上手的连接，马上再拨。
-   * 已经端到端连上的不动，避免把正在用的路掐掉。
+   * 手动刷新或长时间连不上：拆掉已经失败的连接，马上再拨。
+   * 已经握上手的不动（含官方中继）。正在等回音的也不拆，拆掉再拨会把快成的握手回退掉。
    * @returns {number} 重新拨了几台
    */
   reconnectStuck() {
@@ -1458,12 +1463,13 @@ class MeshNode extends EventEmitter {
     let n = 0;
     for (const entry of this.knownPeers.values()) {
       const id = entry.device_id;
-      const ready = !!(id && this.sessions.get(id)?.ready && (this.links.has(id) || this.inbound.has(id)));
-      if (ready) { entry.downSince = 0; continue; }
+      const s = id ? this.sessions.get(id) : null;
+      if (s?.ready) { entry.downSince = 0; continue; }
+      // 握手计时还在：这条路还没超时，留着等回音。
+      if (s?.timer) continue;
       if (id) {
         const link = this.links.get(id);
-        const s = this.sessions.get(id);
-        if (s && !s.ready) this._abandonDirect(id, link);
+        if (s) this._abandonDirect(id, link);
         else if (link && !link.closed) link.terminate();
       }
       entry.waiting = false;

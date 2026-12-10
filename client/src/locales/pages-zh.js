@@ -961,7 +961,7 @@ export default {
   'profile.conn.whyOfflineSince': "它现在离线，最后一次在线是 {when}",
   'profile.conn.whyMeshOff': "这台电脑没开设备网络：在上面「这台电脑」里打开就会去连",
   'profile.conn.whyStarting': "设备网络开着，还在连其他设备",
-  'profile.conn.whyNotInMesh': "设备网络里还没有它：那台没开设备网络，或还在同步（每分钟一次）",
+  'profile.conn.whyNotInMesh': "设备网络里还没有它：那台没开设备网络，或地址还在同步",
   'profile.conn.whyWaiting': "按约定由它先连过来，还在等它",
   'profile.conn.whyRelayWait': "这台在当中继，等它连过来。用的是已经开着的网关端口，不再另开端口去拨它",
   'profile.conn.whyTried': "直连 {addr}：{error}",

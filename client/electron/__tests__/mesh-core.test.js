@@ -339,10 +339,25 @@ test('刷新重连：没握上手的拆掉再拨，已经连上的不动；刚�
   node._noteStuck(now);
   assert.ok(fresh.downSince, '刚发现的先记时间');
   assert.equal(stuck, 1, '刚发现的还不到两分钟');
+  // 只走官方中继、没有直连 link：会话已经就绪，不能当成没握上手再拨。
+  const relayed = { device_id: 'dev-relay', nudge() { throw new Error('经中继已经握上手，不该重拨'); } };
+  node.knownPeers.set('relay', relayed);
+  node.sessions.set('dev-relay', { ready: true });
+  // 握手还在等回音：拆掉会把这条连接回退掉。
+  const inflightTimer = setTimeout(() => {}, 60_000);
+  inflightTimer.unref?.();
+  const inflight = { device_id: 'dev-go', nudge() { throw new Error('正在握手，不该拆掉重拨'); } };
+  node.knownPeers.set('go', inflight);
+  node.sessions.set('dev-go', { ready: false, timer: inflightTimer, reject() {} });
+  node.links.set('dev-go', { closed: false, terminate() { throw new Error('不该拆正在握手的连接'); } });
   assert.equal(node.reconnectStuck(), 2);
   assert.equal(dead.nudged, 1);
   assert.equal(dead.waiting, false);
   assert.equal(terminated, 1);
   assert.equal(node.sessions.has('dev-live'), true);
   assert.equal(node.links.get('dev-live').closed, false);
+  assert.equal(node.sessions.has('dev-relay'), true);
+  assert.equal(node.sessions.has('dev-go'), true);
+  assert.equal(node.links.get('dev-go').closed, false);
+  clearTimeout(inflightTimer);
 });

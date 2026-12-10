@@ -774,7 +774,7 @@ function clearAddressBook() {
 }
 
 let peerBookAt = 0;
-/** 直连的局域网地址握不上手：拉一次地址簿，换掉对方已经不用的 IP。force 时不等 20 秒，手动刷新要用。 */
+/** 连不上时拉一次地址簿，换掉对方已经不用的地址。20 秒内不重复打云端。force 时不等，手动刷新要用。 */
 async function refreshPeerBook({ force = false } = {}) {
   if (!node || !cloud?.ready) return;
   const now = Date.now();
