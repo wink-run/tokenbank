@@ -103,6 +103,8 @@ class RelayHub {
     const c = v.claims;
     if (c.scope !== 'self') return fail('unknown_scope');
     if (this.opts.selfUserId && String(c.sub) !== String(this.opts.selfUserId)) return fail('other_user');
+    // 设备上的中继只给云端地址簿里的设备转。换了账号的不收。
+    if (this.opts.allowDevice && !this.opts.allowDevice(String(c.device_id))) return fail('not_in_address_book');
     if (this.opts.isRevoked?.(c.endpoint_id)) return fail('revoked');
     if (!keys.verify(c.endpoint_id, `tb-mesh-register|${nonce}`, msg.sig)) return fail('bad_signature');
     if (this.opts.maxPerUser) {
@@ -141,6 +143,10 @@ class RelayHub {
       return;
     }
     const canRelay = this.opts.kind === 'official' || this.opts.relayEnabled?.();
+    if (canRelay && this.opts.allowDevice && !this.opts.allowDevice(to)) {
+      sendJson(conn.ws, { type: 'peer_offline', to });
+      return;
+    }
     const target = canRelay ? this.conns.get(`${conn.user}:${to}`) : null;
     if (!target) { sendJson(conn.ws, { type: 'peer_offline', to }); return; }
     if (this.opts.dumpFile) { try { fs.appendFileSync(this.opts.dumpFile, `${JSON.stringify(msg.data)}\n`); } catch { /* 测试用 */ } }
@@ -171,6 +177,20 @@ class RelayHub {
     this.grants.set(key(to, from), c.exp);
     if (this.grants.size > 10000) for (const [k, e] of this.grants) if (e <= now) this.grants.delete(k);
     return true;
+  }
+
+  /** 地址簿更新后，把不在名单里的连接和转发对拆掉 */
+  dropExcept(allowed, selfId) {
+    const ok = allowed instanceof Set ? allowed : new Set(allowed || []);
+    for (const [key, conn] of [...this.conns]) {
+      if (String(conn.deviceId) === String(selfId || '')) continue;
+      if (ok.has(String(conn.deviceId))) continue;
+      try { conn.ws.close(4003, 'not in address book'); } catch { /* 已经断了 */ }
+      if (this.conns.get(key) === conn) this.conns.delete(key);
+    }
+    for (const [k, p] of [...this.pairs]) {
+      if (!ok.has(String(p.a)) || !ok.has(String(p.b))) this.pairs.delete(k);
+    }
   }
 
   /** 本机（设备上的中继）发给连着它的某台设备 */

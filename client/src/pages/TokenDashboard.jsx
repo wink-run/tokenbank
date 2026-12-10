@@ -720,7 +720,7 @@ function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', mesh
   );
 }
 
-/** 我的设备：设备管理都在这里（本机设置、批准新设备、改名、移除离线的）；盘点页只看统计 */
+/** 我的设备：设备管理都在这里（本机设置、改名、移除离线的）；盘点页只看统计 */
 function DevicesSection() {
   const { t } = useLang();
   const [devices, setDevices] = useState(null);
@@ -805,7 +805,7 @@ function DevicesSection() {
           {refreshing ? t('profile.devicesRefreshing') : t('profile.devicesRefresh')}
         </button>
       </div>
-      {/* 本机：批准新设备、设备网络、接活、开放模型、中转、工作区 */}
+      {/* 本机：设备网络、接活、开放模型、中转、工作区 */}
       <div className="tb-soft-tile rounded-xl px-3 py-3 space-y-2">
         <p className="m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t('profile.thisDeviceSettings')}</p>
         <SelfDeviceSettings reloadToken={tick} />

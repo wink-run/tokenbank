@@ -161,8 +161,8 @@ const saved = { gatewayPort: null, publicListen: true, log: null };
 let cloud = null;            // MeshCloud：登录后才有
 let cloudTimer = null;
 let bookTimer = null;
-const cloudState = { lastSync: 0, error: '', peers: 0, addressBook: [], awaitingApproval: false, pending: [] };
-let approvalTimer = null;
+const cloudState = { lastSync: 0, error: '', peers: 0, addressBook: [] };
+let startRetryTimer = null;
 // 设备列表平时不变，不必每分钟报地址。漏一轮也不该让云端把直连地址清掉（服务端保留 2 小时）
 const CLOUD_SYNC_MS = 30 * 60 * 1000;
 
@@ -388,11 +388,16 @@ function displayAddressBook(rows, { selfId } = {}) {
 function adoptPeers(peers, account, selfEndpoint, opts = {}) {
   const selfEp = selfEndpoint || '';
   for (const p of peers || []) {
+    // 云端地址簿是这份名单的权威。换了账号的设备还在 mesh 对等列表里，也不去拨、不当中继。
+    if (!inCloudBook(p.device_id)) continue;
     rememberAddrs([p.device_id, p.endpoint_id], p.direct_addrs || []);
     if (!node || !p.endpoint_id || p.endpoint_id === selfEp) continue;
     node.ensurePeer({ endpoint_id: p.endpoint_id, device_id: p.device_id, relay_url: p.relay_url, direct_addrs: p.direct_addrs || [], name: p.name }, 'cloud');
   }
-  if (opts.book === false || cloudBookLive) return;
+  if (opts.book === false || cloudBookLive) {
+    if (cloudBookLive) applyBookGate();
+    return;
+  }
   if (account == null) {
     if ((cloudState.addressBook || []).length) return;
     account = [];
@@ -406,11 +411,23 @@ let cloudSyncing = false;
 // 云端地址簿接口可用。这时不再用账号设备在本地拼名单。
 let cloudBookLive = false;
 
+function applyBookGate() {
+  if (!node || typeof node.setAddressBook !== 'function') return;
+  if (!cloudBookLive) node.setAddressBook(null);
+  else node.setAddressBook((cloudState.addressBook || []).map((d) => d.device_id));
+}
+
+function inCloudBook(deviceId) {
+  if (!cloudBookLive) return true;
+  return (cloudState.addressBook || []).some((d) => String(d.device_id) === String(deviceId || ''));
+}
+
 function applyCloudBook(rows) {
   const selfId = cloud?.deviceId || node?.deviceId;
   const book = displayAddressBook(rows, { selfId });
   cloudState.addressBook = book;
   cloudState.peers = book.length;
+  applyBookGate();
   if (!node) return;
   const selfEp = node.addrInfo?.().endpoint_id || '';
   for (const d of rows || []) {
@@ -428,12 +445,14 @@ function applyCloudBook(rows) {
 async function syncAddressBook() {
   if (!cloud?.ready) return false;
   try {
-    applyCloudBook(await cloud.addressBook());
+    const rows = await cloud.addressBook();
     cloudBookLive = true;
+    applyCloudBook(rows);
     return true;
   } catch (e) {
     if (e.status === 404) {
       cloudBookLive = false;
+      applyBookGate();
       return false;
     }
     logLine(`[mesh] 拉地址簿失败：${e.message}`);
@@ -463,7 +482,7 @@ async function cloudSync() {
     await ensureCloudCert();
     if (!node) return;
     const a = node.addrInfo();
-    // 每一步各自出错各自记，不让报地址慢了拖住吊销列表、批准名单和地址簿
+    // 每一步各自出错各自记，不让报地址慢了拖住吊销列表和地址簿
     const errors = [];
     try {
       // 云端回拨验证：从外面真的连得到的地址，才能自动当中继
@@ -493,7 +512,6 @@ async function cloudSync() {
         return;
       }
     } catch (e) { errors.push(`吊销列表：${e.message}`); }
-    try { cloudState.pending = await cloud.pending(); } catch { /* 老服务端没有这个接口 */ }
     let peers = [];
     try { peers = await cloud.peers(); } catch (e) { errors.push(`在线设备：${e.message}`); }
     adoptPeers(peers, null, a.endpoint_id, { book: false });
@@ -515,17 +533,17 @@ async function cloudSync() {
   }
 }
 
-function scheduleApprovalRetry() {
-  if (approvalTimer) return;
+function scheduleStartRetry() {
+  if (startRetryTimer) return;
   const ms = Number(readConfig()?.cloud_sync_ms);
-  approvalTimer = setTimeout(async () => {
-    approvalTimer = null;
+  startRetryTimer = setTimeout(async () => {
+    startRetryTimer = null;
     if (!node && cloud?.ready) {
       await startFromConfig({});
-      if (node) { cloudState.awaitingApproval = false; stopCloudSync(); startCloudSync(); }
+      if (node) { stopCloudSync(); startCloudSync(); }
     }
   }, Number.isFinite(ms) && ms >= 1000 ? ms : 15000);
-  approvalTimer.unref?.();
+  startRetryTimer.unref?.();
 }
 
 // ── 雇佣走设备通道 ─────────────────────────────────────────────────────────
@@ -670,25 +688,6 @@ async function hireViaMesh({ assistantId, prompt, owner, workerId, timeoutMs, im
   };
 }
 
-/** 等批准的新设备（本机已入网时才有） */
-function pendingDevices() {
-  return node && cloud?.ready ? (cloudState.pending || []) : [];
-}
-
-/** 批准 / 拒绝新设备：本机用设备密钥签名，云端核对后才放行 */
-async function decidePending(deviceId, approve) {
-  if (!node || !cloud?.ready) throw Object.assign(new Error('本机还没入网，不能批准别的设备'), { status: 409 });
-  const list = await cloud.pending();
-  const p = list.find((x) => String(x.device_id) === String(deviceId));
-  if (!p) throw Object.assign(new Error('没有这台等批准的设备'), { status: 404 });
-  const { sign } = require('./keys');
-  const sig = sign(node.key.privateKey, `tb-mesh-approve|${p.device_id}|${p.endpoint_id}|${approve ? 'approve' : 'reject'}`);
-  await cloud.decide({ deviceId: p.device_id, approve, sig });
-  logLine(`[mesh] ${approve ? '已批准' : '已拒绝'}新设备 ${p.name || p.device_id}`);
-  cloudState.pending = await cloud.pending().catch(() => []);
-  return { ok: true, pending: cloudState.pending };
-}
-
 /** 本机网卡地址变了：马上报给云端，不等半小时一轮的同步 */
 async function publishOwnAddress() {
   if (!node || !cloud?.ready || cloudSyncing) return;
@@ -733,7 +732,7 @@ async function refreshPeerBook({ force = false } = {}) {
 }
 
 let reconnecting = null;
-/** 换一把设备密钥，用原来的设备号重新领证书。已经入网的不用再等批准。 */
+/** 换一把设备密钥，用原来的设备号重新领证书。 */
 async function resetMesh() {
   if (!cloud?.ready) throw Object.assign(new Error('还没登录'), { status: 401 });
   const identity = require('./identity');
@@ -852,8 +851,7 @@ async function setCloud(ctx) {
   if (!ctx || !ctx.token || !ctx.serverUrl || !ctx.deviceId) {
     const had = !!cloud;
     cloud = null;
-    if (approvalTimer) { clearTimeout(approvalTimer); approvalTimer = null; }
-    Object.assign(cloudState, { awaitingApproval: false, pending: [] });
+    if (startRetryTimer) { clearTimeout(startRetryTimer); startRetryTimer = null; }
     if (node) node.opts.cloud = false;
     stopCloudSync();
     if (had && node && readConfig()?.cloud) {
@@ -893,15 +891,7 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
     if (cloud?.ready) {
       try {
         await ensureCloudCert();
-        cloudState.awaitingApproval = false;
       } catch (e) {
-        if (e.code === 'approval_pending') {
-          // 新设备：等一台已入网的设备批准，批准后自动入网
-          if (!cloudState.awaitingApproval) logLine('[mesh] 新设备，等我已入网的设备批准');
-          cloudState.awaitingApproval = true;
-          scheduleApprovalRetry();
-          return null;
-        }
         cloudState.error = e.message;
         logLine(`[mesh] 领设备证书失败：${e.message}`);
       }
@@ -910,7 +900,7 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
     if (!cfg.cert) {
       if (!cloudState.error) cloudState.error = '还没有设备证书：登录后自动领取';
       logLine(`[mesh] ${cloudState.error}`);
-      if (cloud?.ready) scheduleApprovalRetry();
+      if (cloud?.ready) scheduleStartRetry();
       return null;
     }
     
@@ -958,7 +948,7 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
       cloudState.error = e.message;
       try { await node?.stop(); } catch { /* 没开起来 */ }
       node = null;
-      if (cloud?.ready) scheduleApprovalRetry();
+      if (cloud?.ready) scheduleStartRetry();
       return null;
     }
     // 接着跟上次没做完的远端任务
@@ -1069,13 +1059,19 @@ function devicesView() {
   let diag = { official: null, peers: [] };
   try { diag = node.diagnose(); } catch { /* 老节点没有诊断 */ }
   const diagOf = (d) => diag.peers.find((p) => (p.device_id && p.device_id === d.device_id) || (p.endpoint_id && p.endpoint_id === d.endpoint_id)) || null;
-  const listed = node.directory.list().filter((d) => d.self || d.online || !d.lastSeen || now - d.lastSeen < STALE_MS);
+  const book = cloudBookLive ? new Set((cloudState.addressBook || []).map((d) => String(d.device_id))) : null;
+  const listed = node.directory.list().filter((d) => {
+    if (!(d.self || d.online || !d.lastSeen || now - d.lastSeen < STALE_MS)) return false;
+    if (book && !d.self && !book.has(String(d.device_id))) return false;
+    return true;
+  });
   const known = new Set(listed.map((d) => d.device_id));
   const knownEp = new Set(listed.map((d) => d.endpoint_id).filter(Boolean));
   return {
     enabled: true,
     ready: true,
     relay: node.relayInfo(),
+    addressBook: cloudBookLive ? (cloudState.addressBook || []).map((d) => String(d.device_id)) : null,
     official: diag.official ? { configured: diag.official.configured, connected: diag.official.connected } : null,
     // 地址簿里有、但从来没连上过的设备（还不在目录里）：给界面说明为什么没连上
     unreached: diag.peers
@@ -1629,7 +1625,6 @@ function getSelfSettings() {
   const cloudInfo = {
     connected: !!cloud?.ready, last_sync: cloudState.lastSync || null, error: cloudState.error || null, peers: cloudState.peers,
     address_book: cloudState.addressBook || [],
-    awaiting_approval: !!cloudState.awaitingApproval, pending: pendingDevices(),
   };
   // can_enable：登录了就能一键开（证书自动领）；没登录时要有手写的证书
   if (!c || !c.enabled) return { enabled: false, can_enable: !!cloud?.ready || !!c?.cert, cloud: cloudInfo };
@@ -1670,7 +1665,7 @@ async function updateSelfSettings(patch = {}) {
     writeConfig({ ...cur, enabled: patch.enabled });
     if (patch.enabled) {
       await startFromConfig({});
-      if (!node && !cloudState.awaitingApproval) throw Object.assign(new Error(cloudState.error || '设备网络没能启动，看一下日志'), { status: 500 });
+      if (!node) throw Object.assign(new Error(cloudState.error || '设备网络没能启动，看一下日志'), { status: 500 });
     } else {
       await stop();
     }
@@ -1829,7 +1824,7 @@ function resolveWorkspace(name) {
 
 module.exports = {
   setCloud, cloudStatus: () => ({ connected: !!cloud?.ready, ...cloudState }),
-  getSelfSettings, updateSelfSettings, addWorkspace, removeWorkspace, selfLoad, pendingDevices, decidePending,
+  getSelfSettings, updateSelfSettings, addWorkspace, removeWorkspace, selfLoad,
   canServeHires, hireViaMesh, hireGrant, settleHire,
   meshDirPath, workspaceConfig, isSelfDevice, findDevice, meshProviders, meshProviderLabel, meshFromLabel, meshPathOf,
   submitAgentTask,

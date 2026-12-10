@@ -11,7 +11,7 @@ import { useNavigate } from 'react-router-dom';
 import { formatDeviceTitle, deviceIdentityKey, mergeSameDevices } from '../lib/device-display';
 import { getUserDevices } from '../api/client';
 import { getReportedDeviceId } from '../hooks/useDeviceReporter';
-import { useMeshDevices, relayBadge, getSelfSettings } from '../api/meshDevices';
+import { useMeshDevices, relayBadge } from '../api/meshDevices';
 import { rpcOr } from '../api/rpc';
 
 /** 几行用量相加成一台（次数、Token、费用、分层、模型） */
@@ -466,15 +466,6 @@ export default function Dashboard() {
   const [myDevices, setMyDevices] = useState([]);
   // 改设备名称：选中一台设备后点「改名」；改完先在胶囊上显示，云端心跳到了再以云端为准
   const [nameOverride] = useState({});
-  // 有新设备想加入我的设备网络：盘点页提醒一句，去设置页批准
-  const [pendingJoin, setPendingJoin] = useState([]);
-  useEffect(() => {
-    let alive = true;
-    const load = () => Promise.resolve(getSelfSettings()).then((st) => { if (alive) setPendingJoin(st?.cloud?.pending || []); }).catch(() => {});
-    load();
-    const timer = setInterval(load, 30000);
-    return () => { alive = false; clearInterval(timer); };
-  }, []);
   const [devicesTick, setDevicesTick] = useState(0);
   const [showIdle, setShowIdle] = useState(false);
   const mesh = useMeshDevices();
@@ -765,13 +756,6 @@ export default function Dashboard() {
             </button>
           )}
         </div>
-        {/* 有新设备想加入：这里提醒一句，批准 / 拒绝在设置页 */}
-        {pendingJoin.length > 0 && (
-          <button type="button" onClick={() => navigate('/account', { state: { focus: 'devices' } })}
-            className="self-start text-left text-xs rounded-lg px-3 py-2 bg-amber-500/10 text-amber-800 dark:text-amber-200 hover:bg-amber-500/15">
-            {t('dashboard.pendingJoin', { name: pendingJoin.map((p) => p.name || p.device_id).join('、') })}
-          </button>
-        )}
       </div>
 
       {/* Summary cards — 5列 */}

@@ -326,6 +326,8 @@ class MeshNode extends EventEmitter {
     this.pending = new Map();      // req_id → 等对端响应
     this.serving = new Map();      // `${from}:${req_id}` → 本机正在处理
     this.knownPeers = new Map();   // 直连候选地址
+    this._bookReady = false;       // 云端地址簿拉到之后，只认这份名单里的设备
+    this._book = new Set();
     this.verifiedAddrs = [];       // 云端回拨验证过的本机地址
     this.relayStatus = null;       // 中继推来的状态
     this.seq = 0;
@@ -361,6 +363,7 @@ class MeshNode extends EventEmitter {
       isRevoked: (id) => this.revoked.has(id),
       selfUserId: String(this.opts.userId),
       relayEnabled: () => this.relayActive(),
+      allowDevice: (id) => this.allowedPeer(id),
       dumpFile: this.opts.relayDumpFile,
       log: this.log,
       self: {
@@ -550,7 +553,7 @@ class MeshNode extends EventEmitter {
     // 桌面版不能进入候选池
     if (this.relayActive() && !this.opts.isDesktop) cands.push({ device_id: this.deviceId, self: true, addrs: [] });
     for (const d of this.directory.list()) {
-      if (d.self || !d.online) continue;
+      if (d.self || !d.online || !this.allowedPeer(d.device_id)) continue;
       const r = d.descriptor?.relay;
       if (r?.enabled && Array.isArray(r.addrs) && r.addrs.length) cands.push({ device_id: d.device_id, addrs: r.addrs, verified: !!r.verified });
     }
@@ -780,8 +783,46 @@ class MeshNode extends EventEmitter {
   // ── 直连 ───────────────────────────────────────────────────────────────────
 
   /** 记下一个直连候选（配置、云端地址簿、局域网发现、对方描述里的地址），没连着就去连 */
+  /** 云端地址簿。null 表示还没拉到，先不拦。拉到之后，不在名单里的设备不连、不给它当中继。 */
+  setAddressBook(ids) {
+    if (ids == null) {
+      this._bookReady = false;
+      this._book = new Set();
+      return;
+    }
+    this._book = new Set((ids || []).map((id) => String(id || '')).filter(Boolean));
+    this._bookReady = true;
+    this._dropOutsideBook();
+    this._evaluateRelay().catch(() => {});
+  }
+
+  /** 本机，或地址簿还没到，或这份名单里有它 */
+  allowedPeer(id) {
+    if (!this._bookReady) return true;
+    if (!id || String(id) === String(this.deviceId)) return true;
+    return this._book.has(String(id));
+  }
+
+  _dropOutsideBook() {
+    if (!this._bookReady) return;
+    for (const [id, link] of [...this.links]) {
+      if (this.allowedPeer(id)) continue;
+      try { (link.terminate || link.close).call(link); } catch { /* 已经断了 */ }
+    }
+    for (const [id, conn] of [...this.inbound]) {
+      if (this.allowedPeer(id)) continue;
+      try { conn.ws.close(4003, 'not in address book'); } catch { /* 已经断了 */ }
+      this.inbound.delete(id);
+    }
+    for (const id of [...this.sessions.keys()]) {
+      if (!this.allowedPeer(id)) this.sessions.delete(id);
+    }
+    this.hub?.dropExcept?.(this._book, this.deviceId);
+  }
+
   ensurePeer(peer, source = 'config') {
     if (!peer || this.stopped) return;
+    if (peer.device_id && !this.allowedPeer(peer.device_id)) return;
     const key = peer.endpoint_id || peer.device_id || (peer.direct_addrs || []).join(',');
     if (!key || peer.endpoint_id === this.key?.endpointId || peer.device_id === this.deviceId) return;
     const known = this.knownPeers.get(key);
@@ -809,6 +850,7 @@ class MeshNode extends EventEmitter {
     let timer = null;
     const attempt = async () => {
       if (this.stopped) return;
+      if (entry.device_id && !this.allowedPeer(entry.device_id)) return;
       if (dialing) { pending = true; return; }
       if (timer) { clearTimeout(timer); timer = null; }
       dialing = true;
@@ -882,6 +924,10 @@ class MeshNode extends EventEmitter {
         const link = await this._dial(addr);
         const dev = link.info.device_id;
         entry.device_id = dev;
+        if (!this.allowedPeer(dev)) {
+          try { link.terminate(); } catch { /* 已经断了 */ }
+          return;
+        }
         if (await this._waitSession(dev, this.opts.handshakeTimeoutMs || HANDSHAKE_TIMEOUT_MS)) {
           entry.attempts[addr] = { ok: true, at: Date.now() };
           return;
@@ -989,6 +1035,10 @@ class MeshNode extends EventEmitter {
   }
 
   _onInbound(conn) {
+    if (!this.allowedPeer(conn.deviceId)) {
+      try { conn.ws.close(4003, 'not in address book'); } catch { /* 已经断了 */ }
+      return;
+    }
     this.inbound.set(conn.deviceId, conn);
     this._greet(conn.deviceId);
     // 这台连上来了：要是所有设备都有自己的路了，官方连接可以断开
@@ -1016,7 +1066,7 @@ class MeshNode extends EventEmitter {
       link.peers = new Set((msg.devices || []).map((d) => String(d.device_id)));
       if (link.direct && link.info?.device_id) link.peers.add(link.info.device_id);
       // 官方连接上的设备也打招呼：_route 先走直连和自己的中继，只有别的路都不通才用官方
-      for (const id of link.peers) this._greet(id);
+      for (const id of link.peers) if (this.allowedPeer(id)) this._greet(id);
       for (const d of this.directory.list()) if (!d.self) this._refreshOnline(d.device_id);
       return;
     }
@@ -1069,6 +1119,8 @@ class MeshNode extends EventEmitter {
    * @param {{ official?: boolean }} [opts] official=false：不算官方，判断还要不要留着官方连接时用
    */
   _route(id, opts = {}) {
+    // 不在云端地址簿里的，是别的账号。不直连，也不经别人的中继去找它。
+    if (!this.allowedPeer(id)) return null;
     const link = this.links.get(id);
     if (link && !link.closed) return { kind: 'direct', addr: link.addr, send: (data) => link.send(id, data), buffered: () => link.buffered, link };
     const conn = this.inbound.get(id);
@@ -1076,7 +1128,7 @@ class MeshNode extends EventEmitter {
       return { kind: 'direct', addr: conn.remote, send: (data) => this.hub.sendTo(String(this.opts.userId), id, data), buffered: () => conn.ws.bufferedAmount };
     }
     const up = this.uplink;
-    if (up && !up.closed && up.peers.has(id)) return { kind: 'relay', send: (data) => up.send(id, data), buffered: () => up.buffered, link: up };
+    if (up && !up.closed && this.allowedPeer(this.uplinkTarget) && up.peers.has(id)) return { kind: 'relay', send: (data) => up.send(id, data), buffered: () => up.buffered, link: up };
     const of = this.official;
     const viaOfficial = () => ((of && !of.closed && of.peers.has(id))
       ? { kind: 'relay', official: true, send: (data) => of.send(id, data), buffered: () => of.buffered, link: of }
@@ -1090,6 +1142,8 @@ class MeshNode extends EventEmitter {
     // 直连着的另一台设备开着中继、对方也连在它上面：经它转，不必绕官方
     for (const l of this.links.values()) {
       if (l === up || l.closed || !l.info?.relay || !l.peers.has(id)) continue;
+      // 中继必须是地址簿里的自己人。别的账号的设备不能拿来转。
+      if (!this.allowedPeer(l.info.device_id)) continue;
       return { kind: 'relay', send: (data) => l.send(id, data), buffered: () => l.buffered, link: l };
     }
     if (opts.official === false) return null;
@@ -1100,7 +1154,7 @@ class MeshNode extends EventEmitter {
 
   /** 有通路了：跟它握手、交换描述（只由 device_id 小的一方主动，免得两边同时发起） */
   _greet(id) {
-    if (!id || id === this.deviceId || this.sessions.get(id)?.ready) return;
+    if (!id || id === this.deviceId || !this.allowedPeer(id) || this.sessions.get(id)?.ready) return;
     if (this.deviceId < id || this.links.has(id)) this._ensureSession(id).catch(() => {});
   }
 

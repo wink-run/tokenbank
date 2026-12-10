@@ -42,10 +42,51 @@ export function useAccountToken() {
   return token;
 }
 
+/** 云端地址簿。ready 之前先不列别人，避免换了账号的设备闪一下。404 或拉失败则不拦。 */
+export function useCloudAddressBook(enabled) {
+  const [book, setBook] = useState({ ready: false, ids: null });
+  const load = React.useCallback(async () => {
+    if (!enabled) { setBook({ ready: true, ids: null }); return; }
+    const token = accountToken();
+    if (!token) { setBook({ ready: true, ids: null }); return; }
+    // 还没有名单时先别把别人画出来。已经有名单，或确认老服务端没有这个接口，就原地更新。
+    setBook((cur) => (cur.ids || (cur.ready && !cur.ids) ? cur : { ready: false, ids: null }));
+    try {
+      const r = await fetch(`${getServerUrl() || DEFAULT_TOKEN_SERVER_URL}/mesh/address-book`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (r.status === 404) { setBook({ ready: true, ids: null }); return; }
+      if (!r.ok) { setBook((cur) => ({ ready: true, ids: cur.ids })); return; }
+      const data = await r.json();
+      const ids = new Set((data?.devices || []).map((d) => String(d.device_id || '')).filter(Boolean));
+      setBook({ ready: true, ids });
+    } catch {
+      setBook((cur) => ({ ready: true, ids: cur.ids }));
+    }
+  }, [enabled]);
+  useEffect(() => {
+    load();
+    if (!enabled) return undefined;
+    const timer = setInterval(load, 30000);
+    return () => clearInterval(timer);
+  }, [load, enabled]);
+  return { ...book, refresh: load };
+}
+
+/** 在地址簿里，或地址簿还不可用。本机始终保留。 */
+export function listedInAddressBook(device, book) {
+  if (device?.self) return true;
+  if (!book?.ready) return false;
+  if (!book.ids) return true;
+  const id = String(device?.device_id || device?.id || '');
+  return !!id && book.ids.has(id);
+}
+
 /** 账号下的设备：报过管理口地址的能点一下直接连，其余标出为什么连不了。登录后自动拉，退出后清掉 */
 function MyDevices({ embedded, current }) {
   const { t } = useLang();
   const token = useAccountToken();
+  const book = useCloudAddressBook(!!token);
   const [devices, setDevices] = useState(null);
   const [busy, setBusy] = useState('');
   const [errId, setErrId] = useState('');
@@ -101,12 +142,13 @@ function MyDevices({ embedded, current }) {
 
   // 没登录：工作台引导页自己画登录引导，这里不占位
   if (!token) return null;
-  // 登录后先拉账号下的设备
-  if (devices === null) {
+  const shown = (devices || []).filter((d) => listedInAddressBook(d, book));
+  // 登录后先拉账号下的设备和地址簿。地址簿没回来之前不列，免得换绑的设备闪一下。
+  if (devices === null || !book.ready) {
     return <div className="text-[13px] text-zinc-500 dark:text-zinc-400">{t('mobile.backend.loadingDevices')}</div>;
   }
   // 账号下还没有能连的设备：告诉用户去自己的电脑/服务器装后端
-  if (!devices.length) {
+  if (!shown.length) {
     const site = String(getServerUrl() || DEFAULT_TOKEN_SERVER_URL).replace(/\/+$/, '');
     return (
       <div className="flex flex-col gap-1.5">
@@ -123,7 +165,7 @@ function MyDevices({ embedded, current }) {
     <div className="flex flex-col gap-1.5">
       <div className="text-[12px] text-zinc-500 dark:text-zinc-400">{t('mobile.backend.myDevices')}</div>
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 overflow-hidden divide-y divide-black/5 dark:divide-white/10">
-        {devices.map((d) => {
+        {shown.map((d) => {
           const canConnect = d.admin_urls.length > 0;
           const inUse = !!current && d.admin_urls.some((u) => normalizeBackendUrl(u) === current);
           const detail = canConnect ? hostOf(d.admin_urls[0])

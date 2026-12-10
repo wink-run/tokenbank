@@ -71,6 +71,12 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
   if (mesh.loading) return <DeviceConnectionMapLoading />;
   const meshOthers = mesh.others || [];
   const self = mesh.self;
+  // 云端地址簿拉到之后，只画名单里的。换了账号的设备即使 mesh 还连着，也不出现在图上。
+  const book = Array.isArray(mesh.addressBook) ? new Set(mesh.addressBook.map((id) => String(id))) : null;
+  const inBook = (ids) => {
+    if (!book) return true;
+    return (Array.isArray(ids) ? ids : [ids]).filter(Boolean).some((id) => book.has(String(id)));
+  };
 
   // 认这台电脑：先按设备号（isSelf），认不出时按设备网络里本机的名字
   const selfNames = new Set([self?.label, self?.name, ...(self?.aliases || [])].filter(Boolean).map(norm));
@@ -102,7 +108,7 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
     return (a.last_seen_sec_ago ?? 1e12) <= (b.last_seen_sec_ago ?? 1e12) ? a : b;
   };
   const used = new Set();
-  const rows = devices.filter((d) => !isMe(d) && !isNamelessCliName(titleOf(d)) && !isNamelessCliName(d.name)).map((d) => {
+  const rows = devices.filter((d) => !isMe(d) && !isNamelessCliName(titleOf(d)) && !isNamelessCliName(d.name) && inBook(d.device_ids?.length ? d.device_ids : [d.device_id])).map((d) => {
     let m = null;
     for (const peer of meshOthers) {
       if (!sameMachine(d, peer)) continue;
@@ -111,9 +117,9 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
     }
     return { key: d.device_id, device: d, title: titleOf(d), online: !!d.online || !!m?.online, m };
   });
-  // 设备网络里有、账号列表里还没有的（还没同步上来）也画上。已经认成同一台的并进去，不另画一行。
+  // 设备网络里有、账号列表里还没有的，只有地址簿里有才画。不在地址簿里的是别的账号。
   for (const m of meshOthers) {
-    if (used.has(m.device_id) || selfIds.has(String(m.device_id))) continue;
+    if (used.has(m.device_id) || selfIds.has(String(m.device_id)) || !inBook(m.device_id)) continue;
     const title = m.label || m.name || m.device_id;
     if (isNamelessCliName(title) || isNamelessCliName(m.name) || isNamelessCliName(m.label)) continue;
     const key = machineKey(title, m.platform, m.device_id);

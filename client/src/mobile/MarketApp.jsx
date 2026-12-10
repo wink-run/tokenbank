@@ -11,7 +11,7 @@ import Login from '../pages/Login';
 import { listCommunityAgents, listPublicCommunityAgents, listJoinedCircles } from '../api/client';
 import { getServerUrl, DEFAULT_TOKEN_SERVER_URL } from '../config';
 import { getBackendUrl, setBackendUrl, markOnboarded, reloadApp } from '../platform/native';
-import BackendSettings from './BackendSettings';
+import BackendSettings, { useCloudAddressBook, listedInAddressBook } from './BackendSettings';
 import useEdgeSwipeBack, { usePushAnimation } from './useEdgeSwipeBack';
 import { useMeshDevices, withMeshAgents, deviceLabel } from '../api/meshDevices';
 import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
@@ -540,7 +540,10 @@ function Me() {
   const mesh = useMeshDevices({ intervalMs: 30000 });
   // 连着后端用后端的设备网络（带连接方式、延迟）；没连就用账号下的设备列表
   const cloud = useAccountDevices(!!user && !backend);
-  const devList = backend ? (mesh.enabled ? mesh.devices : []) : cloud.devices;
+  // 云端地址簿为准。mesh 目录会把换了账号的设备再留很久，不在地址簿里的不列。
+  const book = useCloudAddressBook(!!user);
+  const rawDevices = backend ? (mesh.enabled ? mesh.devices : []) : cloud.devices;
+  const devList = rawDevices.filter((d) => listedInAddressBook(d, book));
   const [devicesOpen, setDevicesOpen] = useState(false);
   const version = useAppVersion();
   const server = getServerUrl() || DEFAULT_TOKEN_SERVER_URL;
@@ -560,7 +563,7 @@ function Me() {
     const msg = await shareInvite({ link: inviteLink(server, user?.referral_code), code: user?.referral_code, t });
     if (msg) { setInviteMsg(msg); setTimeout(() => setInviteMsg(''), 2000); }
   };
-  const onRefresh = () => Promise.all([refreshUser?.().catch(() => {}), !user ? null : backend ? mesh.refresh() : cloud.refresh()]);
+  const onRefresh = () => Promise.all([refreshUser?.().catch(() => {}), book.refresh(), !user ? null : backend ? mesh.refresh() : cloud.refresh()]);
   return (
     <TabScreen title={t('mobile.me.title')} onRefresh={onRefresh}>
         <div className="flex items-center gap-3 rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 p-3">

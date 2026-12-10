@@ -4594,7 +4594,7 @@ function handleRequest(req, res) {
   }
 
   // 本机设置（盘点页选中本机）：接活、开放模型、工作区。只在本机改，不走设备网络；要网关 Key 或智能体 Key
-  if (cleanPath === '/v1/devices/self/settings' || cleanPath.startsWith('/v1/devices/self/workspaces') || cleanPath.startsWith('/v1/devices/pending') || cleanPath === '/v1/devices/reconnect' || cleanPath === '/v1/devices/reset' || cleanPath === '/v1/devices/cleanup') {
+  if (cleanPath === '/v1/devices/self/settings' || cleanPath.startsWith('/v1/devices/self/workspaces') || cleanPath === '/v1/devices/reconnect' || cleanPath === '/v1/devices/reset' || cleanPath === '/v1/devices/cleanup') {
     const meshGlue = require('./mesh/glue');
     const authRaw = String(req.headers['authorization'] || req.headers['x-api-key'] || '');
     const key = authRaw.startsWith('Bearer ') ? authRaw.slice(7).trim() : authRaw.trim();
@@ -4612,13 +4612,9 @@ function handleRequest(req, res) {
         if (cleanPath === '/v1/devices/self/settings' && method === 'GET') return reply(200, meshGlue.getSelfSettings());
         if (cleanPath === '/v1/devices/self/settings' && method === 'PUT') return reply(200, await meshGlue.updateSelfSettings(body));
         if (wsMatch && !wsMatch[1] && method === 'POST') return reply(200, await meshGlue.addWorkspace(body));
-        // 新设备入网：本机（已入网）批准或拒绝
         if (cleanPath === '/v1/devices/reconnect' && method === 'POST') return reply(200, await meshGlue.reconnectNow());
         if (cleanPath === '/v1/devices/reset' && method === 'POST') return reply(200, await meshGlue.resetMesh());
         if (cleanPath === '/v1/devices/cleanup' && method === 'POST') return reply(200, await meshGlue.cleanupDevices());
-        if (cleanPath === '/v1/devices/pending' && method === 'GET') return reply(200, { data: meshGlue.pendingDevices() });
-        const pendMatch = cleanPath.match(/^\/v1\/devices\/pending\/([^/]+)$/);
-        if (pendMatch && method === 'POST') return reply(200, await meshGlue.decidePending(decodeURIComponent(pendMatch[1]), body?.approve !== false));
         if (wsMatch && wsMatch[1] && method === 'DELETE') return reply(200, await meshGlue.removeWorkspace(decodeURIComponent(wsMatch[1])));
         reply(404, { error: { message: 'not_found' } });
       } catch (e) {
@@ -4676,7 +4672,7 @@ function handleRequest(req, res) {
   if (method === 'GET' && cleanPath === '/v1/devices') {
     const view = require('./mesh/glue').devicesView();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ object: 'list', enabled: view.enabled, ready: view.ready !== false, error: view.error || '', relay: view.relay || null, official: view.official || null, unreached: view.unreached || [], data: view.devices }));
+    res.end(JSON.stringify({ object: 'list', enabled: view.enabled, ready: view.ready !== false, error: view.error || '', relay: view.relay || null, official: view.official || null, address_book: view.addressBook ?? null, unreached: view.unreached || [], data: view.devices }));
     return;
   }
 

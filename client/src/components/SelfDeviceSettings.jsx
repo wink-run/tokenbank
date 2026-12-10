@@ -1,10 +1,10 @@
-// 设置页「我的设备」里的本机设置：批准新设备、中转、工作区（名字 → 本机目录）。
+// 设置页「我的设备」里的本机设置：中转、工作区（名字 → 本机目录）。
 // 其他设备派来的活默认就接，同时最多 5 个。跑在这台电脑上的模型默认共享。都没有单独开关。
 // 只在本机改；其他设备只看到工作区的名字，看不到路径。
 import React, { useCallback, useEffect, useState } from 'react';
 import { useLang } from '../store/lang';
 import { useAuth } from '../store';
-import { getSelfSettings, updateSelfSettings, removeWorkspace, useMeshDevices, decidePendingDevice } from '../api/meshDevices';
+import { getSelfSettings, updateSelfSettings, removeWorkspace, useMeshDevices } from '../api/meshDevices';
 
 function Toggle({ on, disabled, onChange, label, hint }) {
   return (
@@ -164,22 +164,8 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
   const known = new Set(workspaces.map((w) => w.path));
   const recent = (s.recent || []).filter((p) => !known.has(p) && !workspaces.some((w) => p.endsWith(w.path.replace(/^~/, ''))));
 
-  const pending = cloud.pending || [];
   return (
     <div className="flex flex-col gap-2">
-      {cloud.awaiting_approval && (
-        <p className="m-0 text-xs text-amber-700 dark:text-amber-300">{t('mesh.approval.waiting')}</p>
-      )}
-      {pending.map((p) => (
-        <div key={p.device_id} className="flex flex-wrap items-center gap-2 text-xs rounded-lg px-3 py-2 bg-amber-500/10 text-amber-800 dark:text-amber-200 max-w-2xl">
-          <span>{t('mesh.approval.request', { name: p.name || p.device_id })}</span>
-          <button type="button" disabled={busy} onClick={() => run(async () => { await decidePendingDevice(p.device_id, true); return getSelfSettings(); })}
-            className="min-h-[24px] px-2.5 rounded-md font-medium bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-60">{t('mesh.approval.approve')}</button>
-          <button type="button" disabled={busy} onClick={() => run(async () => { await decidePendingDevice(p.device_id, false); return getSelfSettings(); })}
-            className="min-h-[24px] px-2 text-zinc-500 hover:text-red-500">{t('mesh.approval.reject')}</button>
-          <span className="basis-full text-[11px] opacity-70">{t('mesh.approval.hint')}</span>
-        </div>
-      ))}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Toggle on disabled={busy} label={t('mesh.settings.network')} hint={t('mesh.settings.networkHint')}
           onChange={() => run(() => updateSelfSettings({ enabled: false }))} />

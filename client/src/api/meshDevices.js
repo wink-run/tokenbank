@@ -41,6 +41,8 @@ export async function fetchDevices() {
       relay: json?.relay || null,
       // 连不上时的诊断：官方中继的情况、地址簿里还没连上过的设备各试过什么
       official: json?.official || null,
+      // null：云端地址簿还没拉到，连接图先按账号设备画。数组：只画这份名单里的。
+      addressBook: Array.isArray(json?.address_book) ? json.address_book.map((id) => String(id)) : null,
       unreached: Array.isArray(json?.unreached) ? json.unreached : [],
     };
   } catch {
@@ -50,7 +52,7 @@ export async function fetchDevices() {
 
 // 几个页面同时用：共享一份，10 秒刷新一次
 // loaded：第一次 /devices 回来之前是 false，拓扑图用它显示加载，后台刷新不再变回 false
-let cache = { enabled: false, ready: false, error: '', devices: [], relay: null, official: null, unreached: [], loaded: false };
+let cache = { enabled: false, ready: false, error: '', devices: [], relay: null, official: null, addressBook: null, unreached: [], loaded: false };
 let loadedAt = 0;
 let inflight = null;
 const listeners = new Set();
@@ -93,6 +95,7 @@ export function useMeshDevices({ intervalMs = 10000 } = {}) {
     others: devices.filter((d) => !d.self),
     relay: state.relay || null,
     official: state.official || null,
+    addressBook: state.addressBook ?? null,
     unreached: state.unreached || [],
     loading: !state.loaded,
     refresh,
@@ -190,11 +193,6 @@ export function resetMesh() {
 /** 删掉同一台电脑的重复设备号 */
 export function cleanupMesh() {
   return gatewayJson('POST', '/devices/cleanup', {});
-}
-
-/** 批准 / 拒绝一台等入网的新设备（本机要已入网） */
-export function decidePendingDevice(deviceId, approve) {
-  return gatewayJson('POST', `/devices/pending/${encodeURIComponent(deviceId)}`, { approve: !!approve }).finally(() => load(true));
 }
 
 /**

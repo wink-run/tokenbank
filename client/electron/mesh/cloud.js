@@ -202,14 +202,6 @@ class MeshCloud {
   }
 
   cancelHire(taskId) { return this.call('POST', `/mesh/hire/${encodeURIComponent(taskId)}/cancel`, {}); }
-
-  /** 等批准的新设备 */
-  async pending() { return (await this.call('GET', '/mesh/pending')).pending || []; }
-
-  /** 本机（已入网）批准 / 拒绝一台新设备；sig 是本机设备密钥签的 `tb-mesh-approve|<新设备>|<它的 endpoint_id>|approve|reject` */
-  decide({ deviceId, approve, sig }) {
-    return this.call('POST', '/mesh/approve', { device_id: deviceId, approver_device_id: this.deviceId, approve: !!approve, sig });
-  }
 }
 
 /**
