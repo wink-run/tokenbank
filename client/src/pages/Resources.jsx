@@ -1988,7 +1988,11 @@ export default function Resources() {
     setBusy(resourceId);
     setError('');
     try {
-      const r = await projectWithGuard({ resourceId, agentIds: [agentId] }, { t, name: target?.display_name || target?.name });
+      // 技能：只放进勾上的智能体，没勾的记下来，启动时不会再自动补进去
+      const r = await projectWithGuard(
+        { resourceId, agentIds: [agentId], ...(target?.type === 'skill' ? { selective: true } : {}) },
+        { t, name: target?.display_name || target?.name },
+      );
       if (r.canceled) return;
       if (!r.success) { setError(r.error || t('resources.projectFailed')); return; }
       if (r.resource) applyResourcePatch(resourceId, r.resource);
@@ -2334,7 +2338,7 @@ export default function Resources() {
     }
   }
 
-  // ── 技能：用户只管开和关，放进哪些应用由 Token Bank 自动维护 ─────────────────
+  // ── 技能：下拉勾选在哪些智能体里可见；「启用」仍是一次放进所有支持技能的应用 ──
   /** 启用：放进所有支持技能的已装应用（高风险的会先弹确认） */
   async function enableSkill(resourceId) {
     const r = resourcesById.get(resourceId) || resources.find((x) => x.id === resourceId);
@@ -2944,6 +2948,16 @@ export default function Resources() {
    * excluded 你撤下过的 / clashing 那个应用里已有同名的 / pending 还没补上 / waiting 高风险等你确认
    */
   /** 技能在哪些应用里：只算 Token Bank 纳管的应用（和工具页一致；没纳管的目录里有同名技能不算） */
+  /** 勾选可见智能体时用已纳管记录（扫描行自己不一定带 projections） */
+  function skillToggleResource(li) {
+    if (!li?.resourceId) return null;
+    const managed = resourcesById.get(li.resourceId);
+    if (managed) return managed;
+    const projections = li.item?.projections
+      || (li.apps || []).map((a) => ({ agentId: a.id, label: a.label }));
+    return { id: li.resourceId, type: 'skill', projections };
+  }
+
   function skillAppsOf(li) {
     const managed = new Set((agents || []).map((a) => a.id));
     return (li.apps || []).filter((a) => managed.has(a.id));
@@ -2956,22 +2970,31 @@ export default function Resources() {
     const skillApps = (agents || []).filter((a) => a && a.id);
     // 只认 Token Bank 纳管的应用：没纳管的（比如残留的 openclaw 记录）不算
     const managed = new Set(skillApps.map((a) => a.id));
-    const excluded = (Array.isArray(r.metadata?.excluded_agents) ? r.metadata.excluded_agents : []).filter((id) => managed.has(id) && !inApps.has(id));
+    const pickedList = Array.isArray(r.metadata?.picked_agents) ? r.metadata.picked_agents : null;
+    const excludedIds = (Array.isArray(r.metadata?.excluded_agents) ? r.metadata.excluded_agents : []).filter((id) => managed.has(id) && !inApps.has(id));
+    // 勾选过可见范围时，没选的已在下拉里，不必再列成「移除过」
+    const excluded = pickedList ? [] : excludedIds;
     const risky = (assetFlags[li.resourceId] || {}).security === 'high';
-    const missing = enabled ? skillApps.filter((a) => !inApps.has(a.id) && !excluded.includes(a.id)) : [];
+    const missing = enabled ? skillApps.filter((a) => {
+      if (inApps.has(a.id) || excludedIds.includes(a.id)) return false;
+      // 用户勾选的名单之外，不会自动补，也不算「还没放进」
+      if (pickedList && !pickedList.includes(a.id)) return false;
+      return true;
+    }) : [];
     const conflictIds = new Set(Array.isArray(r.metadata?.auto_conflict_agents) ? r.metadata.auto_conflict_agents : []);
     const waiting = risky ? missing : [];
     const notYet = risky ? [] : missing;
     const clashing = notYet.filter((a) => conflictIds.has(a.id));
     const pending = notYet.filter((a) => !conflictIds.has(a.id));
     const names = [...excluded.map(appLabelOf), ...missing.map((a) => a.label || appLabelOf(a.id))];
-    return { enabled, excluded, waiting, clashing, pending, names };
+    return { enabled, excluded, waiting, clashing, pending, names, picked: !!pickedList };
   }
 
   function renderSkillPlacement(li) {
-    const { enabled, excluded, waiting, clashing, pending } = skillGaps(li);
+    const { enabled, excluded, waiting, clashing, pending, picked } = skillGaps(li);
     const busyHere = !!busy && busy !== li.resourceId;
-    const none = enabled && !excluded.length && !waiting.length && !clashing.length && !pending.length;
+    // 勾选过可见范围时不说「所有应用都能用」，范围以下拉勾选为准
+    const none = enabled && !picked && !excluded.length && !waiting.length && !clashing.length && !pending.length;
     return (
       <div className="space-y-2">
         {none && <p className="m-0 text-[11px] text-zinc-600 dark:text-zinc-300">{t('resources.skill.everywhere')}</p>}
@@ -3470,7 +3493,9 @@ export default function Resources() {
     // 提示词：接了 Token Bank 的应用都能用，不按应用分
     if (type === 'prompt') return null;
     if (type === 'skill' && li) {
-      // 一个图标都没有就是停用，不再另写「停用」
+      // 和智能体模板同一套：图标后面一个按钮，点开勾选在哪些智能体里可见
+      const res = skillToggleResource(li);
+      if (res) return renderVisibleToggles(res);
       return <AppIconStack apps={skillGaps(li).enabled ? skillAppsOf(li) : []} emptyLabel="—" />;
     }
     if (type === 'assistant' && li?.resourceId) return renderVisibleToggles(li.item);
@@ -3668,19 +3693,10 @@ export default function Resources() {
             {li.type === 'prompt' ? (
               <p className="m-0 text-[11px] text-zinc-500 dark:text-zinc-400">{t('resources.prompt.everywhere')}</p>
             ) : li.type === 'skill' && li.resourceId ? (
-              // 技能：先列在哪些应用里（点 × 撤下，只算纳管的应用），再写没放进去的（为什么、怎么处理）和启用 / 停用
+              // 技能：勾选在哪些智能体里可见；下面保留没放进去的原因，以及一次启用到全部
               <>
-                {skillAppsOf(li).length > 0 && (
-                  <div className="space-y-1">
-                    <p className="m-0 text-[11px] text-zinc-500 dark:text-zinc-400">{t('resources.skill.inAppsTitle')}</p>
-                    {renderProjections({
-                      id: li.resourceId,
-                      type: li.type,
-                      projections: (it.projections || []).filter((p) => (agents || []).some((a) => a.id === p.agentId)),
-                      authorityPath: li.kind === 'discovered' ? it.authorityPath : (it.authorityPath || li.path),
-                    })}
-                  </div>
-                )}
+                {renderVisibleToggles(skillToggleResource(li))}
+                <p className="m-0 text-[10px] text-zinc-400">{t('resources.skill.pickHint')}</p>
                 {renderSkillPlacement(li)}
               </>
             ) : li.type === 'assistant' && li.resourceId ? (

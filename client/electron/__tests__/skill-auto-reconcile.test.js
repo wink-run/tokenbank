@@ -12,6 +12,8 @@ const SKILLS = [
   { id: 's-risky', type: 'skill', name: 'curl-bash', metadata: {}, projections: [{ agentId: 'claude-code' }] },
   { id: 's-excl', type: 'skill', name: 'git-commit', metadata: { excluded_agents: ['codex'] }, projections: [{ agentId: 'claude-code' }] },
   { id: 's-conflict', type: 'skill', name: 'pdf', metadata: {}, projections: [{ agentId: 'claude-code' }] },
+  // 用户勾选过只给 Claude Code：不要再补到其它应用
+  { id: 's-picked', type: 'skill', name: 'papercraft', metadata: { picked_agents: ['claude-code'] }, projections: [{ agentId: 'claude-code' }] },
 ];
 
 function withStubs(fn) {
@@ -40,6 +42,7 @@ test('启用的技能补到所有支持技能的已装应用；没启用的、�
     assert.equal(byId['s-risky'], undefined);
     assert.deepEqual(r.skippedRisky, ['s-risky']);
     assert.deepEqual(byId['s-excl'], ['cursor'], '用户从 codex 撤下过：不放回去');
+    assert.equal(byId['s-picked'], undefined, '用户勾选过可见智能体：没勾的不自动补');
     assert.ok(projected.every((p) => p.auto === true), '自动补的不清用户的排除记录');
     assert.ok(!r.added.some((x) => x.resourceId === 's-conflict' && x.agentId === 'codex'), '同名冲突没补上');
     assert.deepEqual(projected.meta['s-conflict.auto_conflict_agents'], ['codex'], '冲突记下来，资产页写明原因');

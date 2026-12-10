@@ -1629,6 +1629,29 @@ class ResourceManager {
       hint += `⚠️ ${conflicts.length} 处目标已存在同名的其他目录，为防误删未覆盖（${labels}）。确认可覆盖后可选「强制投射」。`;
     }
 
+    // 用户在资产页勾选「只给这些智能体」：记下允许名单，没勾的排除。
+    // 否则只要还在任意一个应用里，下次自动补齐会把没选的也放进去。
+    if (resource.type === 'skill' && !options.auto) {
+      const hostable = [...allowed].filter((id) => getAgentTarget(id));
+      const landed = new Set((resource.projections || []).map((p) => p.agentId || p.agent_id).filter(Boolean));
+      for (const one of results) {
+        if (one.resourceId !== resourceId) continue;
+        if (one.projectionType && one.projectionType !== 'conflict') landed.add(one.agentId);
+      }
+      if (options.selective && landed.size) {
+        this._setSkillMeta(resourceId, 'picked_agents', [...landed]);
+        const drop = hostable.filter((id) => !landed.has(id));
+        if (drop.length) this._setSkillExcluded(resourceId, drop, true);
+      } else if (!options.selective && hostable.length && hostable.every((id) => ids.includes(id))) {
+        // 一次启用到所有支持技能的应用：恢复「新装的应用也自动放进去」
+        this._setSkillMeta(resourceId, 'picked_agents', []);
+      } else if (!options.selective && Array.isArray(resource.metadata?.picked_agents)) {
+        const next = new Set(resource.metadata.picked_agents);
+        for (const id of landed) next.add(id);
+        this._setSkillMeta(resourceId, 'picked_agents', [...next]);
+      }
+    }
+
     return {
       success: true,
       resource: this.getResource(resourceId),
@@ -1714,7 +1737,14 @@ class ResourceManager {
     const resource = this.getResource(row.resource_id);
     if (resource) unprojectResource(resource, row.agent_id, row.projection_type, row.target_path);
     db.prepare('DELETE FROM resource_projections WHERE id = ?').run(row.id);
-    if (byUser && resource?.type === 'skill') this._setSkillExcluded(row.resource_id, [row.agent_id], true);
+    if (byUser && resource?.type === 'skill') {
+      this._setSkillExcluded(row.resource_id, [row.agent_id], true);
+      // 用户亲手收窄可见范围：只留还在的智能体，新装的应用不再自动放进去
+      const still = (resource.projections || [])
+        .map((p) => p.agentId || p.agent_id)
+        .filter((id) => id && id !== row.agent_id);
+      this._setSkillMeta(row.resource_id, 'picked_agents', [...new Set(still)]);
+    }
 
     if (resource?.type === 'assistant') {
       this._syncAssistantRuntimeFromProjections(row.resource_id);
@@ -1945,7 +1975,8 @@ class ResourceManager {
   }
 
   /**
-   * 启用的技能（至少在一个应用里）自动出现在所有支持技能的已装应用里：用户只管技能开没开，不管投射。
+   * 启用的技能（至少在一个应用里）自动出现在所有支持技能的已装应用里。
+   * 用户在资产页勾选过可见智能体（metadata.picked_agents）时，只补名单里的。
    * 跳过：高风险的（要用户确认才投）、用户从那个应用撤下过的、那个应用里已有同名技能的（不覆盖用户自己的）。
    * 启动时跑一次（也补齐以前只投了部分应用的），新纳管一个应用时再跑。
    * @param {{ securityGate?: (resource) => object|null }} opts
@@ -1966,7 +1997,9 @@ class ResourceManager {
       const have = new Set((skill.projections || []).map((p) => p.agentId || p.agent_id).filter(Boolean));
       if (!have.size) continue;   // 没启用（一个应用都没有）
       const excluded = new Set(Array.isArray(skill.metadata?.excluded_agents) ? skill.metadata.excluded_agents : []);
-      const missing = targets.filter((id) => !have.has(id) && !excluded.has(id));
+      // picked_agents 有值 = 用户勾选过可见智能体，只补名单里的，不扩散到全部应用
+      const picked = Array.isArray(skill.metadata?.picked_agents) ? new Set(skill.metadata.picked_agents) : null;
+      const missing = targets.filter((id) => !have.has(id) && !excluded.has(id) && (!picked || picked.has(id)));
       if (!missing.length) continue;
       let risky = null;
       try { risky = gate(this.getResource(skill.id)); } catch { risky = null; }

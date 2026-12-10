@@ -334,7 +334,7 @@ function registerResourceHandlers() {
     }
   });
 
-  ipcMain.handle('resource:project', async (_event, { resourceId, agentIds, scope, force, allowRisky } = {}) => {
+  ipcMain.handle('resource:project', async (_event, { resourceId, agentIds, scope, force, allowRisky, selective } = {}) => {
     try {
       resourceManager.init();
       // 看护安全巡检：高风险技能（下载即执行、外发密钥等）投射前要用户确认一次
@@ -344,7 +344,8 @@ function registerResourceHandlers() {
           if (risk) return { success: false, error: 'security-risk', securityFindings: risk.findings };
         } catch (e) { console.warn('[guardian] security gate:', e.message); }
       }
-      const result = resourceManager.projectToAgents(resourceId, agentIds, scope || 'global', { force: !!force });
+      // selective：资产页勾选单个智能体，没勾的不再被自动补齐放进去
+      const result = resourceManager.projectToAgents(resourceId, agentIds, scope || 'global', { force: !!force, selective: !!selective });
       return result;
     } catch (error) {
       console.error('[IPC] resource:project error:', error);
