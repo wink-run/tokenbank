@@ -731,6 +731,8 @@ function DevicesSection() {
   const mesh = useMeshDevices();
 
   useEffect(() => {
+    // 没开个人设备网络：不画拓扑，也不用来刷新名单。
+    if (!mesh.loading && !mesh.enabled) return undefined;
     let alive = true;
     const load = () => {
       getUserDevices()
@@ -753,7 +755,7 @@ function DevicesSection() {
     // 心跳会改写机器名和系统版本，稍后再拉一次，避免停在旧的 CLI / 10.15.7
     const timer = setTimeout(load, 2500);
     return () => { alive = false; clearTimeout(timer); };
-  }, [tick]);
+  }, [tick, mesh.enabled, mesh.loading]);
 
   async function saveRename(e) {
     e.preventDefault();
@@ -810,14 +812,12 @@ function DevicesSection() {
         <p className="m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t('profile.thisDeviceSettings')}</p>
         <SelfDeviceSettings reloadToken={tick} />
       </div>
-      {/* 账号设备还在拉：连接图的位置先显示加载，避免空白一下再冒出来 */}
-      {devices === null && (
+      {/* 个人设备网络关着：云端已去掉这台，这里不画拓扑 */}
+      {(!mesh.loading && !mesh.enabled) ? null : devices === null ? (
         <div className="tb-soft-tile rounded-xl px-3 py-3">
           <DeviceConnectionMapLoading />
         </div>
-      )}
-      {/* 我的设备和它们现在怎么连：一张图，不另外列表（卡片上改名 / 移除） */}
-      {devices && devices.length > 0 && (
+      ) : devices && devices.length > 0 ? (
         <div className="tb-soft-tile rounded-xl px-3 py-3 space-y-2 min-w-0 overflow-x-hidden">
           <DeviceConnectionMap
             devices={devices}
@@ -858,7 +858,7 @@ function DevicesSection() {
             </form>
           )}
         </div>
-      )}
+      ) : null}
     </section>
   );
 }

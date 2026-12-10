@@ -940,6 +940,11 @@ async function setCloud(ctx) {
   cloudState.lastSync = 0;
   if (node && typeof node.setAddressBook === 'function') node.setAddressBook(null);
   cloud = new MeshCloud(ctx);
+  // 没加入个人设备网络：这台不留在账号里，也不拉地址簿、不入网。
+  if (!readConfig()?.enabled) {
+    await leaveUserDevice();
+    return;
+  }
   // 地址簿不等节点和官方中继。图要先看到这份名单再画。
   syncAddressBook().catch(() => {});
   if (node) node.opts.cloud = true;
@@ -1686,6 +1691,57 @@ function meshOff() {
   return Object.assign(new Error('设备网络没有开启'), { status: 503 });
 }
 
+// 关掉网络时正在进行的「从账号删除」作废，避免和紧接着的重新登记打架
+let leaveGeneration = 0;
+
+/** 打开个人设备网络：先把这台登记到当前账号，再领证书入网。 */
+async function registerWithAccount() {
+  leaveGeneration += 1;
+  if (!cloud?.ready) return;
+  let version = '';
+  try { version = require('../../package.json').version || ''; } catch { /* 没有版本号也登记 */ }
+  try {
+    const row = await cloud.registerDevice({ name: selfName(), platform: reportedPlatform(), version });
+    const id = String(row?.id || '').trim();
+    if (id && id !== cloud.deviceId) {
+      cloud.deviceId = id;
+      try { require('../../shared/device-id').writeDeviceId(id, 'desktop'); } catch { /* 写不了就先用云端这次返回的号 */ }
+    }
+  } catch (e) {
+    logLine(`[mesh] 登记到账号失败：${e.message}`);
+  }
+}
+
+/** 关掉个人设备网络：云端删掉这台，本地证书作废。下次打开会重新登记、重新领证书。 */
+async function leaveUserDevice() {
+  const gen = leaveGeneration;
+  if (readConfig()?.enabled) return;
+  if (!cloud?.ready || !cloud.deviceId) return;
+  try {
+    await cloud.removeDevice();
+  } catch (e) {
+    logLine(`[mesh] 从账号去掉这台设备失败：${e.message}`);
+  }
+  // 删除请求还在飞的时候用户又打开了：把这台登记回去。
+  if (readConfig()?.enabled) {
+    await registerWithAccount();
+    return;
+  }
+  if (gen !== leaveGeneration) return;
+  cloudBookLive = false;
+  cloudBookAbsent = false;
+  cloudState.addressBook = [];
+  cloudState.peers = 0;
+  cloudState.lastSync = 0;
+  const cur = readConfig();
+  // 只作废云端发的证书。手写的开发证书留着。
+  if (cur?.cert && cur.cloud) {
+    const next = { ...cur };
+    delete next.cert;
+    writeConfig(next);
+  }
+}
+
 /** 最近用过的目录（智能体任务的工作目录），给「从最近项目添加」用 */
 function recentDirs(limit = 10) {
   const out = [];
@@ -1751,10 +1807,18 @@ async function updateSelfSettings(patch = {}) {
     }
     writeConfig({ ...cur, enabled: patch.enabled });
     if (patch.enabled) {
+      // 先登记到账号。上次关掉时证书已作废，这里强制重领再入网。
+      await registerWithAccount();
+      try { await ensureCloudCert({ force: true }); } catch (e) {
+        cloudState.error = e.message;
+        logLine(`[mesh] 领设备证书失败：${e.message}`);
+      }
       await startFromConfig({});
       if (!node) throw Object.assign(new Error(cloudState.error || '设备网络没能启动，看一下日志'), { status: 500 });
     } else {
       await stop();
+      // 断开之后从账号删掉这台，页面不再画拓扑。
+      await leaveUserDevice();
     }
     const { enabled: _e, ...rest } = patch;
     if (!Object.keys(rest).length) return getSelfSettings();

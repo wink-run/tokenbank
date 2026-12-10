@@ -6,6 +6,7 @@ import { useLang } from '../store/lang';
 import { useAuth } from '../store';
 import { getSelfSettings, updateSelfSettings, removeWorkspace, reloadAddressBook, useMeshDevices } from '../api/meshDevices';
 import { deleteDevice } from '../api/client';
+import { setDeviceReporting } from '../hooks/useDeviceReporter';
 
 function Toggle({ on, disabled, onChange, label, hint }) {
   return (
@@ -165,7 +166,12 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
     return (
       <div className="flex flex-wrap items-center gap-2">
         <Toggle on={false} disabled={busy || !s.can_enable} label={t('mesh.settings.network')} hint={t('mesh.settings.networkHint')}
-          onChange={() => run(() => updateSelfSettings({ enabled: true }))} />
+          onChange={() => run(async () => {
+            // 先入网并登记到账号，再开始心跳，避免心跳赶在登记前把这台写回去或写丢。
+            const next = await updateSelfSettings({ enabled: true });
+            await setDeviceReporting(true);
+            return next;
+          })} />
         <span className="text-[11px] text-zinc-400 dark:text-zinc-500">{s.can_enable ? t('mesh.settings.offCan') : t('mesh.settings.offLogin')}</span>
         {err && <span className="text-[11px] text-red-500">{err}</span>}
       </div>
@@ -191,7 +197,11 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Toggle on disabled={busy} label={t('mesh.settings.network')} hint={t('mesh.settings.networkHint')}
-          onChange={() => run(() => updateSelfSettings({ enabled: false }))} />
+          onChange={() => run(async () => {
+            // 先停心跳，再从云端删掉这台，免得心跳马上又登记回来。
+            await setDeviceReporting(false);
+            return updateSelfSettings({ enabled: false });
+          })} />
         <RelayControls s={s} mesh={mesh} busy={busy} t={t} run={run} />
         <button type="button" onClick={() => setWsOpen((v) => !v)} aria-expanded={wsOpen}
           className="text-xs text-blue-600 dark:text-blue-400 hover:underline">

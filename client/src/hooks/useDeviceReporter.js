@@ -4,7 +4,8 @@
 import { useEffect, useRef } from 'react';
 import { isElectron, getGateway, getConfig } from '../api/adapter';
 import { rpcOr } from '../api/rpc';
-import { registerDevice, heartbeatDevice } from '../api/client';
+import { registerDevice, heartbeatDevice, deleteDevice } from '../api/client';
+import { getSelfSettings } from '../api/meshDevices';
 import { buildAccountsSummary } from '../lib/accountsSummary';
 import { buildAccountsConfig } from '../lib/account-config-sync';
 import { alignSyncAccountSecretsFromCloud } from '../lib/sync-account-secrets';
@@ -35,6 +36,47 @@ let _deviceMeta          = { name: '', platform: '', version: '', type: 'desktop
 let _heartbeatTimer      = null;
 let _consecutiveFailures = 0;
 let _reregistering       = false; // guard against concurrent re-register attempts
+// 桌面版关掉个人设备网络后不再登记、不再心跳，避免刚删掉的设备又被写回账号。
+let _reporting           = true;
+let _reportGen           = 0;
+
+function _stopHeartbeats() {
+  if (_heartbeatTimer) {
+    clearInterval(_heartbeatTimer);
+    _heartbeatTimer = null;
+  }
+}
+
+/** 桌面版才有「加入个人设备互联」。网关还没起来时分不出来，先不当作已关闭。 */
+async function _meshToggle() {
+  if (!isElectron()) return 'web';
+  for (let i = 0; i < 5; i++) {
+    const s = await getSelfSettings().catch(() => null);
+    // 网关没起来时 getSelfSettings 只回 { enabled: false }，没有 can_enable。那不是「用户关了」。
+    if (s && (s.enabled === true || Object.prototype.hasOwnProperty.call(s, 'can_enable') || s.cloud || s.running != null)) {
+      return s.enabled ? 'on' : 'off';
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+  return 'unknown';
+}
+
+/** 开关个人设备网络时调用。关掉就停心跳；打开就重新登记并恢复心跳。 */
+export async function setDeviceReporting(on) {
+  const gen = ++_reportGen;
+  _reporting = !!on;
+  if (!on) {
+    _stopHeartbeats();
+    _deviceId = null;
+    return;
+  }
+  _registrationPromise = _doRegister();
+  await _registrationPromise;
+  if (gen !== _reportGen || !_reporting || !_deviceId) return;
+  await _shareMeshCloud(_deviceId);
+  _sendHeartbeat();
+  if (!_heartbeatTimer) _heartbeatTimer = setInterval(_sendHeartbeat, HEARTBEAT_INTERVAL_MS);
+}
 
 /** 解析本机唯一设备 ID：桌面版用 ~/.tokenbank/device-id（主进程 IPC） */
 async function _resolveDeviceId(cfg) {
@@ -130,6 +172,7 @@ async function _collectDeviceMeta(port) {
 }
 
 async function _doRegister() {
+  if (!_reporting) return;
   try {
     const gwStatus = await getGateway().status().catch(() => null);
     const port     = gwStatus?.port || 11430;
@@ -143,6 +186,12 @@ async function _doRegister() {
     _deviceMeta = { name, platform, version, type };
 
     const res   = await registerDevice({ device_id: storedId, type, name, platform, version, gateway_port: port });
+    // 登记发出去之后用户把网络关了：这台不该留在账号里。
+    if (!_reporting) {
+      const stray = res.data?.id || res.data?.device_id || storedId;
+      if (stray) deleteDevice(stray).catch(() => {});
+      return;
+    }
     // Backend returns the devices table row: primary key column is "id", not "device_id"
     const newId = res.data?.id || res.data?.device_id;
     if (!newId) return;
@@ -248,7 +297,7 @@ export function requestAccountsHeartbeat() {
 }
 
 async function _sendHeartbeat() {
-  if (!_deviceId) return;
+  if (!_reporting || !_deviceId) return;
   try {
     // 每次心跳重新读电脑名和系统版本，避免第一次失败后一直上报 CLI / 10.15.7
     const gwStatus = await getGateway().status().catch(() => null);
@@ -278,6 +327,7 @@ async function _sendHeartbeat() {
   } catch {
     // Heartbeat failed — count failures and attempt re-registration once threshold reached
     _consecutiveFailures += 1;
+    if (!_reporting) return;
     if (_consecutiveFailures >= MAX_FAILURES_BEFORE_RECONNECT && !_reregistering) {
       _reregistering = true;
       _doRegister().then(() => {
@@ -301,33 +351,45 @@ export function useDeviceReporter(user) {
   useEffect(() => {
     if (!user) {
       // 退出登录：证书来自云端的设备网络一起停
+      _reporting = false;
+      _stopHeartbeats();
       _shareMeshCloud(null);
-      return;
+      return undefined;
     }
 
     const uid = user.id;
-
-    // 用户切换时重置；每次挂载都重新 register，确保版本号等与 package.json 同步
-    if (_registeredForUserId !== uid) {
-      _registeredForUserId = uid;
-      _deviceId            = null;
-      _consecutiveFailures = 0;
-    }
-    _registrationPromise = _doRegister();
-
+    const gen = ++_reportGen;
     let active = true;
 
-    _registrationPromise.then(() => {
-      if (!active) return;
-      _shareMeshCloud(_deviceId);
-      // Immediate heartbeat → device shows online right away
-      _sendHeartbeat();
-      // Periodic heartbeat — one global timer
-      if (!_heartbeatTimer) {
-        _heartbeatTimer = setInterval(_sendHeartbeat, HEARTBEAT_INTERVAL_MS);
+    (async () => {
+      const toggle = await _meshToggle();
+      if (!active || gen !== _reportGen) return;
+      // 桌面版关着个人设备网络：不登记。主进程拿到登录态后会把这台从账号删掉。
+      if (toggle === 'off') {
+        _reporting = false;
+        _stopHeartbeats();
+        _deviceId = null;
+        const cfg = await getConfig().read().catch(() => ({}));
+        const id = await _resolveDeviceId(cfg).catch(() => '');
+        if (!active || gen !== _reportGen || _reporting) return;
+        if (id) await _shareMeshCloud(id);
+        return;
       }
+      _reporting = true;
+      // 用户切换时重置；每次挂载都重新 register，确保版本号等与 package.json 同步
+      if (_registeredForUserId !== uid) {
+        _registeredForUserId = uid;
+        _deviceId            = null;
+        _consecutiveFailures = 0;
+      }
+      _registrationPromise = _doRegister();
+      await _registrationPromise;
+      if (!active || gen !== _reportGen || !_reporting) return;
+      await _shareMeshCloud(_deviceId);
+      _sendHeartbeat();
+      if (!_heartbeatTimer) _heartbeatTimer = setInterval(_sendHeartbeat, HEARTBEAT_INTERVAL_MS);
       timerRef.current = _heartbeatTimer;
-    });
+    })();
 
     return () => { active = false; };
   }, [user?.id]);

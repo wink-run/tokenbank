@@ -124,6 +124,11 @@ class MeshCloud {
     return this.call('POST', '/mesh/cert', { device_id: this.deviceId, endpoint_id: endpointId, name: name || '' });
   }
 
+  /** 关掉个人设备网络时，从当前账号拿掉这台。云端同时吊销证书、清掉地址簿。 */
+  removeDevice() {
+    return this.call('DELETE', `/device/${encodeURIComponent(this.deviceId)}`);
+  }
+
   /** 领证书前先在账号下登记这台设备。云端若换了 id（原 id 属于别的账号）用返回的那个 */
   registerDevice({ name = '', platform = '', version = '' } = {}) {
     return this.call('POST', '/device/register', {
