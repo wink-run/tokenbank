@@ -41,18 +41,20 @@ export async function fetchDevices() {
       relay: json?.relay || null,
       // 连不上时的诊断：官方中继的情况、地址簿里还没连上过的设备各试过什么
       official: json?.official || null,
-      // null：云端地址簿还没拉到，连接图先按账号设备画。数组：只画这份名单里的。
+      // null：没有云端地址簿（没登录，或服务端没有这个接口），连接图按账号设备画。数组：只画这份名单里的。
       addressBook: Array.isArray(json?.address_book) ? json.address_book.map((id) => String(id)) : null,
+      // false：地址簿还在拉，连接图先别画。老网关没有这个字段时当作已经可以画。
+      addressBookReady: json?.address_book_ready !== false,
       unreached: Array.isArray(json?.unreached) ? json.unreached : [],
     };
   } catch {
-    return { enabled: false, ready: false, error: '', devices: [], relay: null, official: null, unreached: [] };
+    return { enabled: false, ready: false, error: '', devices: [], relay: null, official: null, addressBook: null, addressBookReady: true, unreached: [] };
   }
 }
 
 // 几个页面同时用：共享一份，10 秒刷新一次
 // loaded：第一次 /devices 回来之前是 false，拓扑图用它显示加载，后台刷新不再变回 false
-let cache = { enabled: false, ready: false, error: '', devices: [], relay: null, official: null, addressBook: null, unreached: [], loaded: false };
+let cache = { enabled: false, ready: false, error: '', devices: [], relay: null, official: null, addressBook: null, addressBookReady: true, unreached: [], loaded: false };
 let loadedAt = 0;
 let inflight = null;
 const listeners = new Set();
@@ -96,6 +98,7 @@ export function useMeshDevices({ intervalMs = 10000 } = {}) {
     relay: state.relay || null,
     official: state.official || null,
     addressBook: state.addressBook ?? null,
+    addressBookReady: state.addressBookReady !== false,
     unreached: state.unreached || [],
     loading: !state.loaded,
     refresh,

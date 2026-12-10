@@ -150,15 +150,16 @@ async def revoke_device(device_id: str, user_id: int) -> None:
 async def note_address(uid: int, device_id: str, *, name: str = "", platform: str = "",
                        endpoint_id: str = "", relay_url: str | None = None,
                        direct_addrs: list | None = None) -> None:
-    """设备登记进云端地址簿。不传 direct_addrs 时保留已有地址，只刷新名字和登记时间。"""
+    """设备登记进云端地址簿。只收这个账号名下的设备。不传 direct_addrs 时保留已有地址，只刷新名字和登记时间。"""
     from device_identity import is_nameless_cli_device
     device_id = str(device_id or "").strip()
     if not uid or not device_id:
         return
-    name = str(name or "").strip()
-    if not name:
-        _owner, db_name = await _device_owner(device_id)
-        name = str(db_name or "").strip()
+    owner, db_name = await _device_owner(device_id)
+    if owner != uid:
+        await forget_address(uid, device_id)
+        return
+    name = str(name or "").strip() or str(db_name or "").strip()
     if is_nameless_cli_device(name):
         return
     await ensure_tables()
@@ -215,6 +216,22 @@ async def release_device_account(device_id: str, user_id: int) -> None:
         await conn.execute(
             "DELETE FROM mesh_address_book WHERE device_id=? AND user_id=?",
             (device_id, user_id),
+        )
+        await conn.commit()
+
+
+async def drop_foreign_addresses(uid: int) -> None:
+    """地址簿只留本账号设备表里还有的设备。换过账号、或设备行已经删了的残留清掉。"""
+    if not uid:
+        return
+    await ensure_tables()
+    async with connect() as conn:
+        await conn.execute(
+            """DELETE FROM mesh_address_book
+               WHERE user_id=? AND NOT EXISTS (
+                 SELECT 1 FROM devices d WHERE d.id = mesh_address_book.device_id AND d.user_id=?
+               )""",
+            (uid, uid),
         )
         await conn.commit()
 
@@ -491,8 +508,8 @@ async def reset_address_book(uid: int = Depends(get_current_user_id)):
 
 @router.get("/mesh/address-book")
 async def get_address_book(uid: int = Depends(get_current_user_id)):
-    """云端地址簿。端侧只显示这里有的设备。"""
-    await ensure_tables()
+    """云端地址簿。只含这个账号名下的设备。"""
+    await drop_foreign_addresses(uid)
     async with connect() as conn:
         async with conn.execute(
             """SELECT device_id, name, platform, endpoint_id, relay_url, direct_addrs, updated_at
@@ -598,7 +615,7 @@ async def list_peers(uid: int = Depends(get_current_user_id)):
         async with db.execute(
             """SELECT m.device_id, m.endpoint_id, m.relay_url, m.direct_addrs, m.updated_at, m.cert_exp,
                       d.name, d.online, d.last_seen, m.verified_addrs
-               FROM mesh_endpoints m JOIN devices d ON d.id = m.device_id
+               FROM mesh_endpoints m JOIN devices d ON d.id = m.device_id AND d.user_id = m.user_id
                WHERE m.user_id=? AND m.cert_exp > ?
                  AND NOT EXISTS (SELECT 1 FROM mesh_revocations r WHERE r.endpoint_id = m.endpoint_id)""",
             (uid, now),

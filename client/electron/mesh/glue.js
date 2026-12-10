@@ -365,8 +365,19 @@ function buildAddressBook(accountDevices, peers, { selfId } = {}) {
     byId.set(id, row);
   }
 
-  for (const d of accountDevices || []) attach(d.name, d.id || d.device_id, d.platform, d.online);
-  for (const p of peers || []) attach(p.name, p.device_id, p.platform, p.online);
+  const account = accountDevices || [];
+  for (const d of account) attach(d.name, d.id || d.device_id, d.platform, d.online);
+  for (const p of peers || []) {
+    // 账号名单已经有了：别的账号的设备即使还在 mesh 里，也不算进这本地址簿。
+    // 只把同一台电脑的另一个设备号并进已有的一行。
+    if (account.length) {
+      const id = String(p.device_id || '');
+      const mine = account.some((d) => String(d.id || d.device_id || '') === id
+        || sameComputer(p.name, p.platform, id, d.name, d.platform, d.id || d.device_id));
+      if (!mine) continue;
+    }
+    attach(p.name, p.device_id, p.platform, p.online);
+  }
   return rows.map((r) => ({ name: r.name, device_id: r.device_id }));
 }
 
@@ -410,6 +421,14 @@ function adoptPeers(peers, account, selfEndpoint, opts = {}) {
 let cloudSyncing = false;
 // 云端地址簿接口可用。这时不再用账号设备在本地拼名单。
 let cloudBookLive = false;
+// 老服务端没有地址簿接口。这时才按账号设备画，不能一直等。
+let cloudBookAbsent = false;
+
+/** 连接图能不能画。登录并且开了设备网络时，先等地址簿；没登录，或服务端没有这个接口，就不用等。 */
+function addressBookReady() {
+  if (!cloud?.ready || !readConfig()?.enabled) return true;
+  return cloudBookLive || cloudBookAbsent;
+}
 
 function applyBookGate() {
   if (!node || typeof node.setAddressBook !== 'function') return;
@@ -443,15 +462,29 @@ function applyCloudBook(rows) {
 
 /** 拉云端地址簿。老服务端没有这个接口时返回 false，调用方再用账号设备拼一份。 */
 async function syncAddressBook() {
-  if (!cloud?.ready) return false;
+  const current = cloud;
+  if (!current?.ready) return false;
   try {
-    const rows = await cloud.addressBook();
+    const rows = await current.addressBook();
+    // 请求发出去之后换了账号：这页名单是上一份的，丢掉
+    if (cloud !== current) return cloudBookLive;
+    // 地址簿以账号设备为准。云端还留着别的账号的旧行时，这里不显示、也不去连。
+    let owned = null;
+    try {
+      const account = await current.accountDevices();
+      if (cloud !== current) return cloudBookLive;
+      owned = new Set((account || []).map((d) => String(d.id || d.device_id || '')).filter(Boolean));
+    } catch { owned = null; }
+    const mine = owned ? (rows || []).filter((d) => owned.has(String(d.device_id || ''))) : rows;
     cloudBookLive = true;
-    applyCloudBook(rows);
+    cloudBookAbsent = false;
+    applyCloudBook(mine);
     return true;
   } catch (e) {
+    if (cloud !== current) return cloudBookLive;
     if (e.status === 404) {
       cloudBookLive = false;
+      cloudBookAbsent = true;
       applyBookGate();
       return false;
     }
@@ -474,7 +507,7 @@ async function registerSelfInBook() {
   });
 }
 
-/** 大约每 30 分钟：续证书、报地址、拉吊销列表和地址簿 */
+/** 大约每 30 分钟：续证书、拉地址簿、再报地址。报地址要等云端回拨，不挡「已同步」 */
 async function cloudSync() {
   if (!node || !cloud?.ready || cloudSyncing) return;
   cloudSyncing = true;
@@ -482,22 +515,7 @@ async function cloudSync() {
     await ensureCloudCert();
     if (!node) return;
     const a = node.addrInfo();
-    // 每一步各自出错各自记，不让报地址慢了拖住吊销列表和地址簿
     const errors = [];
-    try {
-      // 云端回拨验证：从外面真的连得到的地址，才能自动当中继
-      let pub = await cloud.publishAddress({ endpointId: a.endpoint_id, relayUrl: a.relay_url, directAddrs: a.direct_addrs });
-      node.setVerified(pub?.verified || [], pub?.observed_ip || '');
-      // 容器网卡上没有公网地址：云端看到的出口 IP 补进地址簿后再报一次，这一轮就能回拨验证、当中继
-      const again = node.addrInfo();
-      const known = new Set(a.direct_addrs || []);
-      if ((again.direct_addrs || []).some((x) => !known.has(x))) {
-        pub = await cloud.publishAddress({ endpointId: again.endpoint_id, relayUrl: again.relay_url, directAddrs: again.direct_addrs });
-        node.setVerified(pub?.verified || [], pub?.observed_ip || '');
-      }
-      const reached = reachedPublicIp && node.port ? [`${reachedPublicIp}:${node.port}`] : [];
-      rememberAddrs([node.deviceId, a.endpoint_id], [...reached, node.observedIp, ...(node.verifiedAddrs || []), ...(node.addrInfo().direct_addrs || [])]);
-    } catch (e) { errors.push(`报地址：${e.message}`); }
     // 按密钥吊销：同一台设备重装后换了密钥，旧密钥作废，新的照常
     try {
       const { revoked, issuerKeys } = await cloud.revocationsAndKeys();
@@ -512,11 +530,11 @@ async function cloudSync() {
         return;
       }
     } catch (e) { errors.push(`吊销列表：${e.message}`); }
-    let peers = [];
-    try { peers = await cloud.peers(); } catch (e) { errors.push(`在线设备：${e.message}`); }
+    // 地址簿和在线设备一起拉。拉完就标已同步，界面不用等后面的回拨
+    const peersP = cloud.peers().then((list) => list || []).catch((e) => { errors.push(`在线设备：${e.message}`); return []; });
+    const [peers, pulled] = await Promise.all([peersP, syncAddressBook()]);
     adoptPeers(peers, null, a.endpoint_id, { book: false });
     // 地址簿以云端登记为准。老服务端没有这个接口时，才用账号设备在本地拼一份
-    const pulled = await syncAddressBook();
     if (!pulled) {
       let account = null;
       try { account = await cloud.accountDevices(); } catch (e) { errors.push(`设备列表：${e.message}`); }
@@ -525,6 +543,21 @@ async function cloudSync() {
     Object.assign(cloudState, { lastSync: Date.now(), error: errors.join('；') });
     if (errors.length) logLine(`[mesh] 和云端同步有一步失败：${errors.join('；')}`);
     try { require('../agent-worker').refreshMeshHireCap(); } catch { /* 没开出租 */ }
+    // 云端回拨验证：从外面真的连得到的地址，才能自动当中继。慢也不改上面的已同步
+    try {
+      let pub = await cloud.publishAddress({ endpointId: a.endpoint_id, relayUrl: a.relay_url, directAddrs: a.direct_addrs });
+      if (!node) return;
+      node.setVerified(pub?.verified || [], pub?.observed_ip || '');
+      // 容器网卡上没有公网地址：云端看到的出口 IP 补进地址簿后再报一次，这一轮就能回拨验证、当中继
+      const again = node.addrInfo();
+      const known = new Set(a.direct_addrs || []);
+      if ((again.direct_addrs || []).some((x) => !known.has(x))) {
+        pub = await cloud.publishAddress({ endpointId: again.endpoint_id, relayUrl: again.relay_url, directAddrs: again.direct_addrs });
+        node.setVerified(pub?.verified || [], pub?.observed_ip || '');
+      }
+      const reached = reachedPublicIp && node.port ? [`${reachedPublicIp}:${node.port}`] : [];
+      rememberAddrs([node.deviceId, a.endpoint_id], [...reached, node.observedIp, ...(node.verifiedAddrs || []), ...(node.addrInfo().direct_addrs || [])]);
+    } catch (e) { logLine(`[mesh] 报地址：${e.message}`); }
   } catch (e) {
     cloudState.error = e.message;
     logLine(`[mesh] 和云端同步失败：${e.message}`);
@@ -538,6 +571,7 @@ function scheduleStartRetry() {
   const ms = Number(readConfig()?.cloud_sync_ms);
   startRetryTimer = setTimeout(async () => {
     startRetryTimer = null;
+    if (!cloudBookLive && !cloudBookAbsent && cloud?.ready) await syncAddressBook().catch(() => {});
     if (!node && cloud?.ready) {
       await startFromConfig({});
       if (node) { stopCloudSync(); startCloudSync(); }
@@ -796,9 +830,11 @@ async function reconnectNow(why = '手动刷新') {
           await cloud.resetAddressBook();
           cloudBook = true;
           cloudBookLive = true;
+          cloudBookAbsent = false;
         } catch (e) {
           cloudBookLive = false;
-          if (e.status !== 404) logLine(`[mesh] 清空云端地址簿失败：${e.message}`);
+          if (e.status === 404) cloudBookAbsent = true;
+          else logLine(`[mesh] 清空云端地址簿失败：${e.message}`);
         }
       }
     } else {
@@ -851,6 +887,11 @@ async function setCloud(ctx) {
   if (!ctx || !ctx.token || !ctx.serverUrl || !ctx.deviceId) {
     const had = !!cloud;
     cloud = null;
+    cloudBookLive = false;
+    cloudBookAbsent = false;
+    cloudState.addressBook = [];
+    cloudState.peers = 0;
+    cloudState.lastSync = 0;
     if (startRetryTimer) { clearTimeout(startRetryTimer); startRetryTimer = null; }
     if (node) node.opts.cloud = false;
     stopCloudSync();
@@ -861,7 +902,16 @@ async function setCloud(ctx) {
     return;
   }
   if (cloud && cloud.token === ctx.token && cloud.deviceId === ctx.deviceId && cloud.serverUrl === String(ctx.serverUrl).replace(/\/+$/, '')) return;
+  // 换了账号：上一份地址簿作废，图先别画，等这一份拉到
+  cloudBookLive = false;
+  cloudBookAbsent = false;
+  cloudState.addressBook = [];
+  cloudState.peers = 0;
+  cloudState.lastSync = 0;
+  if (node && typeof node.setAddressBook === 'function') node.setAddressBook(null);
   cloud = new MeshCloud(ctx);
+  // 地址簿不等节点和官方中继。图要先看到这份名单再画。
+  syncAddressBook().catch(() => {});
   if (node) node.opts.cloud = true;
   if (!node) await startFromConfig({});
   if (node) { stopCloudSync(); startCloudSync(); }
@@ -939,6 +989,8 @@ async function startFromConfig({ gatewayPort, publicListen, log } = {}) {
       lanPort: cfg.lan_port,
       log: logLine,
       isDesktop,
+      // 先入网再同步。官方中继最多等 12 秒，地址簿不能排在它后面
+      deferRelay: true,
     });
     try {
       await node.start();
@@ -1052,7 +1104,10 @@ function devicesView() {
   // 开关开着但节点还没起来（Docker 里常见：入口绑失败、证书还在领）不能当成「没开设备网络」
   if (!node) {
     const on = !!(readConfig()?.enabled);
-    return { enabled: on, ready: false, error: on ? (cloudState.error || '') : '', devices: [] };
+    return {
+      enabled: on, ready: false, error: on ? (cloudState.error || '') : '', devices: [],
+      addressBook: null, addressBookReady: addressBookReady(),
+    };
   }
   const now = Date.now();
   // 连不上的原因：每台试过哪些直连地址、结果如何，官方中继的情况（借鉴 agentmesh 失败时说清楚每条路）
@@ -1072,6 +1127,7 @@ function devicesView() {
     ready: true,
     relay: node.relayInfo(),
     addressBook: cloudBookLive ? (cloudState.addressBook || []).map((d) => String(d.device_id)) : null,
+    addressBookReady: addressBookReady(),
     official: diag.official ? { configured: diag.official.configured, connected: diag.official.connected } : null,
     // 地址簿里有、但从来没连上过的设备（还不在目录里）：给界面说明为什么没连上
     unreached: diag.peers

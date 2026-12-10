@@ -308,6 +308,7 @@ class MeshNode extends EventEmitter {
    *   gatewayPort: number, describeSelf: () => Promise<object>, presenceMs?: number,
    *   lanDiscovery?: boolean, lanPort?: number, relayDumpFile?: string, log?: Function,
    *   isDesktop?: boolean,            是否为桌面版（桌面版不能当中继）
+   *   deferRelay?: boolean,          为真时不等官方中继连上就返回。云端同步要先拉地址簿，不能被这条连接挡住
    * }} opts
    */
   constructor(opts) {
@@ -401,7 +402,10 @@ class MeshNode extends EventEmitter {
     every(this.opts.presenceMs || 5000, () => this.tick());
     every(RELAY_CHECK_MS, () => this._evaluateRelay());
     every(PING_MS, () => this._pingAll());
-    await this._evaluateRelay();
+    // 官方中继连不上要等满 12 秒。云端同步只是拉地址簿，不必等这条连接
+    const relayReady = this._evaluateRelay();
+    if (this.opts.deferRelay) relayReady.catch((e) => this.log(`[mesh] ${e.message}`));
+    else await relayReady;
     this.log(`[mesh] 已启动 device=${this.deviceName} endpoint=${this.key.endpointId.slice(0, 10)} 入口=${this.opts.listen === false ? '关' : localAddrs(this.port).join(',')}`);
     return this;
   }

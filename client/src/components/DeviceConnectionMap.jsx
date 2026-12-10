@@ -4,7 +4,8 @@
 //   中间的线和标签写这台电脑到它现在怎么连：
 //   直连画绿色实线（局域网 / Tailscale / IPv6 / 公网 + 延迟），经中转画紫色虚线（官方中继 / 经我另一台设备），
 //   在线但没连上设备网络、本机没开设备网络画橙色点线，离线画灰色点线。
-// 设备是账号下的那份；连接状态来自设备网络的 /v1/devices（connection、addr_kind、via、rtt_ms），每 10 秒刷新。
+// 设备以云端地址簿为准。地址簿还没拉到时先显示加载，不按账号列表或 mesh 目录画。
+// 连接状态来自设备网络的 /v1/devices（connection、addr_kind、via、rtt_ms），每 10 秒刷新。
 import React, { useState } from 'react';
 import { useLang } from '../store/lang';
 import { useMeshDevices } from '../api/meshDevices';
@@ -63,12 +64,13 @@ const TONE = {
  */
 export default function DeviceConnectionMap({ devices = [], isSelf = () => false, titleOf = (d) => d.name || d.device_id, renderSelf, renderCard, onCleanStale }) {
   const { t } = useLang();
-  const mesh = useMeshDevices();
+  // 2 秒问一次：地址簿一到就画，不用干等别的页面用的 10 秒
+  const mesh = useMeshDevices({ intervalMs: 2000 });
   const [why, setWhy] = useState('');          // 点开了哪一行「为什么没连上」
   const [showStale, setShowStale] = useState(false);
   const [cleaning, setCleaning] = useState(false);
-  // 设备网络的通路还没回来：先出加载图，避免线闪成「没连上」再改口
-  if (mesh.loading) return <DeviceConnectionMapLoading />;
+  // 通路或云端地址簿还没回来：先出加载图。地址簿确定之前不按账号设备画，避免换了账号的设备闪一下。
+  if (mesh.loading || mesh.addressBookReady === false) return <DeviceConnectionMapLoading />;
   const meshOthers = mesh.others || [];
   const self = mesh.self;
   // 云端地址簿拉到之后，只画名单里的。换了账号的设备即使 mesh 还连着，也不出现在图上。

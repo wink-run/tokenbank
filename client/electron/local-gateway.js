@@ -4672,7 +4672,7 @@ function handleRequest(req, res) {
   if (method === 'GET' && cleanPath === '/v1/devices') {
     const view = require('./mesh/glue').devicesView();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ object: 'list', enabled: view.enabled, ready: view.ready !== false, error: view.error || '', relay: view.relay || null, official: view.official || null, address_book: view.addressBook ?? null, unreached: view.unreached || [], data: view.devices }));
+    res.end(JSON.stringify({ object: 'list', enabled: view.enabled, ready: view.ready !== false, error: view.error || '', relay: view.relay || null, official: view.official || null, address_book: view.addressBook ?? null, address_book_ready: view.addressBookReady !== false, unreached: view.unreached || [], data: view.devices }));
     return;
   }
 

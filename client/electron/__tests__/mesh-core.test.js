@@ -29,6 +29,16 @@ test('地址簿按账号里的设备列：同一台的另一个设备号并进�
   assert.equal(book.find((d) => d.name === 'macmini').device_id, 'dev-cc4da');
 });
 
+test('地址簿：账号里没有的设备，即使 mesh 里还有，也不列', () => {
+  const book = glue._internal.buildAddressBook([
+    { id: 'dev-self', name: 'macbookair', platform: 'macOS', online: 1 },
+  ], [
+    { device_id: 'dev-cc4da', name: 'macmini', platform: 'macOS' },
+    { device_id: 'dev-98e9', name: '49gateway', platform: 'linux' },
+  ], { selfId: 'dev-self' });
+  assert.deepEqual(book, []);
+});
+
 test('云端地址簿：自己不列，没有电脑名的 CLI 不列', () => {
   const book = glue._internal.displayAddressBook([
     { device_id: 'dev-self', name: 'macbookair', platform: 'macOS' },
