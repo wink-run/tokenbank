@@ -127,7 +127,7 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
 
   const load = useCallback(async () => { setS(await getSelfSettings()); }, []);
   useEffect(() => { load(); }, [load, reloadToken]);
-  // 同步状态是打开页面时读的。没读到 last_sync 之前自己再问，避免「正在和云端同步」一直挂着
+  // 同步状态是打开页面时读的。没读到 last_sync 之前自己再问，避免「正在和云端同步」一直挂着。之后等手动刷新。
   useEffect(() => {
     if (!s?.enabled || !s.cloud?.connected || s.cloud?.last_sync) return undefined;
     const timer = setInterval(async () => {
@@ -178,11 +178,14 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
     );
   }
   const cloud = s.cloud || {};
+  // 台数和名单以连接图正在用的那份地址簿为准。设置接口还没跟上时，先用它自己的。
+  const liveBook = Array.isArray(mesh.addressBookDevices) ? mesh.addressBookDevices : (cloud.address_book || []);
+  const bookCount = Array.isArray(mesh.addressBook) ? mesh.addressBook.length : (liveBook.length || cloud.peers || 0);
   // 别的设备已经在线上，就不要再说「正在接入」
   const peersOnline = (mesh.others || []).some((d) => d.online);
   const syncText = cloud.connected
     ? (cloud.error ? t('mesh.settings.cloudError', { msg: cloud.error })
-      : cloud.last_sync ? t('mesh.settings.cloudOk', { n: cloud.peers || 0 })
+      : cloud.last_sync ? t('mesh.settings.cloudOk', { n: bookCount })
       : t('mesh.settings.cloudSyncing'))
     : peersOnline ? ''
       : (user ? t('mesh.settings.cloudSignedIn') : t('mesh.settings.cloudLocal'));
@@ -219,9 +222,9 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
       </div>
       {bookOpen && cloud.last_sync && !cloud.error && (
         <ul className="m-0 pl-0 list-none flex flex-col gap-1 max-w-2xl">
-          {(cloud.address_book || []).length === 0 ? (
-            <li className="text-[11px] text-zinc-400 dark:text-zinc-500">{(cloud.peers || 0) > 0 ? t('mesh.settings.cloudBookWait') : t('mesh.settings.cloudBookEmpty')}</li>
-          ) : (cloud.address_book || []).map((d) => (
+          {liveBook.length === 0 ? (
+            <li className="text-[11px] text-zinc-400 dark:text-zinc-500">{bookCount > 0 ? t('mesh.settings.cloudBookWait') : t('mesh.settings.cloudBookEmpty')}</li>
+          ) : liveBook.map((d) => (
             <li key={d.device_id || d.name} className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 min-w-0" title={d.device_id || ''}>
               <span className="truncate min-w-0">
                 {d.name || d.device_id}

@@ -895,7 +895,7 @@ function startCloudSync() {
   const ms = Number(readConfig()?.cloud_sync_ms);
   cloudTimer = setInterval(cloudSync, Number.isFinite(ms) && ms >= 1000 ? ms : CLOUD_SYNC_MS);
   cloudTimer.unref?.();
-  // 地址簿以云端为准。设备心跳大约每分钟登记一次，这里跟着拉，不等半小时一轮同步
+  // 地址簿以云端为准。设备心跳大约每分钟登记一次，这里跟着拉，不等半小时一轮同步。要立刻对齐就用页面上的刷新。
   if (!bookTimer) {
     bookTimer = setInterval(() => { syncAddressBook().catch(() => {}); }, 60 * 1000);
     bookTimer.unref?.();
@@ -1135,13 +1135,27 @@ function deviceIp(d) {
   return pickIp([...prefer, ...viaDirect, ...(d.descriptor?.relay?.addrs || []), ...selfAddrs, ...bookedAddrs(d), ...known]);
 }
 
+/** 云端地址簿原样交出去。没拉到是 null，拉到了就是这份（含当前设备）。 */
+function addressBookPayload() {
+  if (!cloudBookLive) return { addressBook: null, addressBookDevices: null };
+  const entries = [];
+  for (const d of cloudState.addressBook || []) {
+    const device_id = String(d?.device_id || '');
+    if (!device_id) continue;
+    entries.push({ device_id, name: String(d.name || '').trim() });
+  }
+  return { addressBook: entries.map((d) => d.device_id), addressBookDevices: entries };
+}
+
 function devicesView() {
+  const bookPayload = addressBookPayload();
   // 开关开着但节点还没起来（Docker 里常见：入口绑失败、证书还在领）不能当成「没开设备网络」
   if (!node) {
     const on = !!(readConfig()?.enabled);
     return {
       enabled: on, ready: false, error: on ? (cloudState.error || '') : '', devices: [],
-      addressBook: null, addressBookReady: addressBookReady(),
+      addressBook: bookPayload.addressBook, addressBookDevices: bookPayload.addressBookDevices,
+      addressBookReady: addressBookReady(),
     };
   }
   const now = Date.now();
@@ -1162,7 +1176,8 @@ function devicesView() {
     enabled: true,
     ready: true,
     relay: node.relayInfo(),
-    addressBook: cloudBookLive ? (cloudState.addressBook || []).map((d) => String(d.device_id)) : null,
+    addressBook: bookPayload.addressBook,
+    addressBookDevices: bookPayload.addressBookDevices,
     addressBookReady: addressBookReady(),
     official: diag.official ? { configured: diag.official.configured, connected: diag.official.connected } : null,
     // 地址簿里有、但从来没连上过的设备（还不在目录里）：给界面说明为什么没连上

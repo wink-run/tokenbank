@@ -133,6 +133,33 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
     }
     rows.push({ key: `mesh-${m.device_id}`, device: null, title, online: !!m.online, m });
   }
+  // 地址簿里有、上面还没画出来的，也占一行。拓扑和「地址簿里 N 台」用同一份名单。
+  const bookEntries = Array.isArray(mesh.addressBookDevices) ? mesh.addressBookDevices : null;
+  if (bookEntries) {
+    const covered = new Set();
+    const cover = (id) => { if (id) covered.add(String(id)); };
+    // 只留当前这台在左边。地址簿里的其他设备号都画到右边，台数才对得上。
+    cover(self?.device_id || selfAcc?.device_id);
+    for (const r of rows) {
+      cover(r.device?.device_id);
+      cover(r.m?.device_id);
+      for (const id of r.device?.device_ids || []) cover(id);
+    }
+    for (const entry of bookEntries) {
+      const id = String(entry.device_id || '');
+      if (!id || covered.has(id)) continue;
+      covered.add(id);
+      const peer = meshOthers.find((m) => String(m.device_id) === id);
+      const missed = (mesh.unreached || []).find((u) => String(u.device_id) === id);
+      rows.push({
+        key: `book-${id}`,
+        device: null,
+        title: entry.name || missed?.name || id,
+        online: !!peer?.online,
+        m: peer || (missed ? { device_id: id, name: missed.name || entry.name || '', online: false, diag: missed } : null),
+      });
+    }
+  }
   rows.sort((a, b) => (b.online - a.online) || a.title.localeCompare(b.title));
   // 很久没出现的收起来：离线、最后一次在线超过 STALE_DAYS 天
   const now = Date.now();
