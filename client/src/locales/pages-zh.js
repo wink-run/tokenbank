@@ -949,7 +949,7 @@ export default {
   "profile.thisDeviceSettings": "这台电脑",
   'profile.devicesRefresh': '刷新',
   'profile.devicesRefreshing': '刷新中…',
-  'profile.devicesRefreshHint': '再拉一次云端地址簿，地址簿和连接图一起更新',
+  'profile.devicesRefreshHint': '清空云端地址簿，等各设备重新登记后再连上',
   'profile.conn.title': "连接方式",
   'profile.conn.notConnected': "在线，没连上设备网络",
   'profile.conn.meshOff': "本机没开设备网络",

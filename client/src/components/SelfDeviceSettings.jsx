@@ -127,9 +127,9 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
 
   const load = useCallback(async () => { setS(await getSelfSettings()); }, []);
   useEffect(() => { load(); }, [load, reloadToken]);
-  // 同步状态是打开页面时读的。没读到 last_sync 之前自己再问，避免「正在和云端同步」一直挂着。之后等手动刷新。
+  // 开着就定期看一眼本地状态。云端地址簿大约每分钟才拉一次，这里不用更勤。
   useEffect(() => {
-    if (!s?.enabled || !s.cloud?.connected || s.cloud?.last_sync) return undefined;
+    if (!s?.enabled) return undefined;
     const timer = setInterval(async () => {
       try {
         const next = await getSelfSettings();
@@ -145,9 +145,9 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
           };
         });
       } catch { /* 下一轮再读 */ }
-    }, 2000);
+    }, 60000);
     return () => clearInterval(timer);
-  }, [s?.enabled, s?.cloud?.connected, s?.cloud?.last_sync]);
+  }, [s?.enabled]);
   const defaultPath = !s?.enabled ? '' : ((s.workspaces || []).find((w) => w.default)?.path || s.builtin_workspace?.path || '~/.tokenbank/mesh-workspaces/default');
   // 打开或保存之后，输入框跟当前默认目录，改的是这一条而不是再加一条。同步刷新不改目录，不要把正在输入的路径冲掉
   useEffect(() => {

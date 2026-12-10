@@ -15,7 +15,7 @@ import { getReportedDeviceId, requestAccountsHeartbeat } from '../hooks/useDevic
 import { renameDevice, deviceNameError } from '../api/deviceName';
 import SelfDeviceSettings from '../components/SelfDeviceSettings';
 import DeviceConnectionMap, { DeviceConnectionMapLoading } from '../components/DeviceConnectionMap';
-import { reloadAddressBook, useMeshDevices } from '../api/meshDevices';
+import { reconnectDevices, cleanupMesh, useMeshDevices } from '../api/meshDevices';
 import { isAppIcon, appIconSvg } from '../lib/appIcons';
 import { rpcOr } from '../api/rpc';
 
@@ -752,9 +752,10 @@ function DevicesSection() {
         .catch(() => { if (alive) setDevices([]); });
     };
     load();
-    // 心跳会改写机器名和系统版本，稍后再拉一次。之后靠页面上的刷新，不再定时打云端。
+    // 心跳会改写机器名和系统版本，稍后再拉一次。之后与地址簿同频，大约每分钟问一次云端。
     const soon = setTimeout(load, 2500);
-    return () => { alive = false; clearTimeout(soon); };
+    const timer = setInterval(load, 60000);
+    return () => { alive = false; clearTimeout(soon); clearInterval(timer); };
   }, [tick, mesh.enabled, mesh.loading]);
 
   async function saveRename(e) {
@@ -784,9 +785,16 @@ function DevicesSection() {
 
   async function refreshDevices() {
     setRefreshing(true);
-    // 按一次：拉一份云端地址簿，账号设备和连接图跟着这份额外画，不对着云端空转。
-    try { await reloadAddressBook(); } catch { /* 没开设备网络时仍刷新账号设备 */ }
-    try { await mesh.refresh(); } catch { /* 连接图用刚才拉到的名单 */ }
+    // 先把图清空。地址簿清掉之后，等设备重新登记再画。
+    setDevices(null);
+    try { await cleanupMesh(); } catch { /* 没登录或云端还没这个接口时，继续刷新 */ }
+    try {
+      await Promise.race([
+        reconnectDevices(),
+        new Promise((resolve) => setTimeout(resolve, 75000)),
+      ]);
+    } catch { /* 重连失败时仍刷新画面 */ }
+    try { await mesh.refresh(); } catch { /* 连接图下次轮询再补 */ }
     setTick((n) => n + 1);
     setRefreshing(false);
   }

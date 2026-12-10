@@ -895,7 +895,7 @@ function startCloudSync() {
   const ms = Number(readConfig()?.cloud_sync_ms);
   cloudTimer = setInterval(cloudSync, Number.isFinite(ms) && ms >= 1000 ? ms : CLOUD_SYNC_MS);
   cloudTimer.unref?.();
-  // 地址簿以云端为准。设备心跳大约每分钟登记一次，这里跟着拉，不等半小时一轮同步。要立刻对齐就用页面上的刷新。
+  // 地址簿以云端为准。设备心跳大约每分钟登记一次，这里跟着拉，不额外加重服务端。
   if (!bookTimer) {
     bookTimer = setInterval(() => { syncAddressBook().catch(() => {}); }, 60 * 1000);
     bookTimer.unref?.();
