@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 
 # 「桌面设备」「CLI」不是电脑名。两台机器都会报到这个名字，不能用来认设备。
 _PLACEHOLDER_DEVICE_NAMES = frozenset({"cli", "桌面设备", "cli 设备"})
@@ -49,13 +50,108 @@ def other_account_device_ids(rows, *, keep_id: str, keep_user: int, urls) -> lis
     return out
 
 
+# 地址簿里，离线不超过这么多天的登记设备仍然列出
+ADDRESS_BOOK_DAYS = 7
+
+
 def is_nameless_cli_device(name: str) -> bool:
-    """只有端口、没有电脑名。网页打不开本机身份时会报到这个名字，不能算一台设备。"""
-    return bool(_NAMELESS_CLI.match((name or "").strip()))
+    """没有电脑名。网页会写成「CLI :11430」，命令行网关会写成「CLI · CLI :11430」。
+
+    底子仍是占位名 CLI 的，都不是一台设备。真机器名带端口后缀的仍算。
+    """
+    raw = (name or "").strip()
+    if _NAMELESS_CLI.match(raw):
+        return True
+    base = re.sub(r"\s·\sCLI\s:\d+$", "", raw, flags=re.I)
+    base = re.sub(r"\.local$", "", base, flags=re.I).strip().casefold()
+    return base == "cli"
+
+
+def _parse_seen(value) -> datetime | None:
+    """设备 last_seen：库里是文本时间，偶尔是 datetime。解析不了就当没出现过。"""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    s = str(value or "").strip()
+    if not s:
+        return None
+    s = s.replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(s)
+    except ValueError:
+        try:
+            parsed = datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def seen_within_days(online, last_seen, *, now: datetime | None = None, days: int = ADDRESS_BOOK_DAYS) -> bool:
+    """在线的算出现过。离线的只认最近 days 天内的 last_seen。"""
+    if online in (1, True, "1"):
+        return True
+    seen = _parse_seen(last_seen)
+    if seen is None:
+        return False
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return (current - seen).total_seconds() <= days * 86400
+
+
+def address_book_entries(devices, mesh_rows, *, now: datetime | None = None, days: int = ADDRESS_BOOK_DAYS) -> list[dict]:
+    """当前账号登记过的设备，给地址簿用。
+
+    在线的都列。离线的只列最近 days 天内出现过的。没有电脑名的 CLI 不列。
+    mesh_rows 只补直连地址和入网号，不决定这台在不在名单里。
+    devices 是 {id, name, platform, online, last_seen}。
+    mesh 每行是 (device_id, name, platform, endpoint_id, relay_url, direct_addrs, updated_at)。
+    """
+    mesh = {}
+    for r in mesh_rows or []:
+        mesh[str(r[0] or "")] = r
+    ranked = []
+    for d in devices or []:
+        device_id = str(d.get("id") or d.get("device_id") or "")
+        name = str(d.get("name") or "")
+        if not device_id or is_nameless_cli_device(name):
+            continue
+        if not seen_within_days(d.get("online"), d.get("last_seen"), now=now, days=days):
+            continue
+        m = mesh.get(device_id)
+        addrs = []
+        endpoint = ""
+        relay = None
+        platform = str(d.get("platform") or "")
+        seen = _parse_seen(d.get("last_seen"))
+        if m:
+            if not platform:
+                platform = m[2] or ""
+            endpoint = m[3] or ""
+            relay = m[4] or None
+            try:
+                parsed = json.loads(m[5] or "[]")
+            except (json.JSONDecodeError, TypeError):
+                parsed = []
+            addrs = parsed if isinstance(parsed, list) else []
+        ranked.append((
+            0 if d.get("online") in (1, True, "1") else 1,
+            -(seen.timestamp() if seen else 0),
+            {
+                "device_id": device_id,
+                "name": name,
+                "platform": platform,
+                "endpoint_id": endpoint,
+                "relay_url": relay,
+                "direct_addrs": addrs,
+                "updated_at": int(seen.timestamp()) if seen else 0,
+            },
+        ))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in ranked]
 
 
 def visible_address_entries(rows) -> list[dict]:
-    """云端地址簿里给端侧看的行。没有电脑名的 CLI :端口 不算一台。
+    """云端地址簿里给端侧看的行。没有电脑名的 CLI 不算一台。
 
     每行是 (device_id, name, platform, endpoint_id, relay_url, direct_addrs, updated_at)。
     """

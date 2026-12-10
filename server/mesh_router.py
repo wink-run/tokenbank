@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 import database as db
 import mesh_cert
 from auth import get_current_user_id
-from device_identity import is_placeholder_device_name, visible_address_entries
+from device_identity import address_book_entries, is_nameless_cli_device, is_placeholder_device_name
 from pg_compat import connect
 
 logger = logging.getLogger(__name__)
@@ -160,7 +160,9 @@ async def note_address(uid: int, device_id: str, *, name: str = "", platform: st
         await forget_address(uid, device_id)
         return
     name = str(name or "").strip() or str(db_name or "").strip()
+    # 没有电脑名的不进地址簿。以前误写进去的，这次顺手拿掉
     if is_nameless_cli_device(name):
+        await forget_address(uid, device_id)
         return
     await ensure_tables()
     now = int(time.time())
@@ -508,16 +510,31 @@ async def reset_address_book(uid: int = Depends(get_current_user_id)):
 
 @router.get("/mesh/address-book")
 async def get_address_book(uid: int = Depends(get_current_user_id)):
-    """云端地址簿。只含这个账号名下的设备。"""
+    """当前用户登记过的设备。在线的，以及 7 天内离线的，都在这份名单里。
+
+    换绑到别的账号后，设备行已经不在这个用户名下，这里不会再出现。
+    """
     await drop_foreign_addresses(uid)
     async with connect() as conn:
         async with conn.execute(
-            """SELECT device_id, name, platform, endpoint_id, relay_url, direct_addrs, updated_at
-               FROM mesh_address_book WHERE user_id=? ORDER BY updated_at DESC""",
+            "SELECT id, name, platform, online, last_seen FROM devices WHERE user_id=?",
             (uid,),
         ) as cur:
-            rows = await cur.fetchall()
-    return {"devices": visible_address_entries(rows)}
+            devices = [dict(r) for r in await cur.fetchall()]
+        async with conn.execute(
+            """SELECT device_id, name, platform, endpoint_id, relay_url, direct_addrs, updated_at
+               FROM mesh_address_book WHERE user_id=?""",
+            (uid,),
+        ) as cur:
+            mesh = [(r[0], r[1], r[2], r[3], r[4], r[5], r[6]) for r in await cur.fetchall()]
+    # 没有电脑名的旧记录从设备表和地址簿里清掉，避免下次心跳又写回来之前还占着名单
+    for dev in devices:
+        if not is_nameless_cli_device(dev.get("name") or ""):
+            continue
+        await forget_address(uid, dev["id"])
+        await db.delete_device(dev["id"], uid)
+    kept = [dev for dev in devices if not is_nameless_cli_device(dev.get("name") or "")]
+    return {"devices": address_book_entries(kept, mesh)}
 
 
 @router.get("/mesh/revoked-endpoints")

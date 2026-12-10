@@ -21,10 +21,13 @@ def test_placeholder_cli_name_is_not_reused():
 
 
 def test_browser_port_label_is_not_a_device():
-    """网页没有电脑名时写成 CLI :11430。真机器名带端口后缀的仍是那一台。"""
+    """网页没有电脑名时写成 CLI :11430。命令行会再套一层「CLI · CLI :端口」。真机器名带端口后缀的仍是那一台。"""
     from device_identity import is_nameless_cli_device
     assert is_nameless_cli_device("CLI :11430")
     assert is_nameless_cli_device("cli:11431")
+    assert is_nameless_cli_device("CLI")
+    assert is_nameless_cli_device("CLI · CLI :11430")
+    assert is_nameless_cli_device("cli.local · CLI :11430")
     assert not is_nameless_cli_device("macbookair · CLI :11430")
     assert not is_nameless_cli_device("CLI 设备 · CLI :11430")
     assert not is_nameless_cli_device("macbookair")
@@ -109,8 +112,33 @@ def test_address_book_hides_nameless_cli():
     from device_identity import visible_address_entries
     rows = [
         ("dev-ghost", "CLI :11430", "macOS", "", None, "[]", 1),
+        ("dev-wrapped", "CLI · CLI :11430", "macOS", "", None, "[]", 1),
         ("dev-mini", "macmini", "macOS", "ep", None, '["192.168.1.9:11430"]', 2),
     ]
     out = visible_address_entries(rows)
     assert [d["device_id"] for d in out] == ["dev-mini"]
     assert out[0]["direct_addrs"] == ["192.168.1.9:11430"]
+
+
+def test_address_book_lists_registered_devices_seen_within_seven_days():
+    """地址簿以账号登记的设备为准。在线的，和 7 天内离线的，都列。更久的、换不到这份名单里的不列。"""
+    from datetime import datetime, timedelta, timezone
+    from device_identity import address_book_entries
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    devices = [
+        {"id": "dev-air", "name": "macbookair", "platform": "macOS", "online": 1, "last_seen": now.isoformat()},
+        {"id": "dev-mini", "name": "macmini", "platform": "macOS", "online": 0,
+         "last_seen": (now - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")},
+        {"id": "dev-old", "name": "ullymacos", "platform": "macOS", "online": 0,
+         "last_seen": (now - timedelta(days=126)).strftime("%Y-%m-%d %H:%M:%S")},
+        {"id": "dev-cli", "name": "CLI · CLI :11430", "platform": "macOS", "online": 1,
+         "last_seen": now.isoformat()},
+    ]
+    mesh = [
+        ("dev-mini", "macmini", "macOS", "ep-mini", None, '["10.0.0.8:11430"]', 1),
+        ("dev-other-user", "49gateway", "Linux", "ep-x", None, "[]", 1),
+    ]
+    out = address_book_entries(devices, mesh, now=now)
+    assert [d["device_id"] for d in out] == ["dev-air", "dev-mini"]
+    assert out[1]["direct_addrs"] == ["10.0.0.8:11430"]
+    assert out[1]["endpoint_id"] == "ep-mini"

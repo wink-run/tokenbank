@@ -81,10 +81,12 @@ function _browserPlatform() {
   return navigator.userAgentData?.platform || navigator.platform || 'Web';
 }
 
-/** 「CLI」是拿不到电脑名时的占位，不能当成机器名上报。 */
+/** 「CLI」是拿不到电脑名时的占位。带上「 · CLI :端口」之后仍不是机器名。 */
 function _usableDeviceName(name) {
   const n = String(name || '').trim();
-  if (!n || /^cli$/i.test(n) || /^cli\s*:\s*\d+$/i.test(n)) return '';
+  if (!n) return '';
+  const base = n.replace(/\s·\sCLI\s:\d+$/i, '').replace(/\.local$/i, '').trim();
+  if (/^cli$/i.test(base) || /^cli\s*:\s*\d+$/i.test(base)) return '';
   return n;
 }
 

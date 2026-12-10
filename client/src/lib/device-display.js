@@ -27,9 +27,12 @@ export function formatDeviceTitle(device) {
 /** 还没读到电脑名时的占位。同一台 Mac 会先后记成 CLI 和「桌面设备」。 */
 const PLACEHOLDER_NAMES = new Set(['cli', '桌面设备', 'cli 设备']);
 
-/** 网页打不开本机电脑名时临时写成「CLI :11430」。这不是一台设备。 */
+/** 没有电脑名。「CLI :11430」和「CLI · CLI :11430」都不是一台设备。 */
 export function isNamelessCliName(name) {
-  return /^cli\s*:\s*\d+$/i.test(String(name || '').trim());
+  const raw = String(name || '').trim();
+  if (/^cli\s*:\s*\d+$/i.test(raw)) return true;
+  const base = raw.replace(/\s·\sCLI\s:\d+$/i, '').replace(/\.local$/i, '').trim();
+  return /^cli$/i.test(base);
 }
 
 function normalizedTitle(device) {

@@ -43,10 +43,25 @@ test('云端地址簿：自己不列，没有电脑名的 CLI 不列', () => {
   const book = glue._internal.displayAddressBook([
     { device_id: 'dev-self', name: 'macbookair', platform: 'macOS' },
     { device_id: 'dev-ghost', name: 'CLI :11430', platform: 'macOS' },
+    { device_id: 'dev-wrapped', name: 'CLI · CLI :11430', platform: 'macOS' },
     { device_id: 'dev-mini', name: 'macmini', platform: 'macOS' },
     { device_id: 'dev-mini', name: 'macmini', platform: 'macOS' },
   ], { selfId: 'dev-self' });
   assert.deepEqual(book, [{ name: 'macmini', device_id: 'dev-mini' }]);
+});
+
+test('地址簿：离线超过 7 天的不列，7 天内离线的要列', () => {
+  const now = Date.parse('2026-12-10T00:00:00Z');
+  const day = 24 * 60 * 60 * 1000;
+  const book = glue._internal.buildAddressBook([
+    { id: 'dev-self', name: 'macbookair', platform: 'macOS', online: 1 },
+    { id: 'dev-mini', name: 'macmini', platform: 'macOS', online: 0, last_seen: new Date(now - 2 * day).toISOString() },
+    { id: 'dev-old', name: 'ullymacos', platform: 'macOS', online: 0, last_seen: new Date(now - 126 * day).toISOString() },
+    { id: 'dev-cli', name: 'CLI · CLI :11430', platform: 'macOS', online: 1 },
+  ], [
+    { device_id: 'dev-old', name: 'ullymacos', platform: 'macOS' },
+  ], { selfId: 'dev-self', now });
+  assert.deepEqual(book.map((d) => d.device_id), ['dev-mini']);
 });
 
 test('地址簿：只有端口没有电脑名的 CLI 不算一台', () => {

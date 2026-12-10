@@ -175,6 +175,11 @@ export function updateSelfSettings(patch) {
   return gatewayJson('PUT', '/devices/self/settings', patch).finally(() => load(true));
 }
 
+/** 删掉一台登记之后，重新拉地址簿。deviceId 先从本地名单拿掉 */
+export function reloadAddressBook(deviceId) {
+  return gatewayJson('POST', '/devices/self/address-book/reload', { device_id: deviceId || '' }).finally(() => load(true));
+}
+
 export function addWorkspace(name, path) {
   return gatewayJson('POST', '/devices/self/workspaces', { name, path }).finally(() => load(true));
 }

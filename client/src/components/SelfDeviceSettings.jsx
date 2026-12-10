@@ -4,7 +4,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useLang } from '../store/lang';
 import { useAuth } from '../store';
-import { getSelfSettings, updateSelfSettings, removeWorkspace, useMeshDevices } from '../api/meshDevices';
+import { getSelfSettings, updateSelfSettings, removeWorkspace, reloadAddressBook, useMeshDevices } from '../api/meshDevices';
+import { deleteDevice } from '../api/client';
 
 function Toggle({ on, disabled, onChange, label, hint }) {
   return (
@@ -119,6 +120,7 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
   const [err, setErr] = useState('');
   const [wsOpen, setWsOpen] = useState(false);
   const [bookOpen, setBookOpen] = useState(false);
+  const [removingId, setRemovingId] = useState('');
   const [pathDraft, setPathDraft] = useState('');
   const mesh = useMeshDevices();
 
@@ -210,9 +212,30 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
           {(cloud.address_book || []).length === 0 ? (
             <li className="text-[11px] text-zinc-400 dark:text-zinc-500">{(cloud.peers || 0) > 0 ? t('mesh.settings.cloudBookWait') : t('mesh.settings.cloudBookEmpty')}</li>
           ) : (cloud.address_book || []).map((d) => (
-            <li key={d.device_id || d.name} className="text-xs text-zinc-600 dark:text-zinc-300 truncate" title={d.device_id || ''}>
-              {d.name || d.device_id}
-              {d.name && d.device_id ? <span className="ml-2 font-mono text-[10px] text-zinc-400">{d.device_id}</span> : null}
+            <li key={d.device_id || d.name} className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 min-w-0" title={d.device_id || ''}>
+              <span className="truncate min-w-0">
+                {d.name || d.device_id}
+                {d.name && d.device_id ? <span className="ml-2 font-mono text-[10px] text-zinc-400">{d.device_id}</span> : null}
+              </span>
+              {d.device_id ? (
+                <button type="button" disabled={busy || removingId === d.device_id}
+                  onClick={async () => {
+                    setRemovingId(d.device_id);
+                    setErr('');
+                    try {
+                      await deleteDevice(d.device_id);
+                      setS(await reloadAddressBook(d.device_id));
+                      mesh.refresh();
+                    } catch (e) {
+                      setErr(e.message || String(e));
+                    } finally {
+                      setRemovingId('');
+                    }
+                  }}
+                  className="shrink-0 text-[11px] text-red-500 hover:underline disabled:opacity-60">
+                  {removingId === d.device_id ? t('mesh.settings.bookRemoving') : t('mesh.settings.bookRemove')}
+                </button>
+              ) : null}
             </li>
           ))}
         </ul>

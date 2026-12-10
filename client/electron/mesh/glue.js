@@ -286,9 +286,27 @@ async function ensureCloudCert({ force = false, rotated = false } = {}) {
 
 const PLACEHOLDER_NAMES = new Set(['cli', '桌面设备', 'cli 设备']);
 
-/** 网页没有电脑名时写成「CLI :11430」，不是一台设备 */
+/** 没有电脑名。网页写成「CLI :11430」，命令行网关会再套成「CLI · CLI :11430」 */
 function isNamelessCli(name) {
-  return /^cli\s*:\s*\d+$/i.test(String(name || '').trim());
+  const raw = String(name || '').trim();
+  if (/^cli\s*:\s*\d+$/i.test(raw)) return true;
+  const base = raw.replace(/\s·\sCLI\s:\d+$/i, '').replace(/\.local$/i, '').trim();
+  return /^cli$/i.test(base);
+}
+
+/** 地址簿保留最近这么久离线的登记设备 */
+const ADDRESS_BOOK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 在线，或最后出现在 7 天内。老数据没带时间时先留着，避免老服务端把名单列空 */
+function seenWithinBook(device, now = Date.now()) {
+  if (!device) return false;
+  const hasOnline = Object.prototype.hasOwnProperty.call(device, 'online') && device.online !== null && device.online !== '';
+  const raw = device.last_seen || device.last_heartbeat || '';
+  if (!hasOnline && !raw) return true;
+  if (device.online === 1 || device.online === true || device.online === '1') return true;
+  const text = String(raw).trim();
+  const ms = Date.parse(text.includes('T') ? text : `${text.replace(' ', 'T')}Z`);
+  return Number.isFinite(ms) && now - ms <= ADDRESS_BOOK_MS;
 }
 
 function normDeviceName(name) {
@@ -313,7 +331,7 @@ function platformFamily(platform) {
  * 设备网络另有一个设备号（换过 IP、换过写法）时并进这一行，不另算一台。
  * 本机自己不列。account 拿不到时只列已经入网的。
  */
-function buildAddressBook(accountDevices, peers, { selfId } = {}) {
+function buildAddressBook(accountDevices, peers, { selfId, now } = {}) {
   const rows = [];
   const byId = new Map();
   const self = (accountDevices || []).find((d) => String(d.id || d.device_id || '') === String(selfId || ''));
@@ -366,14 +384,19 @@ function buildAddressBook(accountDevices, peers, { selfId } = {}) {
   }
 
   const account = accountDevices || [];
-  for (const d of account) attach(d.name, d.id || d.device_id, d.platform, d.online);
+  // 7 天内离线的仍算登记设备。更久没出现的、没有电脑名的，不进这份名单
+  const listed = (d) => d && !isNamelessCli(d.name) && seenWithinBook(d, now);
+  for (const d of account) {
+    if (!listed(d)) continue;
+    attach(d.name, d.id || d.device_id, d.platform, d.online);
+  }
   for (const p of peers || []) {
     // 账号名单已经有了：别的账号的设备即使还在 mesh 里，也不算进这本地址簿。
-    // 只把同一台电脑的另一个设备号并进已有的一行。
+    // 只把同一台电脑的另一个设备号并进已有的一行。超过 7 天的登记不拿来认。
     if (account.length) {
       const id = String(p.device_id || '');
-      const mine = account.some((d) => String(d.id || d.device_id || '') === id
-        || sameComputer(p.name, p.platform, id, d.name, d.platform, d.id || d.device_id));
+      const mine = account.some((d) => listed(d) && (String(d.id || d.device_id || '') === id
+        || sameComputer(p.name, p.platform, id, d.name, d.platform, d.id || d.device_id)));
       if (!mine) continue;
     }
     attach(p.name, p.device_id, p.platform, p.online);
@@ -733,6 +756,22 @@ async function publishOwnAddress() {
   } catch (e) {
     logLine(`[mesh] 本机地址上报失败：${e.message}`);
   }
+}
+
+/** 本地先拿掉一台，不等下一轮同步。用户刚删掉登记时用 */
+function dropFromBook(deviceId) {
+  const id = String(deviceId || '');
+  if (!id) return;
+  cloudState.addressBook = (cloudState.addressBook || []).filter((d) => String(d.device_id) !== id);
+  cloudState.peers = cloudState.addressBook.length;
+  applyBookGate();
+}
+
+/** 重新拉云端地址簿。dropId 时先从本地名单拿掉，拉失败也先不显示这台 */
+async function reloadAddressBook(dropId) {
+  if (dropId) dropFromBook(dropId);
+  try { await syncAddressBook(); } catch { /* 本地已经先拿掉，下一轮再拉 */ }
+  return getSelfSettings();
 }
 
 /** 地址簿清空。记住的云端地址也丢掉，已经连上的不拆。 */
@@ -1880,7 +1919,7 @@ function resolveWorkspace(name) {
 
 module.exports = {
   setCloud, cloudStatus: () => ({ connected: !!cloud?.ready, ...cloudState }),
-  getSelfSettings, updateSelfSettings, addWorkspace, removeWorkspace, selfLoad,
+  getSelfSettings, updateSelfSettings, addWorkspace, removeWorkspace, reloadAddressBook, selfLoad,
   canServeHires, hireViaMesh, hireGrant, settleHire,
   meshDirPath, workspaceConfig, isSelfDevice, findDevice, meshProviders, meshProviderLabel, meshFromLabel, meshPathOf,
   submitAgentTask,

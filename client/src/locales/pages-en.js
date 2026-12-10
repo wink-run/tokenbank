@@ -2728,6 +2728,8 @@ export default {
   'mesh.settings.cloudOk': 'Synced with the cloud · {n} in the address book',
   'mesh.settings.cloudBookWait': 'The list is not here yet. It shows up after the next sync with the cloud.',
   'mesh.settings.cloudBookEmpty': 'No other devices in the address book',
+  'mesh.settings.bookRemove': 'Remove',
+  'mesh.settings.bookRemoving': 'Removing…',
   'mesh.settings.cloudSyncing': 'Syncing with the cloud…',
   'mesh.settings.cloudError': 'Cloud sync failed: {msg}',
   'gateway.log.parent': 'Parent task',

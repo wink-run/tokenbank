@@ -136,10 +136,11 @@ function resolveDisplayBase({ computerName, hostname, type } = {}) {
   if (fromEnv) return fromEnv.slice(0, 64);
 
   const comp = String(computerName ?? readComputerName()).trim();
-  if (comp) return comp;
+  // hostname 本身叫 CLI 时不是电脑名，不能再拼成「CLI · CLI :端口」
+  if (comp && !/^cli$/i.test(stripLocalSuffix(comp))) return comp;
 
   const host = stripLocalSuffix(hostname || os.hostname());
-  if (host && !isGenericHostname(host)) return host;
+  if (host && !isGenericHostname(host) && !/^cli$/i.test(host)) return host;
 
   // 容器每次重建 IP 都会变，拿它当名字会在盘点里堆出一串没用的设备：用固定的名字
   if (isLikelyContainer()) return 'Docker 网关';

@@ -4594,7 +4594,7 @@ function handleRequest(req, res) {
   }
 
   // 本机设置（盘点页选中本机）：接活、开放模型、工作区。只在本机改，不走设备网络；要网关 Key 或智能体 Key
-  if (cleanPath === '/v1/devices/self/settings' || cleanPath.startsWith('/v1/devices/self/workspaces') || cleanPath === '/v1/devices/reconnect' || cleanPath === '/v1/devices/reset' || cleanPath === '/v1/devices/cleanup') {
+  if (cleanPath === '/v1/devices/self/settings' || cleanPath.startsWith('/v1/devices/self/workspaces') || cleanPath === '/v1/devices/self/address-book/reload' || cleanPath === '/v1/devices/reconnect' || cleanPath === '/v1/devices/reset' || cleanPath === '/v1/devices/cleanup') {
     const meshGlue = require('./mesh/glue');
     const authRaw = String(req.headers['authorization'] || req.headers['x-api-key'] || '');
     const key = authRaw.startsWith('Bearer ') ? authRaw.slice(7).trim() : authRaw.trim();
@@ -4611,6 +4611,7 @@ function handleRequest(req, res) {
       try {
         if (cleanPath === '/v1/devices/self/settings' && method === 'GET') return reply(200, meshGlue.getSelfSettings());
         if (cleanPath === '/v1/devices/self/settings' && method === 'PUT') return reply(200, await meshGlue.updateSelfSettings(body));
+        if (cleanPath === '/v1/devices/self/address-book/reload' && method === 'POST') return reply(200, await meshGlue.reloadAddressBook(body.device_id));
         if (wsMatch && !wsMatch[1] && method === 'POST') return reply(200, await meshGlue.addWorkspace(body));
         if (cleanPath === '/v1/devices/reconnect' && method === 'POST') return reply(200, await meshGlue.reconnectNow());
         if (cleanPath === '/v1/devices/reset' && method === 'POST') return reply(200, await meshGlue.resetMesh());

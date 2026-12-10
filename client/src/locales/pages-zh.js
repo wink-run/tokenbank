@@ -2742,6 +2742,8 @@ export default {
   'mesh.settings.cloudOk': '已和云端同步 · 地址簿里 {n} 台',
   'mesh.settings.cloudBookWait': '名单还没拉下来，等这台电脑和下次云端同步',
   'mesh.settings.cloudBookEmpty': '地址簿里没有其他设备',
+  'mesh.settings.bookRemove': '删除',
+  'mesh.settings.bookRemoving': '正在删除…',
   'mesh.settings.cloudSyncing': '正在和云端同步…',
   'mesh.settings.cloudError': '和云端同步失败：{msg}',
   'gateway.log.parent': '父任务',

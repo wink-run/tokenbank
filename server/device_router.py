@@ -90,6 +90,11 @@ async def register_device(req: RegisterRequest, uid: int = Depends(get_current_u
     if is_nameless_cli_device(req.name):
         if device_id and owner_id == uid:
             await db.delete_device(device_id, uid)
+            try:
+                from mesh_router import forget_address
+                await forget_address(uid, device_id)
+            except Exception as e:
+                logger.warning("address book: %s", e)
         return {"ok": True, "ignored": True}
     if owner_id is not None and owner_id != uid:
         # 这台设备改登了现在的账号。从旧账号的列表和云端地址簿拿掉，设备号仍是原来的。
