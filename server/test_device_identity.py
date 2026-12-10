@@ -108,20 +108,26 @@ def test_same_admin_url_on_another_account_is_a_leftover():
 
 
 def test_address_book_hides_nameless_cli():
-    """云端地址簿里，CLI :端口 不是一台设备。"""
-    from device_identity import visible_address_entries
-    rows = [
-        ("dev-ghost", "CLI :11430", "macOS", "", None, "[]", 1),
-        ("dev-wrapped", "CLI · CLI :11430", "macOS", "", None, "[]", 1),
+    """云端地址簿里，CLI :端口 不是一台设备。有电脑名的仍在，并带上 mesh 里的直连地址。"""
+    from device_identity import address_book_entries
+    devices = [
+        {"id": "dev-ghost", "name": "CLI :11430", "platform": "macOS", "online": 1, "last_seen": "2026-12-10 00:00:00"},
+        {"id": "dev-wrapped", "name": "CLI · CLI :11430", "platform": "macOS", "online": 1, "last_seen": "2026-12-10 00:00:00"},
+        {"id": "dev-mini", "name": "macmini", "platform": "macOS", "online": 1, "last_seen": "2026-12-10 00:00:00"},
+    ]
+    mesh = [
         ("dev-mini", "macmini", "macOS", "ep", None, '["192.168.1.9:11430"]', 2),
     ]
-    out = visible_address_entries(rows)
+    out = address_book_entries(devices, mesh)
     assert [d["device_id"] for d in out] == ["dev-mini"]
     assert out[0]["direct_addrs"] == ["192.168.1.9:11430"]
 
 
 def test_address_book_lists_registered_devices_seen_within_seven_days():
-    """地址簿以账号登记的设备为准。在线的，和 7 天内离线的，都列。更久的、换不到这份名单里的不列。"""
+    """地址簿以这个账号的设备为准，请求方自己的那台也在里面。
+
+    在线的，和 7 天内离线的，都列。更久的不列。mesh 里别的账号的设备（例如 49gateway）不在这个用户的设备表里，就不列。
+    """
     from datetime import datetime, timedelta, timezone
     from device_identity import address_book_entries
     now = datetime(2026, 12, 10, tzinfo=timezone.utc)

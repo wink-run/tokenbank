@@ -25,7 +25,7 @@ test('地址簿按账号里的设备列：同一台的另一个设备号并进�
   ], [
     { device_id: 'dev-e3c7', name: 'macmini', endpoint_id: 'abc' },
   ], { selfId: 'dev-self' });
-  assert.deepEqual(book.map((d) => d.device_id).sort(), ['dev-98e9', 'dev-cc4da']);
+  assert.deepEqual(book.map((d) => d.device_id).sort(), ['dev-98e9', 'dev-cc4da', 'dev-self']);
   assert.equal(book.find((d) => d.name === 'macmini').device_id, 'dev-cc4da');
 });
 
@@ -36,18 +36,19 @@ test('地址簿：账号里没有的设备，即使 mesh 里还有，也不列',
     { device_id: 'dev-cc4da', name: 'macmini', platform: 'macOS' },
     { device_id: 'dev-98e9', name: '49gateway', platform: 'linux' },
   ], { selfId: 'dev-self' });
-  assert.deepEqual(book, []);
+  assert.deepEqual(book, [{ name: 'macbookair', device_id: 'dev-self' }]);
 });
 
-test('云端地址簿：自己不列，没有电脑名的 CLI 不列', () => {
+test('云端地址簿：端上原样采用，当前设备也在，重复的设备号只留一条', () => {
   const book = glue._internal.displayAddressBook([
     { device_id: 'dev-self', name: 'macbookair', platform: 'macOS' },
-    { device_id: 'dev-ghost', name: 'CLI :11430', platform: 'macOS' },
-    { device_id: 'dev-wrapped', name: 'CLI · CLI :11430', platform: 'macOS' },
     { device_id: 'dev-mini', name: 'macmini', platform: 'macOS' },
     { device_id: 'dev-mini', name: 'macmini', platform: 'macOS' },
-  ], { selfId: 'dev-self' });
-  assert.deepEqual(book, [{ name: 'macmini', device_id: 'dev-mini' }]);
+  ]);
+  assert.deepEqual(book, [
+    { name: 'macbookair', device_id: 'dev-self' },
+    { name: 'macmini', device_id: 'dev-mini' },
+  ]);
 });
 
 test('地址簿：离线超过 7 天的不列，7 天内离线的要列', () => {
@@ -61,7 +62,7 @@ test('地址簿：离线超过 7 天的不列，7 天内离线的要列', () => 
   ], [
     { device_id: 'dev-old', name: 'ullymacos', platform: 'macOS' },
   ], { selfId: 'dev-self', now });
-  assert.deepEqual(book.map((d) => d.device_id), ['dev-mini']);
+  assert.deepEqual(book.map((d) => d.device_id), ['dev-self', 'dev-mini']);
 });
 
 test('地址簿：只有端口没有电脑名的 CLI 不算一台', () => {
@@ -72,17 +73,17 @@ test('地址簿：只有端口没有电脑名的 CLI 不算一台', () => {
   ], [
     { device_id: 'dev-ghost', name: 'CLI :11430', endpoint_id: 'ep-ghost' },
   ], { selfId: 'dev-self' });
-  assert.deepEqual(book.map((d) => d.device_id), ['dev-mini']);
+  assert.deepEqual(book.map((d) => d.device_id), ['dev-self', 'dev-mini']);
 });
 
-test('地址簿：没报系统的同名设备并进报了 macOS 的那条，本机的另一个号不列', () => {
+test('地址簿：没报系统的同名设备并进报了 macOS 的那条，本机的另一个号不另列', () => {
   const book = glue._internal.buildAddressBook([
     { id: 'dev-e3c7', name: 'macmini', platform: '', online: 1 },
     { id: 'dev-04b4', name: 'macbookair', platform: '', online: 1 },
     { id: 'dev-self', name: 'macbookair', platform: 'macOS', online: 1 },
     { id: 'dev-cc4da', name: 'macmini', platform: 'macOS', online: 1 },
   ], [], { selfId: 'dev-self' });
-  assert.deepEqual(book.map((d) => d.device_id), ['dev-cc4da']);
+  assert.deepEqual(book.map((d) => d.device_id), ['dev-cc4da', 'dev-self']);
 });
 
 test('identity: 吊销后换一把密钥，旧的留底，下次读到的是新的', () => {

@@ -510,9 +510,10 @@ async def reset_address_book(uid: int = Depends(get_current_user_id)):
 
 @router.get("/mesh/address-book")
 async def get_address_book(uid: int = Depends(get_current_user_id)):
-    """当前用户登记过的设备。在线的，以及 7 天内离线的，都在这份名单里。
+    """当前用户登记过的设备，含正在请求的这台。在线的，以及 7 天内离线的，都在这份名单里。
 
     换绑到别的账号后，设备行已经不在这个用户名下，这里不会再出现。
+    端上只展示这份，不再自己去掉当前设备，也不再和账号设备列表对一遍。
     """
     await drop_foreign_addresses(uid)
     async with connect() as conn:

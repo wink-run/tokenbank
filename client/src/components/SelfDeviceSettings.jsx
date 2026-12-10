@@ -217,7 +217,7 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
                 {d.name || d.device_id}
                 {d.name && d.device_id ? <span className="ml-2 font-mono text-[10px] text-zinc-400">{d.device_id}</span> : null}
               </span>
-              {d.device_id ? (
+              {d.device_id && d.device_id !== (mesh.self?.device_id || '') ? (
                 <button type="button" disabled={busy || removingId === d.device_id}
                   onClick={async () => {
                     setRemovingId(d.device_id);

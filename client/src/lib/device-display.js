@@ -27,7 +27,7 @@ export function formatDeviceTitle(device) {
 /** 还没读到电脑名时的占位。同一台 Mac 会先后记成 CLI 和「桌面设备」。 */
 const PLACEHOLDER_NAMES = new Set(['cli', '桌面设备', 'cli 设备']);
 
-/** 没有电脑名。「CLI :11430」和「CLI · CLI :11430」都不是一台设备。 */
+/** 没有电脑名。「CLI :11430」和「CLI · CLI :11430」都不是一台设备。和云端 is_nameless_cli_device 同一规则。 */
 export function isNamelessCliName(name) {
   const raw = String(name || '').trim();
   if (/^cli\s*:\s*\d+$/i.test(raw)) return true;

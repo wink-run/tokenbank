@@ -286,7 +286,7 @@ async function ensureCloudCert({ force = false, rotated = false } = {}) {
 
 const PLACEHOLDER_NAMES = new Set(['cli', '桌面设备', 'cli 设备']);
 
-/** 没有电脑名。网页写成「CLI :11430」，命令行网关会再套成「CLI · CLI :11430」 */
+/** 没有电脑名。网页写成「CLI :11430」，命令行网关会再套成「CLI · CLI :11430」。和云端 is_nameless_cli_device 同一规则，只给没有地址簿接口的老服务端用。 */
 function isNamelessCli(name) {
   const raw = String(name || '').trim();
   if (/^cli\s*:\s*\d+$/i.test(raw)) return true;
@@ -327,14 +327,13 @@ function platformFamily(platform) {
 }
 
 /**
- * 地址簿按账号里的设备列，一台电脑一行。
- * 设备网络另有一个设备号（换过 IP、换过写法）时并进这一行，不另算一台。
- * 本机自己不列。account 拿不到时只列已经入网的。
+ * 老服务端没有地址簿接口时，在本地按云端同一套规则拼一份：这个账号的设备，当前这台也算，
+ * 没有电脑名的 CLI 不算，离线超过 7 天的不算。一台电脑一行。
+ * 有云端地址簿时不用这个。
  */
-function buildAddressBook(accountDevices, peers, { selfId, now } = {}) {
+function buildAddressBook(accountDevices, peers, { now } = {}) {
   const rows = [];
   const byId = new Map();
-  const self = (accountDevices || []).find((d) => String(d.id || d.device_id || '') === String(selfId || ''));
 
   /** 同名，且系统相同或有一边没报系统。占位名只认设备号。 */
   function sameComputer(name, platform, deviceId, otherName, otherPlatform, otherId) {
@@ -353,8 +352,7 @@ function buildAddressBook(accountDevices, peers, { selfId, now } = {}) {
     const id = String(deviceId || '');
     const n = normDeviceName(name);
     const fam = platformFamily(platform);
-    if (!id || id === String(selfId || '') || isNamelessCli(name)) return;
-    if (self && sameComputer(name, platform, id, self.name, self.platform, self.id || self.device_id)) return;
+    if (!id || isNamelessCli(name)) return;
     if (byId.has(id)) return;
     // 同名且系统是一类（或一边没报）就并进已有的一行，不管谁先出现
     let row = null;
@@ -404,14 +402,13 @@ function buildAddressBook(accountDevices, peers, { selfId, now } = {}) {
   return rows.map((r) => ({ name: r.name, device_id: r.device_id }));
 }
 
-/** 云端地址簿里给本机看的名单：自己不列，没有电脑名的 CLI 不列。 */
-function displayAddressBook(rows, { selfId } = {}) {
+/** 云端地址簿原样给界面。谁在名单里（含当前设备、不含别的账号）由云端决定，端上不再滤。 */
+function displayAddressBook(rows) {
   const book = [];
   const seen = new Set();
   for (const d of rows || []) {
     const id = String(d?.device_id || '');
-    if (!id || id === String(selfId || '') || isNamelessCli(d?.name)) continue;
-    if (seen.has(id)) continue;
+    if (!id || seen.has(id)) continue;
     seen.add(id);
     book.push({ name: String(d.name || '').trim() || id, device_id: id });
   }
@@ -436,7 +433,7 @@ function adoptPeers(peers, account, selfEndpoint, opts = {}) {
     if ((cloudState.addressBook || []).length) return;
     account = [];
   }
-  const book = buildAddressBook(account, peers, { selfId: cloud?.deviceId || node?.deviceId });
+  const book = buildAddressBook(account, peers);
   cloudState.addressBook = book;
   cloudState.peers = book.length;
 }
@@ -466,7 +463,7 @@ function inCloudBook(deviceId) {
 
 function applyCloudBook(rows) {
   const selfId = cloud?.deviceId || node?.deviceId;
-  const book = displayAddressBook(rows, { selfId });
+  const book = displayAddressBook(rows);
   cloudState.addressBook = book;
   cloudState.peers = book.length;
   applyBookGate();
@@ -474,7 +471,8 @@ function applyCloudBook(rows) {
   const selfEp = node.addrInfo?.().endpoint_id || '';
   for (const d of rows || []) {
     if (!d?.endpoint_id || d.endpoint_id === selfEp) continue;
-    if (String(d.device_id || '') === String(selfId || '') || isNamelessCli(d.name)) continue;
+    // 不拨自己。名单里还有谁，云端已经定好了。
+    if (String(d.device_id || '') === String(selfId || '')) continue;
     rememberAddrs([d.device_id, d.endpoint_id], d.direct_addrs || []);
     node.ensurePeer({
       endpoint_id: d.endpoint_id, device_id: d.device_id, relay_url: d.relay_url,
@@ -491,17 +489,10 @@ async function syncAddressBook() {
     const rows = await current.addressBook();
     // 请求发出去之后换了账号：这页名单是上一份的，丢掉
     if (cloud !== current) return cloudBookLive;
-    // 地址簿以账号设备为准。云端还留着别的账号的旧行时，这里不显示、也不去连。
-    let owned = null;
-    try {
-      const account = await current.accountDevices();
-      if (cloud !== current) return cloudBookLive;
-      owned = new Set((account || []).map((d) => String(d.id || d.device_id || '')).filter(Boolean));
-    } catch { owned = null; }
-    const mine = owned ? (rows || []).filter((d) => owned.has(String(d.device_id || ''))) : rows;
+    // 名单以云端地址簿为准。属于谁、要不要带上当前设备，都在云端定，这里不再用账号设备滤一遍。
     cloudBookLive = true;
     cloudBookAbsent = false;
-    applyCloudBook(mine);
+    applyCloudBook(rows);
     return true;
   } catch (e) {
     if (cloud !== current) return cloudBookLive;
@@ -1156,6 +1147,7 @@ function devicesView() {
   const book = cloudBookLive ? new Set((cloudState.addressBook || []).map((d) => String(d.device_id))) : null;
   const listed = node.directory.list().filter((d) => {
     if (!(d.self || d.online || !d.lastSeen || now - d.lastSeen < STALE_MS)) return false;
+    // 本机留在目录里，连接图左边要它的地址和通路。别的设备只留云端地址簿里的。
     if (book && !d.self && !book.has(String(d.device_id))) return false;
     return true;
   });

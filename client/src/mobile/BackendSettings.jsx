@@ -73,9 +73,8 @@ export function useCloudAddressBook(enabled) {
   return { ...book, refresh: load };
 }
 
-/** 在地址簿里，或地址簿还不可用。本机始终保留。 */
+/** 这台在不在云端地址簿里。名单没到先不放行；老服务端没有这个接口（ids 为空）时不拦。当前设备也要在名单里，云端会把它算进去。 */
 export function listedInAddressBook(device, book) {
-  if (device?.self) return true;
   if (!book?.ready) return false;
   if (!book.ids) return true;
   const id = String(device?.device_id || device?.id || '');
