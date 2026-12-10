@@ -17,6 +17,38 @@ def is_placeholder_device_name(name: str) -> bool:
     return raw in _PLACEHOLDER_DEVICE_NAMES
 
 
+def _admin_url_set(raw) -> set[str]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return set()
+    out = set()
+    for u in raw if isinstance(raw, list) else []:
+        s = str(u or "").strip().rstrip("/")
+        if s.startswith("http://") or s.startswith("https://"):
+            out.add(s[:200])
+    return out
+
+
+def other_account_device_ids(rows, *, keep_id: str, keep_user: int, urls) -> list[tuple[str, int]]:
+    """同一管理口地址已经由现在这个账号报上来：别的账号上的旧记录该去掉。
+
+    rows 是 (device_id, user_id, admin_urls)。同一账号里的不删。
+    """
+    want = _admin_url_set(urls)
+    if not want or keep_user is None:
+        return []
+    keep = str(keep_id or "")
+    out = []
+    for device_id, user_id, have in rows:
+        if str(device_id or "") == keep or int(user_id) == int(keep_user):
+            continue
+        if want.intersection(_admin_url_set(have)):
+            out.append((str(device_id), int(user_id)))
+    return out
+
+
 def is_nameless_cli_device(name: str) -> bool:
     """只有端口、没有电脑名。网页打不开本机身份时会报到这个名字，不能算一台设备。"""
     return bool(_NAMELESS_CLI.match((name or "").strip()))

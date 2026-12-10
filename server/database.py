@@ -3367,6 +3367,22 @@ async def get_device_owner(device_id: str) -> Optional[int]:
             return row[0] if row else None
 
 
+async def reassign_device_owner(device_id: str, old_user_id: int, new_user_id: int) -> None:
+    """设备改登另一个账号：记录跟过去，旧账号的列表里不再出现。"""
+    async with connect() as db:
+        await db.execute(
+            "UPDATE devices SET user_id=? WHERE id=? AND user_id=?",
+            (new_user_id, device_id, old_user_id),
+        )
+        await db.commit()
+
+
+async def list_device_admin_rows() -> list[tuple]:
+    async with connect() as db:
+        async with db.execute("SELECT id, user_id, admin_urls FROM devices") as cur:
+            return [(r[0], r[1], r[2]) for r in await cur.fetchall()]
+
+
 async def delete_device(device_id: str, user_id: int) -> None:
     async with connect() as db:
         await db.execute(

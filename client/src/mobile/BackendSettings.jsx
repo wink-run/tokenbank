@@ -64,6 +64,16 @@ function MyDevices({ embedded, current }) {
         const rank = (d) => (d.admin_urls.length ? 2 : 0) + (d.online ? 1 : 0);
         list.sort((a, b) => rank(b) - rank(a) || String(a.name).localeCompare(String(b.name)));
         setDevices(list);
+        // 离线但有地址的，多半是这台电脑换登了别的账号，云端还留着旧记录。
+        // 后台问一下，回答「登的是别的账号」就不列
+        const stale = list.filter((d) => !d.online && d.admin_urls.length);
+        Promise.all(stale.map(async (d) => {
+          const rs = await Promise.all(d.admin_urls.map((u) => probeBackend(u, { timeoutMs: 4000 }).catch(() => null)));
+          return rs.some((r) => r?.error === 'wrong_account') ? d.id : null;
+        })).then((ids) => {
+          const other = new Set(ids.filter(Boolean));
+          if (alive && other.size) setDevices((cur) => (cur || []).filter((d) => !other.has(d.id)));
+        });
       })
       .catch(() => { if (alive) setDevices([]); });
     return () => { alive = false; };

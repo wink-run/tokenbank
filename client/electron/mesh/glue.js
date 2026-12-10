@@ -188,6 +188,15 @@ function reachNote(dev) {
 }
 
 /** 证书内容（不校验签名，只看要不要续） */
+function tokenUserId(token) {
+  try {
+    const part = String(token || '').split('.')[1];
+    if (!part) return '';
+    const json = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+    return json.sub != null ? String(json.sub) : '';
+  } catch { return ''; }
+}
+
 function certClaims(cert) {
   try { return JSON.parse(Buffer.from(String(cert).split('.')[1], 'base64url').toString('utf8')); } catch { return null; }
 }
@@ -216,7 +225,9 @@ async function ensureCloudCert({ force = false, rotated = false } = {}) {
   const endpointId = endpointIdFromSecret(identity.loadOrCreateDeviceSecret(meshDir()));
   const cur = readConfig() || {};
   const claims = certClaims(cur.cert);
-  if (!force && !needsCert(claims, { deviceId: cloud.deviceId, endpointId })) return false;
+  // 换了账号：证书上还是旧用户时要重领，旧账号的设备网络不再认这台
+  const userId = tokenUserId(cloud.token);
+  if (!force && !needsCert(claims, { userId, deviceId: cloud.deviceId, endpointId })) return false;
   const name = selfName();
   let r;
   try {

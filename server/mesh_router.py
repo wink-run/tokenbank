@@ -197,6 +197,28 @@ async def note_address(uid: int, device_id: str, *, name: str = "", platform: st
         await conn.commit()
 
 
+async def release_device_account(device_id: str, user_id: int) -> None:
+    """设备改登别的账号：从原账号的设备网络和云端地址簿拿掉。密钥不吊销，本机还用这把。"""
+    device_id = str(device_id or "").strip()
+    if not user_id or not device_id:
+        return
+    await ensure_tables()
+    async with connect() as conn:
+        await conn.execute(
+            "DELETE FROM mesh_endpoints WHERE device_id=? AND user_id=?",
+            (device_id, user_id),
+        )
+        await conn.execute(
+            "DELETE FROM mesh_approvals WHERE device_id=? AND user_id=?",
+            (device_id, user_id),
+        )
+        await conn.execute(
+            "DELETE FROM mesh_address_book WHERE device_id=? AND user_id=?",
+            (device_id, user_id),
+        )
+        await conn.commit()
+
+
 async def forget_address(uid: int, device_id: str) -> None:
     device_id = str(device_id or "").strip()
     if not uid or not device_id:

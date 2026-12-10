@@ -90,6 +90,20 @@ def test_same_name_same_family_is_one_device_even_without_platform():
     ]) == {}
 
 
+def test_same_admin_url_on_another_account_is_a_leftover():
+    """后端改登别的账号后，旧账号上同一个管理口地址不该再留着。"""
+    from device_identity import other_account_device_ids
+    rows = [
+        ("dev-new", 2, '["http://192.168.37.106:11431"]'),
+        ("dev-old", 1, '["http://192.168.37.106:11431/"]'),
+        ("dev-other", 1, '["http://10.0.0.8:11431"]'),
+        ("dev-same", 2, '["http://192.168.37.106:11431"]'),
+    ]
+    assert other_account_device_ids(
+        rows, keep_id="dev-new", keep_user=2, urls=["http://192.168.37.106:11431"],
+    ) == [("dev-old", 1)]
+
+
 def test_address_book_hides_nameless_cli():
     """云端地址簿里，CLI :端口 不是一台设备。"""
     from device_identity import visible_address_entries

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 import database as db
 from auth import get_current_user_id
 from device_assets import devices_with_assets
-from device_identity import is_nameless_cli_device
+from device_identity import is_nameless_cli_device, other_account_device_ids
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +21,40 @@ async def _touch_address_book(uid: int, device_id: str, name: str = "", platform
         await note_address(uid, device_id, name=name or "", platform=platform or "")
     except Exception as e:
         logger.warning("address book: %s", e)
+
+
+async def _drop_from_account(device_id: str, uid: int) -> None:
+    """从某个账号的设备列表、设备网络和云端地址簿里拿掉。"""
+    try:
+        from mesh_router import release_device_account
+        await release_device_account(device_id, uid)
+    except Exception as e:
+        logger.warning("release device account: %s", e)
+    await db.delete_device(device_id, uid)
+
+
+async def _move_to_account(device_id: str, old_uid: int, new_uid: int, name: str = "", platform: str = "") -> None:
+    """同一台设备改登新账号：旧账号不再看见它，云端地址簿改记到新账号下。"""
+    try:
+        from mesh_router import release_device_account
+        await release_device_account(device_id, old_uid)
+    except Exception as e:
+        logger.warning("release device account: %s", e)
+    await db.reassign_device_owner(device_id, old_uid, new_uid)
+    await _touch_address_book(new_uid, device_id, name, platform)
+
+
+async def _drop_other_accounts_at_urls(uid: int, device_id: str, urls) -> None:
+    """这台后端换过账号后，旧账号上同一管理口地址的残留记录删掉。"""
+    if not urls:
+        return
+    try:
+        rows = await db.list_device_admin_rows()
+    except Exception as e:
+        logger.warning("address book: %s", e)
+        return
+    for other_id, other_uid in other_account_device_ids(rows, keep_id=device_id, keep_user=uid, urls=urls):
+        await _drop_from_account(other_id, other_uid)
 
 router = APIRouter()
 
@@ -58,9 +92,9 @@ async def register_device(req: RegisterRequest, uid: int = Depends(get_current_u
             await db.delete_device(device_id, uid)
         return {"ok": True, "ignored": True}
     if owner_id is not None and owner_id != uid:
-        # 这个 id 是别人的，本机另外生成，不能并到对方那条记录上
-        device_id = ""
-        owner_id = None
+        # 这台设备改登了现在的账号。从旧账号的列表和云端地址簿拿掉，设备号仍是原来的。
+        await _move_to_account(device_id, owner_id, uid, req.name, req.platform)
+        owner_id = uid
     # Docker 每次重建本地文件会丢，带上来的是新 id。同名 CLI 复用已有的那条。
     # 占位名不按名字并。真实电脑名已经有记录时，下面会沿用，不再新建。
     owned_by_user = owner_id == uid
@@ -102,8 +136,11 @@ async def register_device(req: RegisterRequest, uid: int = Depends(get_current_u
 async def device_heartbeat(req: HeartbeatRequest, uid: int = Depends(get_current_user_id)):
     # verify device belongs to this user
     owner_id = await db.get_device_owner(req.device_id)
-    if owner_id != uid:
+    if owner_id is None:
         raise HTTPException(404, "Device not found")
+    if owner_id != uid:
+        # 登录换成了另一个账号：心跳也把这台设备从旧账号挪走
+        await _move_to_account(req.device_id, owner_id, uid, req.name, req.platform)
     if is_nameless_cli_device(req.name):
         await db.delete_device(req.device_id, uid)
         try:
@@ -131,6 +168,7 @@ async def device_heartbeat(req: HeartbeatRequest, uid: int = Depends(get_current
         admin_urls=req.admin_urls,
     )
     await _touch_address_book(uid, req.device_id, req.name, req.platform)
+    await _drop_other_accounts_at_urls(uid, req.device_id, req.admin_urls)
     return {"ok": True}
 
 

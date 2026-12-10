@@ -247,13 +247,13 @@ function setUserJwt(jwt) {
     _emitContext();
     return;
   }
-  // 网关先起来、后登录时，init 没能注册。CLI 在这里把新 id 换成云端已有的那条。
-  if (jwt && _config && _config.type === 'cli') {
+  // 换了账号要重新登记。云端会把这台设备从旧账号的列表和地址簿里挪走。
+  if (jwt && _config) {
     _register().then((registeredId) => {
-      if (registeredId && _config && registeredId !== _config.device_id) {
-        _config.device_id = registeredId;
-        writeDeviceId(registeredId, 'cli');
-      }
+      if (!_config) return;
+      if (registeredId) _config.device_id = registeredId;
+      const kind = _config.type === 'cli' ? 'cli' : 'desktop';
+      if (_config.device_id) writeDeviceId(_config.device_id, kind);
       _emitContext();
     }).catch(() => {});
   }
