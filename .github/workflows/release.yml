@@ -206,7 +206,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Capacitor CLI 8 要求 Node >= 22，低于这个版本 cap sync 会直接退出
+          node-version: 22
 
       - uses: actions/setup-java@v4
         with:
