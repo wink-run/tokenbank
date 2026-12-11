@@ -2255,7 +2255,16 @@ class AgentExecutor extends EventEmitter {
           : `- ${f.name}：没拉回来（${f.error || '原因不明'}）`));
     const base = String(output || '').split('\n\n产出文件（')[0];
     const text = `${base}\n\n产出文件（从 ${who} 拉回本机）：\n${lines.join('\n')}`;
-    return { output: text, files: out, remoteFiles: remote, device: who };
+    // 和跨设备同一份清单。网页 / HTTP 派活靠它签下载地址；没清单就只能把本机路径原样交出去
+    const taskOutputs = require('./task-outputs');
+    const artifacts = out.filter((f) => f.path).map((f) => {
+      const mime = taskOutputs.mimeOf(f.name || f.path);
+      return { name: f.name || path.basename(f.path), mime, kind: taskOutputs.kindOf(mime), size: Number(f.size) || 0, path: f.path };
+    });
+    return {
+      output: text, files: out, remoteFiles: remote, device: who, outputsReady: true,
+      ...(artifacts.length ? { artifacts } : {}),
+    };
   }
 
   /** 外部智能体回来的结果：派出时在等的、和应用重启后才回来的，都走这里记进任务 */
@@ -2278,13 +2287,19 @@ class AgentExecutor extends EventEmitter {
     const payload = {
       success: true, summary: handed.output, output: handed.output, stderr: '',
       files: handed.files, remoteFiles: handed.remoteFiles, device: handed.device || null, stepCount: 0,
+      ...(handed.outputsReady ? { outputsReady: true } : {}),
+      ...(handed.artifacts?.length ? { artifacts: handed.artifacts } : {}),
     };
     try {
       db.prepare("UPDATE agent_tasks SET status = 'completed', result = ?, completed_at = ? WHERE id = ?")
         .run(JSON.stringify(payload), Date.now(), taskId);
     } catch { /* 记不下结果也照常通知 */ }
     this.emit('task:completed', {
-      taskId, result: { success: true, summary: handed.output, stderr: '', files: handed.files, stepCount: 0 },
+      taskId,
+      result: {
+        success: true, summary: handed.output, stderr: '', files: handed.files, stepCount: 0,
+        ...(handed.artifacts?.length ? { artifacts: handed.artifacts } : {}),
+      },
       status: 'completed', ...this._taskEventMeta(taskId),
     });
     this.taskMetaCache.delete(taskId);
