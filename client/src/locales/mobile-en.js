@@ -32,7 +32,7 @@ export default {
   'mobile.market.emptyScope.public': 'No public agents right now.',
   'mobile.market.scope.all': 'All',
   'mobile.market.section.circle': 'Circles',
-  'mobile.market.section.public': 'Public',
+  'mobile.market.section.public': 'Public (recent)',
   'mobile.market.appDesc': '{name}, running on the owner’s computer. You get the results; their settings and keys stay private.',
   'mobile.market.ownCloud': 'Mine · runs on your device via the cloud, no credits',
   'mobile.chat.yesterday': 'Yesterday',

@@ -259,6 +259,7 @@ async def admin_delete_circle(circle_id: int):
     if not circle:
         raise HTTPException(404, "圈子不存在")
     await db.delete_circle(circle_id)
+    pool.drop_circle(circle_id)
     return {"ok": True}
 
 
@@ -272,6 +273,7 @@ async def admin_kick_circle_member(circle_id: int, member_uid: int):
     if not await db.is_circle_member(circle_id, member_uid):
         raise HTTPException(404, "该用户不在圈子中")
     await db.remove_circle_member(circle_id, member_uid)
+    pool.drop_circle(circle_id, user_id=member_uid)
     return {"ok": True}
 
 

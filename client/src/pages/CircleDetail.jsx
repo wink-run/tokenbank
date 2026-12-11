@@ -14,6 +14,7 @@ import UserAvatar, { userDisplayName, avatarColor } from '../components/UserAvat
 import { AssetMoreMenu } from '../components/ResourceAssetCard';
 import { LIB_LIST_CLS, libRowCls, LibraryRowTitle, LibrarySectionHead } from '../components/LibraryControls';
 import { getServerUrl } from '../config';
+import { dropKeptPage } from '../components/KeepAliveRoutes';
 
 /** 与资产 / 模型列表容器同款描边 */
 const CARD = 'rounded-2xl border border-zinc-200/70 dark:border-white/[0.07] bg-white/55 dark:bg-zinc-900/40';
@@ -52,6 +53,11 @@ export default function CircleDetail({ routeParams }) {
   const [inviteCopied, setInviteCopied] = useState(false);
 
   const backToCircles = () => navigate('/contribute', { state: { tradeTab: 'circles' } });
+  // 退出或解散后：丢掉这一页的缓存，并让管理圈子重新拉列表
+  const leavePage = () => {
+    dropKeptPage(`/circles/${id}`);
+    navigate('/contribute', { replace: true, state: { tradeTab: 'circles', circlesChanged: Date.now() } });
+  };
 
   function copyInvite() {
     if (!circle?.code) return;
@@ -64,12 +70,12 @@ export default function CircleDetail({ routeParams }) {
 
   async function handleDissolve() {
     if (!circle || !window.confirm(t('circles.dissolveConfirm').replace('{name}', circle.name))) return;
-    try { await dissolveCircle(id); backToCircles(); } catch (err) { setError(err?.response?.data?.detail || err.message); }
+    try { await dissolveCircle(id); leavePage(); } catch (err) { setError(err?.response?.data?.detail || err.message); }
   }
 
   async function handleLeave() {
     if (!circle || !window.confirm(t('circles.leaveConfirm').replace('{name}', circle.name))) return;
-    try { await leaveCircle(id); backToCircles(); } catch (err) { setError(err?.response?.data?.detail || err.message); }
+    try { await leaveCircle(id); leavePage(); } catch (err) { setError(err?.response?.data?.detail || err.message); }
   }
 
   const load = useCallback(async () => {

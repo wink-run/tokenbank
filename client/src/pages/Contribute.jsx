@@ -115,6 +115,90 @@ function uniqueCircleIds(ids) {
   return [...new Set((ids || []).map(id => Number(id)).filter(Boolean))];
 }
 
+/** 还在的圈子留下，已经退出的拿掉。空了就等于改回公开。 */
+function keepMemberCircles(ids, memberIds) {
+  return uniqueCircleIds(ids).filter((id) => memberIds.has(id));
+}
+
+function stripScopeMap(scope, memberIds) {
+  let changed = false;
+  const next = {};
+  for (const [key, ids] of Object.entries(scope || {})) {
+    const cur = uniqueCircleIds(ids);
+    const kept = keepMemberCircles(cur, memberIds);
+    if (kept.length !== cur.length) changed = true;
+    if (kept.length) next[key] = kept;
+  }
+  return changed ? next : scope;
+}
+
+/** 退出圈子后，把配置里只给该圈子的项改回公开，并写回。没改到返回 false。 */
+async function resetLeftCircleListings(memberIds) {
+  const cfg = (await getConfig().read().catch(() => null)) || {};
+  let changed = false;
+  const rawMc = cfg.contribute_model_circles && typeof cfg.contribute_model_circles === 'object'
+    ? cfg.contribute_model_circles : null;
+  const modelCircles = {};
+  if (rawMc) {
+    for (const [name, ids] of Object.entries(rawMc)) {
+      const cur = uniqueCircleIds(ids);
+      const kept = keepMemberCircles(cur, memberIds);
+      if (kept.length !== cur.length) changed = true;
+      if (kept.length) modelCircles[name] = kept;
+    }
+  }
+  const assistants = (cfg.contribute_assistants || []).map((item) => {
+    if (!item || typeof item === 'string') return item;
+    const cur = uniqueCircleIds(item.circle_ids);
+    const kept = keepMemberCircles(cur, memberIds);
+    if (kept.length === cur.length) return item;
+    changed = true;
+    // 圈子都没了就回到公开，不再标成圈内
+    return { ...item, circle_ids: kept, visibility: kept.length ? 'circle' : 'public' };
+  });
+  const prevIds = uniqueCircleIds(
+    cfg.contribute_circle_ids?.length ? cfg.contribute_circle_ids
+      : (cfg.contribute_circle_id ? [cfg.contribute_circle_id] : []),
+  );
+  const fromItems = uniqueCircleIds([
+    ...Object.values(modelCircles).flat(),
+    ...assistants.flatMap((item) => (item && typeof item === 'object' ? item.circle_ids : [])),
+  ]);
+  const circleIds = uniqueCircleIds([...keepMemberCircles(prevIds, memberIds), ...fromItems]);
+  if (keepMemberCircles(prevIds, memberIds).length !== prevIds.length) changed = true;
+  if (!changed) return false;
+
+  const names = [];
+  for (const group of cfg.model_groups || []) {
+    for (const model of group.models || []) {
+      const name = typeof model === 'string' ? model : model?.name;
+      if (name) names.push(name);
+    }
+  }
+  for (const model of cfg.models || []) {
+    const name = typeof model === 'string' ? model : model?.name;
+    if (name) names.push(name);
+  }
+  await getConfig().write({
+    ...cfg,
+    contribute_assistants: assistants,
+    contribute_model_circles: rawMc ? modelCircles : (cfg.contribute_model_circles || {}),
+    contribute_public_models: rawMc
+      ? [...new Set(names)].filter((name) => !modelCircles[name])
+      : (cfg.contribute_public_models || []),
+    contribute_circle_ids: circleIds,
+    contribute_circle_id: circleIds[0] ?? null,
+  });
+  return true;
+}
+
+let listingResetQueue = Promise.resolve();
+function enqueueListingReset(task) {
+  const run = listingResetQueue.then(task, task);
+  listingResetQueue = run.then(() => {}, () => {});
+  return run;
+}
+
 /** 贡献可选模型：个人源 + agent providers + 已保存配置；类型取最高优先级（图文可覆盖 chat） */
 function collectContributeAvailableModels(saved, accounts, localCfg) {
   const merged = mergeAccountsForGateway(localCfg || {}, accounts || {});
@@ -168,7 +252,7 @@ function collectContributeAvailableModels(saved, accounts, localCfg) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function ContributionConfigCard({ onStart, onStop, running, agentError, onAgentsRefresh, circles: circlesProp = null, onManageCircles, liveStats = null, settlements = [] }) {
+function ContributionConfigCard({ onStart, onStop, running, agentError, onAgentsRefresh, onRefreshLive, circles: circlesProp = null, onManageCircles, liveStats = null, settlements = [] }) {
   const { t } = useLang();
   const location = useLocation();
   const pageActive = location.pathname === '/contribute';
@@ -215,6 +299,9 @@ function ContributionConfigCard({ onStart, onStop, running, agentError, onAgents
   const [circles,         setCircles]         = useState([]);         // 可分享的圈子
   // 交易页「圈子」页签里新建 / 加入后同步到这里
   useEffect(() => { if (circlesProp) setCircles(uniqueCircles(circlesProp)); }, [circlesProp]);
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  const seenMembers = useRef(null);
   // 每一项单独选给哪些圈子：[] = 对所有人公开（默认）。键：m:模型名 / a:智能体 id
   const [itemScope, setItemScope] = useState({});
   const [scopeOpen, setScopeOpenRaw] = useState('');   // 哪一行的圈子选择开着
@@ -355,6 +442,36 @@ function ContributionConfigCard({ onStart, onStop, running, agentError, onAgents
 
   // 网关页智能体行 / 模型页来源上点「出租」：把那一项加进上架清单，等用户确认生效
   const [hydrated, setHydrated] = useState(false);
+  // 成员变了（退出、被移出、解散）：之前只给这些圈子的模型和智能体改回公开，接单用新配置重连
+  const memberKey = circlesProp
+    ? uniqueCircleIds(circlesProp.map((c) => c.id)).sort((a, b) => a - b).join(',')
+    : null;
+  useEffect(() => {
+    if (!hydrated || memberKey == null || seenMembers.current === memberKey) return undefined;
+    const first = seenMembers.current == null;
+    seenMembers.current = memberKey;
+    const memberIds = new Set(memberKey ? memberKey.split(',').map(Number) : []);
+    let cancelled = false;
+    enqueueListingReset(async () => {
+      if (cancelled) return;
+      const wrote = await resetLeftCircleListings(memberIds);
+      if (cancelled) return;
+      setItemScope((prev) => stripScopeMap(prev, memberIds));
+      setSelectedCircleIds((prev) => {
+        const next = new Set([...prev].map(Number).filter((id) => memberIds.has(id)));
+        return next.size === prev.size ? prev : next;
+      });
+      if (wrote) {
+        snapPending.current = true;
+        if (runningRef.current) await onStart?.();
+        onAgentsRefresh?.();
+      }
+      // 第一次只是对上已有名单；之后退出或解散才刷新接单中的数字和任务
+      if (!first) onRefreshLive?.();
+    }).catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只跟成员名单走
+  }, [hydrated, memberKey]);
   const [offerNote, setOfferNote] = useState('');
   useEffect(() => {
     if (!hydrated) return;
@@ -1776,7 +1893,7 @@ function fmtTaskElapsed(ms) {
 }
 
 /** 上架页：本机正在为调用方执行的智能体任务。浏览器里没有这份列表。 */
-function LiveRentals({ pageActive, onCount }) {
+function LiveRentals({ pageActive, onCount, refreshKey = 0 }) {
   const { t } = useLang();
   const [tasks, setTasks] = useState([]);
   const [now, setNow] = useState(() => Date.now());
@@ -1816,7 +1933,7 @@ function LiveRentals({ pageActive, onCount }) {
       if (!cancelled) setTasks(Array.isArray(list) ? list : []);
     });
     return () => { cancelled = true; off?.(); };
-  }, [supported]);
+  }, [supported, refreshKey]);
 
   useEffect(() => {
     if (!pageActive || tasks.length === 0) return undefined;
@@ -1917,7 +2034,13 @@ export default function Contribute() {
   const [circlesView, setCirclesView] = useState('mine');
   const [circleResult, setCircleResult] = useState(null);
   const [liveTaskCount, setLiveTaskCount] = useState(0);
+  const [tasksRefreshKey, setTasksRefreshKey] = useState(0);
+  const refreshLive = useCallback(() => {
+    getStats().then((r) => setStats(r.data)).catch(() => {});
+    setTasksRefreshKey((k) => k + 1);
+  }, []);
   const [circlesOpen, setCirclesOpen] = useState(false);   // 圈子不再是标签：从「管理圈子」打开
+  const [circlesChanged, setCirclesChanged] = useState(0); // 加入/退出后让管理页重拉列表
   useEffect(() => {
     if (!circlesOpen) return undefined;
     const onKey = (e) => { if (e.key === 'Escape') setCirclesOpen(false); };
@@ -1942,6 +2065,7 @@ export default function Contribute() {
     if (st.agentQuery) setFocusAgent({ query: st.agentQuery, at: Date.now() });
     if (st.circlesView) setCirclesView(st.circlesView);
     if (st.circleResult) setCircleResult({ ...st.circleResult, at: Date.now() });
+    if (st.circlesChanged) setCirclesChanged(st.circlesChanged);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 每次导航触发一次
   }, [location.key]);
   function changeTab(id) {
@@ -2115,13 +2239,14 @@ export default function Contribute() {
         </div>
 
         <div className={tab === 'supply' ? 'space-y-2' : 'hidden'}>
-          <LiveRentals pageActive={pageActive && tab === 'supply'} onCount={setLiveTaskCount} />
+          <LiveRentals pageActive={pageActive && tab === 'supply'} onCount={setLiveTaskCount} refreshKey={tasksRefreshKey} />
           <ContributionConfigCard
             onStart={handleStart}
             onStop={handleStop}
             running={running}
             agentError={agentError}
             onAgentsRefresh={bumpAgentsRefresh}
+            onRefreshLive={refreshLive}
             circles={myCircles}
             onManageCircles={() => setCirclesOpen(true)}
             liveStats={stats}
@@ -2151,7 +2276,7 @@ export default function Contribute() {
               <button type="button" onClick={() => setCirclesOpen(false)} aria-label={t('gateway.common.close')}
                 className="ml-auto w-8 h-8 rounded-lg text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800">✕</button>
             </div>
-            <Circles view={circlesView} circleResult={circleResult} onChanged={setMyCircles} />
+            <Circles view={circlesView} circleResult={circleResult} changedAt={circlesChanged} open={circlesOpen} onChanged={setMyCircles} />
           </div>
         </div>
 

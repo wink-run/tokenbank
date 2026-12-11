@@ -60,6 +60,17 @@ export default function KeepAliveRoutes({ configs, user, guest }) {
     setVisitedKeys(prev => (prev.includes(activeKey) ? prev : [...prev, activeKey]));
   }, [activeConfig, activeKey]);
 
+  // 退出圈子后丢掉详情页缓存，否则返回时那一页还在
+  useEffect(() => {
+    const onDrop = (e) => {
+      const path = e.detail?.path;
+      if (!path) return;
+      setVisitedKeys(prev => prev.filter(k => k !== path));
+    };
+    window.addEventListener('tb-keepalive-drop', onDrop);
+    return () => window.removeEventListener('tb-keepalive-drop', onDrop);
+  }, []);
+
   // 首次进入时 useEffect 尚未跑完，也要立刻挂载当前页
   const keysToRender = useMemo(() => {
     if (!activeConfig) return visitedKeys;
@@ -92,6 +103,12 @@ export default function KeepAliveRoutes({ configs, user, guest }) {
       })}
     </>
   );
+}
+
+/** 从缓存里拿掉某一页（例如已退出的圈子详情） */
+export function dropKeptPage(path) {
+  if (!path || typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('tb-keepalive-drop', { detail: { path } }));
 }
 
 export { findRouteConfig };

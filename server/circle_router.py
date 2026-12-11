@@ -237,6 +237,8 @@ async def dissolve_circle(circle_id: int, uid: int = Depends(get_current_user_id
     if circle["owner_id"] != uid:
         raise HTTPException(403, "仅圈主可解散圈子")
     await db.delete_circle(circle_id)
+    # 圈子没了，上架到这个圈子的模型和智能体一起下线
+    _pool.drop_circle(circle_id)
     return {"ok": True}
 
 
@@ -252,6 +254,8 @@ async def leave_circle(circle_id: int, uid: int = Depends(get_current_user_id)):
     if not await db.is_circle_member(circle_id, uid):
         raise HTTPException(400, "你不在该圈子中")
     await db.remove_circle_member(circle_id, uid)
+    # 只上架到这个圈子的模型和智能体下线；公开的、还分享给别的圈子的不动
+    _pool.drop_circle(circle_id, user_id=uid)
     return {"ok": True}
 
 
@@ -269,6 +273,7 @@ async def kick_member(circle_id: int, member_uid: int, uid: int = Depends(get_cu
     if not await db.is_circle_member(circle_id, member_uid):
         raise HTTPException(404, "该用户不在圈子中")
     await db.remove_circle_member(circle_id, member_uid)
+    _pool.drop_circle(circle_id, user_id=member_uid)
     return {"ok": True}
 
 

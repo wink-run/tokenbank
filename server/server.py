@@ -53,7 +53,7 @@ from tools_router import router as tools_router
 from worker_pool import (
     pool, WorkerConnection, worker_model_names, default_ttft_ms, worker_sharer,
     normalize_agent_cards, owner_label_from_user, shared_agent_display_name, bare_agent_name,
-    agent_resume_message,
+    agent_resume_message, models_kept_after_circle_check,
 )
 from geo_ip import client_ip_from_ws, resolve_client_ip, resolve_ip_geo, virtual_worker_geo
 from contrib_display import apply_contrib_display
@@ -1972,6 +1972,21 @@ async def worker_ws(ws: WebSocket):
                     out[name] = keep
             return out
 
+        parsed_model_circles = _parse_model_circles(msg.get("model_circles"), models, worker_circle_ids_list)
+        public_declared = [m for m in dict.fromkeys(str(x).strip() for x in (msg.get("public_models") or [])) if m in models]
+        # 退出圈子后客户端还会带旧的圈子。只上架给这些圈子的模型在这里下线，避免被当成公开
+        models = models_kept_after_circle_check(
+            models,
+            raw_model_circles=msg.get("model_circles"),
+            parsed_model_circles=parsed_model_circles,
+            public_models=public_declared,
+            sent_circle_ids=bool(circle_ids_raw),
+            allowed_circle_ids=worker_circle_ids_list,
+        )
+        model_types = {k: v for k, v in model_types.items() if k in set(models)}
+        if isinstance(parsed_model_circles, dict):
+            parsed_model_circles = {k: v for k, v in parsed_model_circles.items() if k in set(models)}
+
         ws_ip = client_ip_from_ws(ws)
         client_ip = resolve_client_ip(ws_ip, msg.get("public_ip"))
         if not client_ip and ws_ip:
@@ -1992,9 +2007,9 @@ async def worker_ws(ws: WebSocket):
             circle_id=worker_circle_ids_list[0] if len(worker_circle_ids_list) == 1 else None,
             circle_ids=worker_circle_ids_list,
             # 设了圈子时仍对所有人公开的模型（只认本次注册里真有的）
-            public_models=[m for m in dict.fromkeys(str(x).strip() for x in (msg.get("public_models") or [])) if m in models],
+            public_models=[m for m in public_declared if m in models],
             # 新客户端：每个模型给哪些圈子（只留本人在的圈子、本次真有的模型）
-            model_circles=_parse_model_circles(msg.get("model_circles"), models, worker_circle_ids_list),
+            model_circles=parsed_model_circles,
             client_ip=client_ip,
         )
         pool.add(worker)

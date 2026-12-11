@@ -276,6 +276,24 @@ function AgentRow({ agent: a, conv, first }) {
   );
 }
 
+/** 市场名单还在路上：按名片的样子占位，灰条闪动，避免底下三块空白 */
+function AgentListSkeleton({ label }) {
+  return (
+    <div className="rounded-2xl bg-white dark:bg-zinc-900 overflow-hidden" aria-busy="true" aria-label={label}>
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="flex items-center gap-3 pl-3">
+          <div className="w-11 h-11 rounded-xl bg-zinc-200/90 dark:bg-white/10 animate-pulse shrink-0" />
+          <div className={`min-w-0 flex-1 py-2.5 pr-3 space-y-2 ${i ? 'border-t border-zinc-900/[0.06] dark:border-white/10' : ''}`}>
+            <div className="h-3.5 w-28 rounded-md bg-zinc-200/90 dark:bg-white/10 animate-pulse" />
+            <div className="h-2.5 w-3/5 rounded-md bg-zinc-100 dark:bg-white/[0.06] animate-pulse" />
+            <div className="h-2.5 w-24 rounded-md bg-zinc-100 dark:bg-white/[0.06] animate-pulse" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // 回到市场时先显示上次的列表，后台再刷新，不再每次闪骨架屏
 let cachedAgents = null;
 // 最近一次的游乐场智能体（已按设备合并）：工作台「试一下」按 id 找到要打开的那个
@@ -443,9 +461,7 @@ function Market() {
         ))}
 
         {/* 市场还在加载：占位放在游乐场的智能体下面 */}
-        {scope !== 'mine' && loading && !agents.length && [0, 1, 2].map((i) => (
-          <div key={i} className="h-[68px] rounded-2xl bg-white dark:bg-zinc-900 animate-pulse" />
-        ))}
+        {scope !== 'mine' && loading && !agents.length && <AgentListSkeleton label={t('common.loading')} />}
         {scope !== 'mine' && failed && (
           <button type="button" onClick={refresh} className="rounded-2xl bg-white dark:bg-zinc-900 p-4 text-[13px] text-zinc-500">
             {t('mobile.market.loadFailed')}

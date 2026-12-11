@@ -32,7 +32,7 @@ export default {
   'mobile.market.emptyScope.public': '暂时没有公开的智能体',
   'mobile.market.scope.all': '全部',
   'mobile.market.section.circle': '圈子',
-  'mobile.market.section.public': '公开',
+  'mobile.market.section.public': '公开（最近使用）',
   'mobile.market.appDesc': '{name}，在主人的电脑上执行。你只拿结果，碰不到对方的配置和密钥。',
   'mobile.market.ownCloud': '我的 · 经云端在自己设备上执行，不花积分',
   'mobile.chat.yesterday': '昨天',

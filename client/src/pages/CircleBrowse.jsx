@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
 import { useAuth } from '../store/index';
@@ -17,7 +17,7 @@ function circleColor(name = '') {
 }
 
 /** 发现公开圈子（嵌在「交易 → 圈子」里） */
-export default function CircleBrowse({ onJoined }) {
+export default function CircleBrowse({ onJoined, revision = 0 }) {
   const { t } = useLang();
   const { user } = useAuth();
   const myId = user?.id;
@@ -72,11 +72,14 @@ export default function CircleBrowse({ onJoined }) {
     }
   }
 
-  // 输入即搜（防抖），不必再点「搜索」
+  const revSeen = useRef(revision);
+  // 输入即搜（防抖）。加入/退出把 revision 顶上去时立刻重拉，不让旧圈子留在列表里
   useEffect(() => {
-    const id = setTimeout(() => load(query.trim()), 300);
+    const immediate = revSeen.current !== revision;
+    revSeen.current = revision;
+    const id = setTimeout(() => load(query.trim()), immediate ? 0 : 300);
     return () => clearTimeout(id);
-  }, [query, load]);
+  }, [query, load, revision]);
 
   function renderAction(c) {
     const isMember = c.join_status === 'member';

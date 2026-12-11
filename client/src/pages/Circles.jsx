@@ -14,12 +14,13 @@ import {
 } from '../components/LibraryControls';
 import { AssetMoreMenu } from '../components/ResourceAssetCard';
 import CircleBrowse from './CircleBrowse';
+import { dropKeptPage } from '../components/KeepAliveRoutes';
 
 /**
  * 圈子 = 交易范围：嵌在「交易 → 圈子」页签里管理我的圈子 / 发现公开圈子。
  * view / circleResult 由交易页按导航 state 传入（旧 /circles 路由与邀请链接都会落到这里）。
  */
-export default function Circles({ view: viewProp = 'mine', circleResult = null, onChanged }) {
+export default function Circles({ view: viewProp = 'mine', circleResult = null, changedAt = 0, open = false, onChanged }) {
   const { t } = useLang();
   const navigate = useNavigate();
   const [owned, setOwned]           = useState([]);
@@ -40,6 +41,14 @@ export default function Circles({ view: viewProp = 'mine', circleResult = null, 
   const [joinLoading, setJoinLoading] = useState(false);
   const [joinError, setJoinError]   = useState('');
   const discoverRef = useRef(null);
+  const loadedOnce = useRef(false);
+  // 加入/退出后让「发现公开圈子」跟着重拉，别留着已经加入或已经退出的那一行
+  const [browseRev, setBrowseRev] = useState(0);
+  const refreshLists = async (circleId) => {
+    if (circleId) dropKeptPage(`/circles/${circleId}`);
+    await load();
+    setBrowseRev(n => n + 1);
+  };
   const scrollToDiscover = () => discoverRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const [joinBanner, setJoinBanner] = useState(null);
   // 从社区网络 / 旧 /circles/browse 跳来：定位到「发现公开圈子」
@@ -54,11 +63,13 @@ export default function Circles({ view: viewProp = 'mine', circleResult = null, 
     else if (r.full) setJoinBanner({ type: 'warning', key: 'circles.fullAutoJoinFailed' });
     else if (r.ok) setJoinBanner({ type: 'success', key: 'circles.joinSuccess' });
     load();
+    setBrowseRev(n => n + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅随新的入圈结果触发
   }, [circleResult]);
 
   async function load() {
-    setListLoading(true);
+    // 已经有列表时在后台换新数据，避免每次点开都先闪成骨架
+    if (!loadedOnce.current) setListLoading(true);
     try {
       const [o, j] = await Promise.all([listMyCircles(), listJoinedCircles()]);
       const ownedList = o.data?.circles || [];
@@ -85,6 +96,7 @@ export default function Circles({ view: viewProp = 'mine', circleResult = null, 
         .catch(() => [c.id, 0])))
         .then(pairs => setRequestCounts(Object.fromEntries(pairs)));
       setJoined(joinedList.map(c => ({ ...c, members: memberMap[c.id] || [] })));
+      loadedOnce.current = true;
     } catch (_) {
       setOwned([]);
       setJoined([]);
@@ -94,6 +106,18 @@ export default function Circles({ view: viewProp = 'mine', circleResult = null, 
   }
 
   useEffect(() => { load(); }, []);
+  // 弹层一直挂着，关掉再开不会重挂载，所以每次点开都拉最新的
+  useEffect(() => {
+    if (!open) return;
+    refreshLists();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开时重拉
+  }, [open]);
+  // 从圈子详情退出/解散后回到这里：管理页一直挂着，不会自己重挂载
+  useEffect(() => {
+    if (!changedAt) return;
+    refreshLists();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在成员变化的时间戳上重拉
+  }, [changedAt]);
 
   async function handleCreate(e) {
     e.preventDefault();
@@ -113,13 +137,13 @@ export default function Circles({ view: viewProp = 'mine', circleResult = null, 
   async function handleDissolve(circle) {
     if (!confirm(t('circles.dissolveConfirm').replace('{name}', circle.name))) return;
     await dissolveCircle(circle.id);
-    await load();
+    await refreshLists(circle.id);
   }
 
   async function handleLeave(circle) {
     if (!confirm(t('circles.leaveConfirm').replace('{name}', circle.name))) return;
     await leaveCircle(circle.id);
-    await load();
+    await refreshLists(circle.id);
   }
 
   function extractCode(input) {
@@ -158,7 +182,7 @@ export default function Circles({ view: viewProp = 'mine', circleResult = null, 
         setJoinBanner({ type: 'success', key: 'circles.joinSuccessNamed', params: { name: joinPreview.circle.name } });
       }
       setJoinInput(''); setJoinPreview(null); setShowJoin(false);
-      await load();
+      if (!d.full) await refreshLists(joinPreview.circle?.id);
     } catch (err) {
       setJoinError(err?.response?.data?.detail || t('circles.joinFailed'));
     } finally {
@@ -421,7 +445,7 @@ export default function Circles({ view: viewProp = 'mine', circleResult = null, 
       {/* 发现公开圈子：常驻在「我的圈子」下方，不用切换 */}
       <section ref={discoverRef} className="scroll-mt-4">
         <LibrarySectionHead title={<span><span className="text-violet-500 mr-1" aria-hidden>✦</span>{t('circles.menu.discover')}</span>} extra={t('circles.browse.subtitle')} />
-        <CircleBrowse onJoined={load} />
+        <CircleBrowse onJoined={load} revision={browseRev} />
       </section>
 
       {/* 邀请同好弹框：挂 body，避开主栏 backdrop-filter 裁切 fixed */}

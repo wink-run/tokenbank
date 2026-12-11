@@ -474,6 +474,20 @@ class WorkerPool:
         except ValueError:
             pass
 
+    def drop_circle(self, circle_id: int, user_id: Optional[int] = None) -> None:
+        """退出、被移出或解散圈子后，把上架到这个圈子的模型和智能体立刻下线。
+
+        只传 circle_id 时所有节点都摘（解散）。传了 user_id 只动这个人的节点。
+        还分享给别的圈子、或本来就公开的，继续在线。
+        """
+        cid = _as_cid(circle_id)
+        if cid is None:
+            return
+        for w in list(self._workers):
+            if user_id is not None and getattr(w, "user_id", None) != user_id:
+                continue
+            _drop_circle_on_worker(self, w, cid)
+
     def remember_agent_cards(self, worker: WorkerConnection) -> None:
         """记下这一端当前上架的名片。空名单不覆盖，避免重启瞬间把上次的上架清掉。"""
         key = _terminal_key(worker)
@@ -1060,6 +1074,107 @@ class WorkerPool:
 
 
 pool = WorkerPool()
+
+
+def _as_cid(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def models_kept_after_circle_check(models, *, raw_model_circles, parsed_model_circles,
+                                    public_models, sent_circle_ids, allowed_circle_ids) -> list:
+    """注册时：声明只给某些圈子、但这些圈子都已经不是成员的模型，直接下线。
+
+    空的圈子列表表示公开，保留。不能因为圈子被摘掉就改成对所有人公开。
+    """
+    names = [m for m in (models or []) if m]
+    public = {m for m in (public_models or []) if m}
+    parsed = parsed_model_circles or {}
+    drop = set()
+    if isinstance(raw_model_circles, dict):
+        for name, ids in raw_model_circles.items():
+            if name not in names or not isinstance(ids, list) or not ids:
+                continue
+            if not parsed.get(name):
+                drop.add(name)
+    elif sent_circle_ids and not allowed_circle_ids:
+        # 旧客户端整台节点只给圈子；圈子全部失效后，没标公开的模型下线
+        drop.update(n for n in names if n not in public)
+    return [n for n in names if n not in drop]
+
+
+def _drop_circle_on_worker(pool: "WorkerPool", w, cid: int) -> None:
+    """从一台在线节点摘掉一个圈子。只上架给它的模型和智能体从名单里拿掉。"""
+    before = worker_circle_ids(w)
+    model_hit = [m for m in (w.models or []) if cid in model_circle_ids(w, m)]
+    agent_hit = False
+    for card in getattr(w, "agents", None) or []:
+        if not isinstance(card, dict):
+            continue
+        ids = card.get("circle_ids")
+        if isinstance(ids, list) and any(_as_cid(x) == cid for x in ids):
+            agent_hit = True
+            break
+        if (card.get("visibility") or "public") == "circle" and cid in before:
+            agent_hit = True
+            break
+    if cid not in before and not model_hit and not agent_hit:
+        return
+
+    # 摘掉之后没有任何圈子剩下的，才是「只上架到这个圈子」
+    drop_models = []
+    for m in model_hit:
+        if not (model_circle_ids(w, m) - {cid}):
+            drop_models.append(m)
+    gone = set(drop_models)
+
+    w.circle_ids = [x for x in (w.circle_ids or []) if _as_cid(x) != cid]
+    if _as_cid(getattr(w, "circle_id", None)) == cid:
+        w.circle_id = w.circle_ids[0] if len(w.circle_ids) == 1 else None
+    if isinstance(w.model_circles, dict):
+        cleaned = {}
+        for name, ids in w.model_circles.items():
+            if name in gone or not isinstance(ids, list):
+                continue
+            keep = [x for x in ids if _as_cid(x) != cid]
+            if keep:
+                cleaned[name] = keep
+        w.model_circles = cleaned
+    if gone:
+        w.models = [m for m in (w.models or []) if m not in gone]
+        if isinstance(getattr(w, "model_types", None), dict):
+            for m in gone:
+                w.model_types.pop(m, None)
+        if isinstance(getattr(w, "public_models", None), list):
+            w.public_models = [m for m in w.public_models if m not in gone]
+
+    kept = []
+    changed = False
+    for card in getattr(w, "agents", None) or []:
+        if not isinstance(card, dict):
+            continue
+        vis = card.get("visibility") or "public"
+        ids = card.get("circle_ids")
+        if isinstance(ids, list) and any(_as_cid(x) == cid for x in ids):
+            left = [x for x in ids if _as_cid(x) != cid]
+            # 圈子都没了就下线，不要把「只给圈子」改成公开
+            if vis == "circle" and not left:
+                changed = True
+                continue
+            card = {**card, "circle_ids": left}
+            changed = True
+        elif vis == "circle" and not isinstance(ids, list) and not worker_circle_ids(w):
+            changed = True
+            continue
+        kept.append(card)
+    if changed:
+        w.agents = kept
+        if kept:
+            pool.remember_agent_cards(w)
+        else:
+            pool.forget_agent_cards(w)
 
 
 def model_circle_ids(w, model: str) -> set[int]:
