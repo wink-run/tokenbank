@@ -266,4 +266,15 @@ test('while a reply is still running, the chat shows how far the lookup got, and
   assert.equal(mergeChunk('查', '过了', { isDelta: true }), '查过了');
   assert.equal(mergeChunk('查过了', '查过了，情况是这样：', { isSnapshot: true }), '查过了，情况是这样：');
   assert.equal(mergeChunk('先看一下', '查过了，情况是这样。', { isSnapshot: true }), '先看一下\n\n查过了，情况是这样。');
+  // 流式增量丢掉换行后，文末快照是同一篇的排版稿，不能再贴一遍
+  const glued = '**问题：**交回的文件只有本机路径。根因：收文件有两条实现，外部那条没生成清单。';
+  const formatted = '**问题：**\n\n交回的文件只有本机路径。\n\n根因：收文件有两条实现，外部那条没生成清单。';
+  assert.equal(mergeChunk(glued, formatted, { isSnapshot: true }), formatted);
+  assert.equal(mergeChunk(formatted, formatted, { isSnapshot: true }), formatted);
+  assert.equal(mergeChunk('查过了', '\n\n下一句', { isDelta: true }), '查过了\n\n下一句');
+  const doubled = `${formatted}\n\n${formatted}`;
+  assert.equal(convo._internal.collapseRepeatedBody(doubled), formatted);
+  const left = '先说结论：交回的文件在结果里只有本机路径，远端打不开。';
+  const right = '根因是收文件有两条实现，外部智能体那条没有生成产出清单。';
+  assert.equal(convo._internal.collapseRepeatedBody(`${left}\n\n${right}`), `${left}\n\n${right}`);
 });

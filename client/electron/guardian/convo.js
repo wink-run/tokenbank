@@ -303,19 +303,69 @@ function liveLine(status) {
   return `${head}\n${recent.map(x => `- ${x}`).join('\n')}`;
 }
 
+function tightText(s) {
+  return String(s).replace(/\s+/g, '').toLowerCase();
+}
+
+function lineBreaks(s) {
+  return (String(s).match(/\n/g) || []).length;
+}
+
+/**
+ * 两段去掉空白后是同一篇（流式增量丢掉换行，文末快照才是排版稿）。
+ * 短的只占长的一小段时不当成同一篇，进度句和正文仍要接在一起。
+ * 返回应留下的那一份；对不上则返回 null。
+ */
+function collapseSameArticle(a, b) {
+  const ta = tightText(a);
+  const tb = tightText(b);
+  if (!ta || !tb || ta.length < 24 || tb.length < 24) return null;
+  if (ta !== tb && !tb.includes(ta) && !ta.includes(tb)) return null;
+  const shorter = Math.min(ta.length, tb.length);
+  const longer = Math.max(ta.length, tb.length);
+  if (shorter / longer < 0.72) return null;
+  if (lineBreaks(b) > lineBreaks(a)) return b;
+  if (lineBreaks(a) > lineBreaks(b)) return a;
+  return b.length >= a.length ? b : a;
+}
+
 /**
  * 把流式片段拼成一篇正文。
  * 增量接在后面；完整快照若已包含前文就换上，避免 token 和全文各贴一遍。
+ * 快照只是同一篇的排版稿时换上那一份，不再用空行把两份接起来。
  */
 function mergeChunk(prev, next, { isDelta = false, isSnapshot = false } = {}) {
   const a = String(prev || '');
   const b = String(next || '');
   if (!b) return a;
   if (!a) return b;
-  if (a === b || a.startsWith(b)) return a;
+  if (a === b) return a;
+  const same = collapseSameArticle(a, b);
+  if (same) return same;
+  if (a.startsWith(b)) return a;
   if (b.startsWith(a) || b.includes(a)) return b;
+  if (a.includes(b)) return a;
   if (isSnapshot && !isDelta) return `${a.replace(/\s+$/, '')}\n\n${b.replace(/^\s+/, '')}`;
   return a + b;
+}
+
+/** 整段正文被空行隔开贴了两遍时，只留排版更好的那一份。内部段落的空行对不上同一篇，留着。 */
+function collapseRepeatedBody(text) {
+  const raw = String(text || '').trim();
+  if (raw.length < 48) return raw;
+  const mid = Math.floor(raw.length / 2);
+  const slack = Math.max(80, Math.floor(raw.length * 0.08));
+  let from = 0;
+  while (from < raw.length) {
+    const cut = raw.indexOf('\n\n', from);
+    if (cut < 0) break;
+    if (Math.abs(cut - mid) <= slack) {
+      const one = collapseSameArticle(raw.slice(0, cut), raw.slice(cut));
+      if (one) return String(one).trim();
+    }
+    from = cut + 2;
+  }
+  return raw;
 }
 
 /** 失败时说人话。超时是查太久，不是执行应用没登录。 */
@@ -362,8 +412,12 @@ function askModel(text) {
     .then(() => executor.dispatchAndWait(require('./chat').AGENT_ID, text, {
       workingDir: os.homedir(), sessionKey: 'guardian-chat', continueSession: !!state().chatStarted, clientId: 'guardian-chat',
       onStep: (evt) => {
-        if (evt.stepType !== 'output' || !String(evt.content || '').trim()) return;
-        streamed = mergeChunk(streamed, evt.content, { isDelta: !!evt.is_delta, isSnapshot: !!evt.is_snapshot });
+        if (evt.stepType !== 'output') return;
+        const chunk = String(evt.content ?? '');
+        // 纯换行也要拼进去。丢掉的话段落会粘成一行，文末快照对不上，同一篇会再输出一遍
+        if (!chunk) return;
+        streamed = mergeChunk(streamed, chunk, { isDelta: !!evt.is_delta, isSnapshot: !!evt.is_snapshot });
+        if (!chunk.trim()) return;
         publish(streamed, 'text');
       },
       onProgress: (status) => {
@@ -375,8 +429,8 @@ function askModel(text) {
       stopPublish();
       setState({ chatStarted: true });
       // summary 会把每个 token 用空行拼起来。已经流式拼好的正文优先
-      const summary = String(status?.result?.summary || status?.result?.output || '').trim();
-      const out = streamed.trim() || summary;
+      const summary = collapseRepeatedBody(String(status?.result?.summary || status?.result?.output || '').trim());
+      const out = collapseRepeatedBody(streamed.trim()) || summary;
       const failed = status?.status !== 'completed' || !out;
       patch(pending.id, {
         pending: false,
@@ -538,4 +592,4 @@ function list({ limit = 80 } = {}) {
   return all().slice(-limit);
 }
 
-module.exports = { push, open, list, say, quick, unread, brief, chooseRuntime, add, remind, cancelReminders, armReminders, _internal: { all, state, setState, awaiting, OPEN, liveLine, explainFail, mergeChunk, describeLook } };
+module.exports = { push, open, list, say, quick, unread, brief, chooseRuntime, add, remind, cancelReminders, armReminders, _internal: { all, state, setState, awaiting, OPEN, liveLine, explainFail, mergeChunk, collapseRepeatedBody, describeLook } };
