@@ -239,7 +239,7 @@ test('远端任务失联：标失联并写原因；那台设备回来后用真�
   }
 }));
 
-test('跑在其他设备上的任务做完：小文件自动拉回、大文件等点了再拉，输出里写清文件在哪', () => withDb(async () => {
+test('跑在其他设备上的任务做完：小文件自动拉回、大文件等点了再拉，正文不写本机路径', () => withDb(async () => {
   const glue = require('../mesh/glue');
   const pollerOrig = executor._pollMeshTask;
   const pullOrig = glue.pullFile;
@@ -258,7 +258,11 @@ test('跑在其他设备上的任务做完：小文件自动拉回、大文件�
     await executor._pullMeshOutputs('mesh:dev-e:t1');
     assert.deepEqual(pulled, ['cover.png'], '只自动拉小的');
     let row = await executor.getTaskStatus('mesh:dev-e:t1');
-    assert.match(row.result.output, /cover\.png → .*cover\.png/);
+    // 已经拉回的文件走 artifacts，正文只说明还留在对面的
+    const cover = row.result.files.find((f) => f.name === 'cover.png');
+    assert.ok(cover?.path?.endsWith('cover.png'), '小文件在本机');
+    assert.ok((row.result.artifacts || []).some((a) => a.name === 'cover.png' && a.path));
+    assert.doesNotMatch(row.result.output, /cover\.png →/);
     assert.match(row.result.output, /film\.mp4（80\.0MB，还在那台设备上/);
     const listed = executor.listTodayTasks('claude-code');
     assert.equal(listed[0].device, 'mini');

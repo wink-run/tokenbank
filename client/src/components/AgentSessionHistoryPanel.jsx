@@ -60,7 +60,7 @@ export default function AgentSessionHistoryPanel({
   onDeleted,
 }) {
   const { t } = useLang();
-  // 列表从空开始。readyKey 对上当前智能体之前，不画任何一条，避免先闪上一个智能体。
+  // 列表从空开始。这次查询的 readyKey 对上之前，不画任何一条。
   const [localItems, setLocalItems] = useState([]);
   const [orphanDbItems, setOrphanDbItems] = useState([]);
   const [readyKey, setReadyKey] = useState(null);
@@ -68,13 +68,24 @@ export default function AgentSessionHistoryPanel({
   const agentKeyRef = useRef(agentKey);
   agentKeyRef.current = agentKey;
 
+  // 打开或换了智能体：同一帧清掉上一份，避免请求回来前先闪旧会话。
+  const openKey = open ? (agentKey || '') : null;
+  const [shownKey, setShownKey] = useState(null);
+  if (shownKey !== openKey) {
+    setShownKey(openKey);
+    setLocalItems([]);
+    setOrphanDbItems([]);
+    setReadyKey(null);
+    setLoading(!!openKey);
+  }
+
   const listReady = readyKey === agentKey;
 
   const refreshLocal = useCallback(() => {
     setLocalItems(listAgentSessionSnapshots(agentKey));
   }, [agentKey]);
 
-  // 本地快照先画出来。数据库只补还没进本地的任务，而且只取摘要。
+  // 数据库只补还没进本地的任务，而且只取摘要。整份列表等这次返回后再画。
   const loadOrphanDbSessions = useCallback(async (requestedKey, locals) => {
     if (!window.electronAPI?.agent?.listRecentTasks || !listAgentId) {
       return { locals, orphans: [] };
@@ -162,17 +173,20 @@ export default function AgentSessionHistoryPanel({
     let cancelled = false;
     const requestedKey = agentKey;
     const locals = listAgentSessionSnapshots(requestedKey);
-    setOrphanDbItems([]);
-    setLocalItems(locals);
-    setReadyKey(requestedKey);
+    // 结果回来之前保持空白 loading，不先铺本地快照
     setLoading(true);
     loadOrphanDbSessions(requestedKey, locals).then((result) => {
       if (cancelled || !result || agentKeyRef.current !== requestedKey) return;
       setLocalItems(result.locals);
       setOrphanDbItems(result.orphans);
+      setReadyKey(requestedKey);
       setLoading(false);
     }).catch(() => {
       if (cancelled || agentKeyRef.current !== requestedKey) return;
+      // 库没读到时退回本地快照，也算这次的结果，不再留着上一份
+      setLocalItems(locals);
+      setOrphanDbItems([]);
+      setReadyKey(requestedKey);
       setLoading(false);
     });
     return () => { cancelled = true; };
@@ -296,9 +310,9 @@ export default function AgentSessionHistoryPanel({
 
   if (!open) return null;
 
-  // 换了智能体或刚打开：这一帧就进 loading，不把上一份会话画出来
-  const pending = !listReady;
-  const empty = !pending && !sessions.length && !loading;
+  // 这次结果还没回来：只显示 loading，不画上一份会话
+  const pending = !listReady || loading;
+  const empty = !pending && !sessions.length;
 
   return createPortal(
     <div
@@ -327,8 +341,11 @@ export default function AgentSessionHistoryPanel({
           {empty && (
             <p className="text-center text-sm text-zinc-400 py-10">{t('debug.history.empty')}</p>
           )}
-          {(pending || (loading && !sessions.length)) && (
-            <p className="text-center text-sm text-zinc-400 py-6">{t('debug.history.loading')}</p>
+          {pending && (
+            <div className="flex items-center justify-center gap-2 py-10 text-sm text-zinc-400">
+              <span className="w-4 h-4 border-2 border-zinc-300 dark:border-zinc-600 border-t-blue-500 rounded-full animate-spin" aria-hidden />
+              {t('debug.history.loading')}
+            </div>
           )}
 
           {!pending && sessions.length > 0 && (
