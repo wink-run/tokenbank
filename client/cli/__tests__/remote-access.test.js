@@ -140,4 +140,11 @@ test('管理口：读文件、分段读、别的网站来的请求挡掉', async
   const app = await request('/api/gateway/status', { headers: { Origin: 'capacitor://localhost' } });
   assert.equal(app.status, 200);
   assert.equal(app.headers['access-control-allow-origin'], 'capacitor://localhost');
+  // Android WebView 来源是 https://localhost；带端口的本机页面仍然拒绝
+  const android = await request('/api/gateway/status', { headers: { Origin: 'https://localhost' } });
+  assert.equal(android.status, 200);
+  assert.equal(android.headers['access-control-allow-origin'], 'https://localhost');
+  const localPage = await request('/api/gateway/status', { headers: { Origin: 'http://localhost:5173' } });
+  assert.equal(localPage.status, 403);
+  assert.equal(localPage.headers['access-control-allow-origin'], undefined);
 });

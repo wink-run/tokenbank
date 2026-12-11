@@ -85,6 +85,12 @@ test('the iOS app origin is accepted and keeps its CORS header', async () => {
   assert.equal(res.headers.get('access-control-allow-origin'), 'capacitor://localhost');
 });
 
+test('the Android app origin is accepted and keeps its CORS header', async () => {
+  const res = await post('/api/bridge/invoke', { channel: 'resource:listResources', args: [{}] }, { Origin: 'https://localhost' });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('access-control-allow-origin'), 'https://localhost');
+});
+
 test('unknown or non-whitelisted channels are refused', async () => {
   const res = await post('/api/bridge/invoke', { channel: 'config:write', args: [{}] });
   assert.equal(res.status, 404);

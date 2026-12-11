@@ -10,7 +10,9 @@
 // 安全：admin-api 本身不做鉴权（由运维控制绑定地址），但这里能执行命令行智能体，
 // 所以只接受同源请求：必须带 X-TokenBank-Bridge 头（跨站请求会被 CORS 预检拦下），
 // 有 Origin 时必须与 Host 一致，响应不带 Access-Control-Allow-Origin。
-// 例外：iOS App（Capacitor）页面来源 capacitor://localhost。普通网页拿不到这个来源，信任它不会放宽浏览器侧的保护。
+// 例外：App 页面来源。iOS 是 capacitor://localhost，普通网页拿不到。
+// Android WebView 不能用自定义 scheme，来源固定是 https://localhost（默认端口，不带端口号）。
+// 带端口的本机页面（如 http://localhost:5173）不在这里，仍然拒绝。
 'use strict';
 
 const Module = require('module');
@@ -23,9 +25,12 @@ const ALLOWED_PREFIXES = ['resource:', 'agent:', 'community:', 'guardian:', 'mcp
   'gateway:', 'localStats:', 'localConfig:', 'policies:', 'config:', 'apps:', 'device:'];
 const LOCAL_ONLY_CHANNELS = new Set(['llm:fetch']);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
-const APP_ORIGINS = new Set(['capacitor://localhost']);
+const APP_ORIGINS = new Set([
+  'capacitor://localhost', // iOS
+  'https://localhost', // Android
+]);
 
-/** 是否为 iOS App 的页面来源 */
+/** 是否为 iOS / Android App 的页面来源 */
 function isAppOrigin(origin) {
   return APP_ORIGINS.has(String(origin || ''));
 }

@@ -101,6 +101,11 @@ test('别的网站来的请求挡掉，App 来源给跨域头', async () => {
   assert.equal(evil.status, 403);
   const app = await request('/api/gateway/status', { headers: { Origin: 'capacitor://localhost' } });
   assert.equal(app.headers['access-control-allow-origin'], 'capacitor://localhost');
+  const android = await request('/api/gateway/status', { headers: { Origin: 'https://localhost' } });
+  assert.equal(android.status, 200);
+  assert.equal(android.headers['access-control-allow-origin'], 'https://localhost');
+  const localPage = await request('/api/gateway/status', { headers: { Origin: 'https://localhost:8443' } });
+  assert.equal(localPage.status, 403);
 });
 
 test('事件流：远程调用里的进度推给连上来的手机', async () => {

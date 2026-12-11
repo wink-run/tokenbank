@@ -16,7 +16,10 @@
     "rebuild": "electron-rebuild -f -w better-sqlite3",
     "ios:version": "node scripts/ios-version.js",
     "ios:sync": "node scripts/ios-version.js && vite build && cap sync ios",
-    "ios:open": "cap open ios"
+    "ios:open": "cap open ios",
+    "android:version": "node scripts/android-version.js",
+    "android:sync": "node scripts/android-version.js && vite build && cap sync android",
+    "android:apk": "node scripts/android-version.js && vite build && cap sync android && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
     "@capacitor/app": "^8.1.2",
@@ -44,6 +47,7 @@
     "ws": "^8.20.0"
   },
   "devDependencies": {
+    "@capacitor/android": "^8.6.3",
     "@capacitor/cli": "^8.6.3",
     "@capacitor/core": "^8.6.3",
     "@capacitor/ios": "^8.6.3",

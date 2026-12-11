@@ -24,7 +24,8 @@ const DENIED = new Set([
   'gateway:setUserAuth',
 ]);
 const EVENT_PREFIXES = [...ALLOWED_PREFIXES, 'catalog:'];
-const APP_ORIGIN = 'capacitor://localhost';
+// iOS 是 capacitor://localhost；Android WebView 只能是 https://localhost（不带端口）
+const APP_ORIGINS = new Set(['capacitor://localhost', 'https://localhost']);
 
 const handlers = new Map();
 const events = new EventEmitter();
@@ -77,18 +78,19 @@ async function call(channel, args = []) {
 // ── HTTP ─────────────────────────────────────────────────────────────────────
 
 function setCors(req, res) {
-  if (req.headers.origin !== APP_ORIGIN) return;
-  res.setHeader('Access-Control-Allow-Origin', APP_ORIGIN);
+  const origin = req.headers.origin;
+  if (!APP_ORIGINS.has(origin)) return;
+  res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range, X-TokenBank-Bridge, X-TokenBank-Server');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
 }
 
-/** 带 Origin 的只认同源和 iOS App：挡住别的网站借浏览器调用 */
+/** 带 Origin 的只认同源和 App：挡住别的网站借浏览器调用 */
 function originAllowed(req) {
   const origin = req.headers.origin;
-  if (!origin || origin === APP_ORIGIN) return true;
+  if (!origin || APP_ORIGINS.has(origin)) return true;
   try { return new URL(origin).host === req.headers.host; } catch { return false; }
 }
 

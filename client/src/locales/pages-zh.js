@@ -249,10 +249,6 @@ export default {
 
   // ── AppManager 列表 ──
   'gateway.apps.new': '+ 新建应用',
-  'gateway.docker.agentsTitle': 'Docker 版：命令行智能体装在容器里运行',
-  'gateway.docker.agentsInstall': '在「应用百宝箱」里一键安装 Claude Code、pi 等，装在 /data 下，升级镜像后还在；装好后在下面列表里点「接入」。',
-  'gateway.docker.agentsLogin': '首次使用要在容器里登录一次（登录状态保存在 /data），例如：',
-  'gateway.docker.agentsWorkspace': '智能体默认在 /workspace 里干活，把项目目录挂载到这里就行。',
   'gateway.apps.newHint': '应用百宝箱里没有的应用，可以用「新建应用」通过 API 接入',
   'gateway.apps.loading': '加载中…',
   'gateway.apps.empty': '还没发现认识的应用。装好 Claude Code / Codex 后会出现在这里，点「接入」就行；也可以用上面的「+ 新建应用」手动添加。',

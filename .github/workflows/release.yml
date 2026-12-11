@@ -194,6 +194,72 @@ jobs:
             client/dist-app/*.exe
             client/dist-app/latest.yml
 
+  # ── Android .apk ─────────────────────────────────────────────────────────────
+  build-android:
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # versionCode = 提交数，浅克隆会把构建号算成 1
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install dependencies
+        working-directory: client
+        env:
+          npm_config_cache: /tmp/npm-cache-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "npm ci attempt ${attempt}..."
+            npm cache clean --force
+            npm ci && exit 0
+            echo "npm ci failed, retrying..."
+            sleep 3
+          done
+          exit 1
+
+      - name: Build Android APK
+        working-directory: client
+        run: |
+          set -euo pipefail
+          # 打标签时版本名跟标签走；构建号仍由 android-version.js 按提交数写
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            export TOKENBANK_ANDROID_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            if [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+              export ANDROID_HOME="${ANDROID_SDK_ROOT}"
+            elif [ -d /usr/local/lib/android/sdk ]; then
+              export ANDROID_HOME=/usr/local/lib/android/sdk
+            fi
+          fi
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            sdkmanager="$(find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -1 || true)"
+            if [ -n "${sdkmanager}" ]; then
+              yes | "${sdkmanager}" --licenses >/dev/null || true
+            fi
+          fi
+          chmod +x android/gradlew
+          npm run android:apk
+          ver="$(sed -n 's/.*versionName "\([^"]*\)".*/\1/p' android/app/build.gradle | head -1)"
+          mkdir -p dist-app
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist-app/Token-Bank-${ver}-android.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-artifacts
+          path: client/dist-app/*-android.apk
+
   # ── Docker image (ghcr.io) ───────────────────────────────────────────────────
   build-docker:
     needs: [test]
@@ -232,7 +298,7 @@ jobs:
 
   # ── GitHub Release ────────────────────────────────────────────────────────────
   release:
-    needs: [build-mac, build-windows, build-docker]
+    needs: [build-mac, build-windows, build-android, build-docker]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
@@ -253,6 +319,11 @@ jobs:
         with:
           name: windows-artifacts
           path: artifacts/win
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-artifacts
+          path: artifacts/android
 
       - name: List downloaded files
         run: find artifacts -type f | sort
@@ -285,6 +356,7 @@ jobs:
           |---|---|---|
           | macOS | \`.dmg\` | 双击安装，支持自动更新 |
           | Windows | \`.exe\` | NSIS 安装包，支持自动更新 |
+          | Android | \`.apk\` | 下载后安装到手机 |
           | Docker | 见下方 | 命令行/服务器无界面部署 |
 
           ## Docker 快速启动
@@ -326,3 +398,4 @@ jobs:
             artifacts/mac/*.yml
             artifacts/win/*.exe
             artifacts/win/*.yml
+            artifacts/android/*.apk

@@ -249,10 +249,6 @@ export default {
 
   // ── App list ──
   'gateway.apps.new': '+ New app',
-  'gateway.docker.agentsTitle': 'Docker: command-line agents run inside the container',
-  'gateway.docker.agentsInstall': 'Install Claude Code, pi and others from the App toolbox. They\'re kept under /data and survive image upgrades; then click Connect in the list below.',
-  'gateway.docker.agentsLogin': 'Sign in once inside the container (saved under /data), for example:',
-  'gateway.docker.agentsWorkspace': 'Agents work in /workspace by default; mount your project directory there.',
   'gateway.apps.newHint': 'For apps not in the toolbox, use "New app" to connect them through the API',
   'gateway.apps.loading': 'Loading…',
   'gateway.apps.empty': 'No known apps found yet. Install Claude Code / Codex and they\'ll show up here — click Connect. Or add one with "+ New app" above.',

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Token Bank</string>
+    <string name="title_activity_main">Token Bank</string>
+    <string name="package_name">run.wink.tokenbank.app</string>
+    <string name="custom_url_scheme">run.wink.tokenbank.app</string>
+</resources>

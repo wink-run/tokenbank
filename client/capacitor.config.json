@@ -6,6 +6,9 @@
     "contentInset": "never",
     "scheme": "Token Bank"
   },
+  "android": {
+    "allowMixedContent": true
+  },
   "plugins": {
     "Keyboard": {
       "resize": "native",

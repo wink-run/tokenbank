@@ -1,5 +1,6 @@
 // client/src/platform/native.js
-// iOS App（Capacitor）运行时：页面来自 capacitor://localhost，没有同源的 Docker admin-api。
+// App（Capacitor）运行时没有同源的 Docker admin-api。
+// iOS 页面来源是 capacitor://localhost，Android 是 https://localhost。
 // 用户可以在 App 里填自己的 Docker 后端地址（管理口 11431）；填了就和 Docker 网页版一样用全部页面，
 // 没填只能用官方云端的智能体市场。
 //

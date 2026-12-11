@@ -55,7 +55,7 @@ function json(res, status, body) {
 
 function setCors(req, res) {
   const origin = req.headers.origin;
-  // 只给 iOS App 回显来源。别的网站不给跨域头：浏览器里的恶意页面读不到管理口的返回
+  // 只给 App 回显来源。别的网站不给跨域头：浏览器里的恶意页面读不到管理口的返回
   if (ipcBridge.isAppOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
@@ -65,7 +65,7 @@ function setCors(req, res) {
   }
 }
 
-/** 带 Origin 的请求只接受同源和 iOS App：挡住别的网站借用户浏览器改配置 */
+/** 带 Origin 的请求只接受同源和 App：挡住别的网站借用户浏览器改配置 */
 function originAllowed(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
