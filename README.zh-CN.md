@@ -4,7 +4,7 @@
 >
 > **个人 AI 中枢 · 智能体应用工厂。** 一个本地网关、一把 Key，既调模型，也把任务派给智能体：Claude Code、Codex、Cursor、Kimi Code 等本机应用，你在资产里配好的专业智能体，接进来的外部智能体，还有社区市场里别人出租的智能体。每个 Token 看得清、花得更少；AI 资产一处纳管；出了问题交给智能管家；闲置的模型和智能体还能出租赚钱。
 >
-> 开源 · 不改使用习惯 · 随时一键还原 · 桌面版 / 命令行 / Docker 网页版
+> 开源 · 不改使用习惯 · 随时一键还原 · 桌面版 / 手机版 / 命令行 / Docker 网页版
 
 [官网](https://tokenbank.wink.run) · [免费下载](https://github.com/wink-run/tokenbank/releases/latest) · [▶ YouTube 观看](https://www.youtube.com/watch?v=AYLIdneVEgc) · [English](./README.md) · [架构文档](./DESIGN.md) · [隐私政策](./docs/PRIVACY_POLICY.md)
 
@@ -505,6 +505,16 @@ docker compose up -d gateway
 ---
 
 ## 界面预览
+
+### 手机版 · iOS / Android
+
+底部三栏。**智能体**里直接用社区里公开的智能体，点开就能说一句话，未登录可以试一轮；登录后可以接着聊，按次扣积分。连上自己电脑或服务器上的网关后，自己的智能体也出现在这里，在自己的设备上执行，不花积分。**工作台**是你部署的后端：网关、模型、资产、交易、盘点和智能管家。**我的**里是积分、设备和外观。Android 安装包和桌面版一起放在 [Releases](https://github.com/wink-run/tokenbank/releases/latest)。
+
+<p>
+<img src="server/static/screenshots/zh/mobile-agents.webp" alt="手机版 · 智能体" width="220">
+<img src="server/static/screenshots/zh/mobile-chat.webp" alt="手机版 · 对话" width="220">
+<img src="server/static/screenshots/zh/mobile-me.webp" alt="手机版 · 我的" width="220">
+</p>
 
 ### 网关 · 一键纳管与场景路由
 

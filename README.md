@@ -4,7 +4,7 @@
 >
 > **Personal AI hub · An agent app factory.** One local gateway and one key for models *and* agents: the Claude Code, Codex, Cursor and Kimi Code apps on your machine, the professional agents you set up in Assets, external agents you connect, and agents others rent out in the community market. See every token, spend less, keep every AI asset in one place, hand problems to the butler, and rent out what sits idle.
 >
-> Open source · Keep your workflow · One-click revert · Desktop / CLI / Docker web UI
+> Open source · Keep your workflow · One-click revert · Desktop / phone / CLI / Docker web UI
 
 [Website](https://tokenbank.wink.run) · [Free download](https://github.com/wink-run/tokenbank/releases/latest) · [▶ Watch on YouTube](https://www.youtube.com/watch?v=AYLIdneVEgc) · [中文文档](./README.zh-CN.md) · [Architecture](./DESIGN.md) · [Privacy Policy](./docs/PRIVACY_POLICY.md)
 
@@ -527,6 +527,16 @@ The `gateway-data/` volume is mounted automatically; **`local-config.json` is cr
 ---
 
 ## What's in the UI
+
+### Phone · iOS / Android
+
+Three tabs along the bottom. **Agents** opens the public community agents: tap one and send a sentence. Guests get one free turn; after sign-in the chat continues, and each turn costs credits. Connect the gateway on your own computer or server and your own agents show up here too — they run on your device and don't spend credits. **Workbench** is the backend you deployed: gateway, models, assets, trades, usage and the butler. **Me** is credits, devices and appearance. The Android package ships with the desktop builds on [Releases](https://github.com/wink-run/tokenbank/releases/latest).
+
+<p>
+<img src="server/static/screenshots/mobile-agents.webp" alt="Phone · Agents" width="220">
+<img src="server/static/screenshots/mobile-chat.webp" alt="Phone · Chat" width="220">
+<img src="server/static/screenshots/mobile-me.webp" alt="Phone · Me" width="220">
+</p>
 
 ### Gateway · one-click onboarding & scene routes
 
