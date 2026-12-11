@@ -44,7 +44,9 @@ function artifactKind(file) {
   return 'file';
 }
 
-const nameClass = 'text-xs font-mono text-zinc-700 dark:text-zinc-300 underline-offset-2 hover:underline break-all';
+const nameClass = 'text-xs font-mono text-zinc-700 dark:text-zinc-300 break-all';
+// 下划线一直在，文件名看起来就是能打开的链接
+const linkNameClass = `${nameClass} underline underline-offset-2`;
 const mediaClass = 'max-h-64 max-w-full rounded-lg border border-black/10 dark:border-white/10';
 
 /**
@@ -64,7 +66,7 @@ function LocalArtifact({ file }) {
       {kind === 'audio' && view && <audio src={view} controls preload="metadata" className="w-full" />}
       {remote
         ? (download
-          ? <a href={download} download={name} target="_blank" rel="noopener noreferrer" className={nameClass}>{name}</a>
+          ? <a href={download} download={name} target="_blank" rel="noopener noreferrer" className={linkNameClass}>{name}</a>
           : <span className={nameClass}>{name}</span>)
         : <PathLink path={file.path} title={file.path} className="text-xs" />}
     </figure>
@@ -83,9 +85,9 @@ function RelayedArtifact({ file }) {
       {kind === 'video' && href && <video src={href} controls playsInline preload="metadata" className="max-h-64 w-full rounded-lg bg-black" />}
       {kind === 'audio' && href && <audio src={href} controls preload="metadata" className="w-full" />}
       {href ? (
-        <a href={href} download={name} target="_blank" rel="noopener noreferrer" className={nameClass}>{name}</a>
+        <a href={href} download={name} target="_blank" rel="noopener noreferrer" className={linkNameClass}>{name}</a>
       ) : (
-        <button type="button" onClick={() => downloadDataUrl(file)} className={nameClass}>{name}</button>
+        <button type="button" onClick={() => downloadDataUrl(file)} className={linkNameClass}>{name}</button>
       )}
     </figure>
   );

@@ -1483,12 +1483,14 @@ class AgentExecutor extends EventEmitter {
       }
       out.push(cur);
     }
-    // 输出末尾写一段「产出文件」：游乐场、父任务、tb_task_status 拿到的结果里都能看到文件在哪
+    // 已经拉回本机的文件由 artifacts 展示。正文只留下没拉回来的，不再写本机路径。
     const mb = (n) => `${(Number(n) / 1048576).toFixed(1)}MB`;
-    const lines = out.map((f) => (f.path ? `- ${f.name} → ${f.path}`
-      : f.pending ? `- ${f.name}（${mb(f.size)}，还在那台设备上，任务详情里点「下载到本机」）`
-        : `- ${f.name}：没拉回来（${f.error || '原因不明'}）`));
-    const note = `\n\n产出文件（从 ${result.device || '那台设备'} 拉回本机）：\n${lines.join('\n')}`;
+    const lines = out.filter((f) => !f.path).map((f) => (f.pending
+      ? `- ${f.name}（${mb(f.size)}，还在那台设备上，任务详情里点「下载到本机」）`
+      : `- ${f.name}：没拉回来（${f.error || '原因不明'}）`));
+    const note = lines.length
+      ? `\n\n产出文件（从 ${result.device || '那台设备'} 拉回本机）：\n${lines.join('\n')}`
+      : '';
     let base = String(result.output || '').split('\n\n产出文件（')[0];
     base = require('./contribute-session').replaceExactPaths(base, replacements);
     // 和本机执行的任务同一个形状，手机、网页版按 artifacts 显示
@@ -2249,12 +2251,15 @@ class AgentExecutor extends EventEmitter {
       out.push(cur);
     }
     const mb = (n) => (Number.isFinite(Number(n)) ? `${(Number(n) / 1048576).toFixed(1)}MB` : '大小未知');
-    const lines = out.map((f) => (f.path ? `- ${f.name} → ${f.path}`
-      : f.url ? `- ${f.name}（${mb(f.size)}）太大，不代拉，直接打开：${f.url}`
-        : f.pending ? `- ${f.name}（${mb(f.size)}，还在对方那边，任务详情里点「下载到本机」）`
-          : `- ${f.name}：没拉回来（${f.error || '原因不明'}）`));
+    // 已经拉回本机的文件由 artifacts 展示（预览和文件名）。正文里不再写本机路径。
+    const lines = out.filter((f) => !f.path).map((f) => (f.url
+      ? `- ${f.name}（${mb(f.size)}）太大，不代拉，直接打开：${f.url}`
+      : f.pending ? `- ${f.name}（${mb(f.size)}，还在对方那边，任务详情里点「下载到本机」）`
+        : `- ${f.name}：没拉回来（${f.error || '原因不明'}）`));
     const base = String(output || '').split('\n\n产出文件（')[0];
-    const text = `${base}\n\n产出文件（从 ${who} 拉回本机）：\n${lines.join('\n')}`;
+    const text = lines.length
+      ? `${base}\n\n产出文件（从 ${who} 拉回本机）：\n${lines.join('\n')}`
+      : base;
     // 和跨设备同一份清单。网页 / HTTP 派活靠它签下载地址；没清单就只能把本机路径原样交出去
     const taskOutputs = require('./task-outputs');
     const artifacts = out.filter((f) => f.path).map((f) => {
