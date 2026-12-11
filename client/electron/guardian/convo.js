@@ -332,6 +332,7 @@ function collapseSameArticle(a, b) {
 /**
  * 把流式片段拼成一篇正文。
  * 增量接在后面；完整快照若已包含前文就换上，避免 token 和全文各贴一遍。
+ * 短 token 即使前文出现过也要接上（空格、标点、重复的字）。整段重放才丢掉。
  * 快照只是同一篇的排版稿时换上那一份，不再用空行把两份接起来。
  */
 function mergeChunk(prev, next, { isDelta = false, isSnapshot = false } = {}) {
@@ -342,9 +343,11 @@ function mergeChunk(prev, next, { isDelta = false, isSnapshot = false } = {}) {
   if (a === b) return a;
   const same = collapseSameArticle(a, b);
   if (same) return same;
-  if (a.startsWith(b)) return a;
+  // 一个字、一个空格常常是前文里有过的。当成重放丢掉后，正文会缺字，文末快照对不上，同一篇就再贴一遍。
+  const replay = !isDelta || b.length >= 24;
+  if (replay && a.startsWith(b)) return a;
   if (b.startsWith(a) || b.includes(a)) return b;
-  if (a.includes(b)) return a;
+  if (replay && a.includes(b)) return a;
   if (isSnapshot && !isDelta) return `${a.replace(/\s+$/, '')}\n\n${b.replace(/^\s+/, '')}`;
   return a + b;
 }

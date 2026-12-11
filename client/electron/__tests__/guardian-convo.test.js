@@ -264,6 +264,10 @@ test('while a reply is still running, the chat shows how far the lookup got, and
   assert.match(explainFail(''), /执行应用没有返回内容/);
   const { mergeChunk } = convo._internal;
   assert.equal(mergeChunk('查', '过了', { isDelta: true }), '查过了');
+  // 前文里已经有过的空格、标点、字，增量里还是要接上
+  assert.equal(mergeChunk('版本0.7.0', ' ', { isDelta: true }), '版本0.7.0 ');
+  assert.equal(mergeChunk('没生成', '，', { isDelta: true }), '没生成，');
+  assert.equal(mergeChunk('没生成', '生', { isDelta: true }), '没生成生');
   assert.equal(mergeChunk('查过了', '查过了，情况是这样：', { isSnapshot: true }), '查过了，情况是这样：');
   assert.equal(mergeChunk('先看一下', '查过了，情况是这样。', { isSnapshot: true }), '先看一下\n\n查过了，情况是这样。');
   // 流式增量丢掉换行后，文末快照是同一篇的排版稿，不能再贴一遍
