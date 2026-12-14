@@ -4,6 +4,10 @@ import './index.css';
 import { isElectron } from './api/adapter';
 import { installWebBridge } from './api/webBridge';
 import { isNativeApp, hasBackend, installApiRouting, restoreDurableStorage } from './platform/native';
+import { installAppStoreShots } from './mobile/appstoreShots';
+
+// 截图构建才写入示例数据。正式打包不带这个变量，这里不会跑。
+if (import.meta.env.VITE_APPSTORE_SHOTS === '1') installAppStoreShots();
 
 const native = isNativeApp();
 // 相对的 /api/… 请求带上登录令牌；App 里还要改到用户配置的后端

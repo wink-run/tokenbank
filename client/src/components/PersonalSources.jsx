@@ -149,8 +149,8 @@ export function modelTypeBtnClass(type) {
 }
 
 // 按厂商分组、去前缀、版本折叠：和选模型的下拉框共用
-export { modelVendor, modelShortName, modelBaseName } from '../lib/model-vendor';
-import { modelVendor, modelBaseName } from '../lib/model-vendor';
+export { modelVendor, modelShortName } from '../lib/model-vendor';
+import { modelVendor } from '../lib/model-vendor';
 
 /** 模型名旁的来源标记：同步 = 服务端目录；手工 = 本地添加或改过 */
 function ModelOriginBadge({ origin, t }) {
@@ -947,13 +947,10 @@ export function PersonalSourceModelView({
   onDeleteListRoute = null,
 }) {
   const [chainModel, setChainModel] = useState(null);
-  // 点「降级链整理」后，已进链的模型不再单独占卡。添加列表仍用全部模型。
-  const [chainTidied, setChainTidied] = useState(false);
   const [modelQuery, setModelQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [openVendors, setOpenVendors] = useState(() => new Set());   // 展开了「其余」的厂商
   const [hiddenModels, setHiddenModels] = useState(() => new Set());
-  const [variantsOfMap, setVariantsOf] = useState(() => new Map());   // 关了「在别处可选」的
   useEffect(() => { loadHiddenModels().then(setHiddenModels).catch(() => {}); }, []);
   const toggleHidden = async (name, hide) => {
     try { setHiddenModels(await setModelHidden(name, hide)); } catch { /* 写不进去就保持原样 */ }
@@ -985,7 +982,7 @@ export function PersonalSourceModelView({
     return m;
   }, [instances]);
 
-  // 短名带上更长的变体。已经写进某条降级链的模型先不单独占卡，移出后恢复。
+  // 已经写进某条备用顺序的模型不再单独占卡，从链里移出后才恢复。
   const prefixRoutes = useMemo(() => prefixModelRoutes(Object.keys(modelSources)), [modelSources]);
   const hiddenChainModels = useMemo(() => {
     const hidden = new Set();
@@ -1018,9 +1015,45 @@ export function PersonalSourceModelView({
     });
   }, [modelSources, routeByModel, prefixRoutes]);
 
+  // 日期快照、档位这些名字不是另一张卡，只出现在链头的备用顺序里。
+  // 已经保存过的链里，用户移出的普通变体再单独显示；v4.1 / v4-1 始终留在链上。
+  const prefixHidden = useMemo(() => {
+    const hidden = new Set();
+    const folded = prefixRoutes.folded || new Set();
+    for (const [head, extras] of prefixRoutes.extras) {
+      const saved = routeByModel.get(head);
+      const have = new Set((saved?.steps || []).map(s => String(s?.model || '').trim()));
+      for (const name of extras) {
+        if (saved && !folded.has(name) && !have.has(name)) continue;
+        hidden.add(name);
+      }
+    }
+    return hidden;
+  }, [prefixRoutes, routeByModel]);
+
+  // 搜链头时也要能搜到已经收进去的名字，例如 deepseek-flash。
+  const chainMembers = useMemo(() => {
+    const m = new Map();
+    const add = (head, name) => {
+      const model = String(name || '').trim();
+      if (!head || !model || model === head) return;
+      const list = m.get(head);
+      if (list) {
+        if (!list.includes(model)) list.push(model);
+      } else m.set(head, [model]);
+    };
+    for (const [head, extras] of prefixRoutes.extras) {
+      for (const name of extras) add(head, name);
+    }
+    for (const [head, route] of routeByModel) {
+      for (const step of route.steps || []) add(head, step?.model);
+    }
+    return m;
+  }, [prefixRoutes, routeByModel]);
+
   const displayModels = useMemo(
-    () => (chainTidied ? byModel.filter(([name]) => !hiddenChainModels.has(name)) : byModel),
-    [byModel, hiddenChainModels, chainTidied],
+    () => byModel.filter(([name]) => !prefixHidden.has(name) && !hiddenChainModels.has(name)),
+    [byModel, prefixHidden, hiddenChainModels],
   );
 
   function routeForModel(name) {
@@ -1192,11 +1225,6 @@ export function PersonalSourceModelView({
           </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <button type="button" onClick={() => setChainTidied(true)} disabled={chainTidied}
-            title={t('psrc.route.tidyHint')}
-            className="text-xs text-blue-500 hover:text-blue-600 dark:text-blue-400 whitespace-nowrap disabled:opacity-40">
-            {t('psrc.route.tidy')}
-          </button>
           {orderedProbeTargets.length > 0 && (
             <button type="button" onClick={probing ? cancelProbe : probeAllPersonal}
               title={probing ? t('providers.probe.cancelHint') : t('providers.probe.titlePersonal')}
@@ -1209,8 +1237,9 @@ export function PersonalSourceModelView({
       </div>
       <ModelChipGroups
         hiddenModels={hiddenModels}
-        onVariants={setVariantsOf}
         displayModels={displayModels}
+        statusModels={byModel}
+        chainExtras={chainMembers}
         modelTypeMap={modelTypeMap}
         latencyMap={latencyMap}
         probing={probing}
@@ -1234,7 +1263,7 @@ export function PersonalSourceModelView({
           latencyMap={latencyMap}
           skipSpeed={modelTypeMap[chainModel] === 'image'}
           cooldownFor={cooldownFor}
-          // 整理只影响卡片。添加列表始终是全部模型，已在别的链里的也能加进来。
+          // 卡片不再列出已收进链的模型。添加列表仍是全部模型，还能加到别的顺序里。
           modelChoices={byModel.map(([name]) => name)}
           sourcesByModel={Object.fromEntries(byModel)}
           modelTypeMap={modelTypeMap}
@@ -1242,17 +1271,15 @@ export function PersonalSourceModelView({
           onClose={() => setChainModel(null)}
           onSave={onSaveListRoute}
           onReset={onDeleteListRoute}
-          variants={variantsOfMap.get(chainModel) || []}
           hidden={hiddenModels.has(chainModel)}
           onToggleHidden={(hide) => toggleHidden(chainModel, hide)}
-          onOpenModel={setChainModel}
         />
       )}
     </div>
   );
 }
 
-/** 模型按厂商一行，每个模型一个小芯片；没在用的折到「+N」，版本折到主模型「×N」 */
+/** 模型按厂商一行，每个模型一个小芯片；没在用的折到「+N」。变体只出现在链头的备用顺序里。 */
 /** 失败原因：按最近一次失败的状态码说清楚 */
 function failReasonText(code, t) {
   if (code === 401 || code === 403) return t('psrc.fail.key');
@@ -1265,14 +1292,15 @@ function failReasonText(code, t) {
 }
 
 function ModelChipGroups({
-  hiddenModels = new Set(), onVariants = null,
-  displayModels, modelTypeMap, latencyMap, probing, chainModel, isModelRoute, routeForModel,
+  hiddenModels = new Set(),
+  displayModels, statusModels, chainExtras = new Map(), modelTypeMap, latencyMap, probing, chainModel, isModelRoute, routeForModel,
   query, setQuery, typeFilter, setTypeFilter, openVendors, setOpenVendors, onOpen, t,
 }) {
   // 每个模型的状态：圆点颜色、最快速度、是否在用（进了降级链，或最近有请求/测速）
+  // statusModels 含已收进链里的变体，搜索和「在用」还要看它们
   const info = useMemo(() => {
     const m = new Map();
-    for (const [model, srcs] of displayModels) {
+    for (const [model, srcs] of (statusModels || displayModels)) {
       const mType = modelTypeMap[model];
       const skipSpeed = mType === 'image';
       const rows = srcs.map(s => resolveAccountLatencyRow(latencyMap, model, s));
@@ -1284,34 +1312,19 @@ function ModelChipGroups({
       const okRecently = rows.some(r => r && (r.ttft > 0 || (r.statusCode >= 200 && r.statusCode < 300)));
       const route = routeForModel(model);
       const degraded = !skipSpeed && !!route && chainServingLater(model, srcs, route, latencyMap);
+      // 链上后面有能用的一步时，链头自己的限流、失败不再写在卡片上
+      const showFail = anyFail && !degraded;
       const probingThis = !skipSpeed && !!(probing?.current && probeTargetBare(probing.current) === String(model).trim().toLowerCase());
-      const bucket = skipSpeed ? 'unknown' : (probingThis ? 'fast' : degraded ? 'slow' : statusDotBucket({ ms: fastMs, failed: anyFail, ok: !!fastMs }));
+      const bucket = skipSpeed ? 'unknown' : (probingThis ? 'fast' : degraded ? 'slow' : statusDotBucket({ ms: fastMs, failed: showFail, ok: !!fastMs }));
       // 只有社区共享网络能提供：扣积分；社区现在没有节点时灰掉
       const communityOnly = srcs.length > 0 && srcs.every(s => s.community);
       const offline = communityOnly && srcs.every(s => s.offlineModels?.has(model));
-      m.set(model, { srcs, mType, fastMs, anyFail, communityOnly, offline, failCode: failRow ? failRow.statusCode : null, bucket, probingThis, inChain: isModelRoute(model), used: isModelRoute(model) || okRecently });
+      m.set(model, { srcs, mType, fastMs, anyFail: showFail, communityOnly, offline, failCode: showFail && failRow ? failRow.statusCode : null, bucket, probingThis, inChain: isModelRoute(model), used: isModelRoute(model) || okRecently });
     }
     return m;
-  }, [displayModels, modelTypeMap, latencyMap, probing, isModelRoute, routeForModel]);
+  }, [statusModels, displayModels, modelTypeMap, latencyMap, probing, isModelRoute, routeForModel]);
 
-  // 版本折叠：同一主模型下的日期/档位版本，主模型在就挂在它下面
-  const { heads, variantsOf } = useMemo(() => {
-    const names = displayModels.map(([n]) => n);
-    // v4-1 和 v4.1 当成同一个版本号
-    const norm = (n) => String(n).toLowerCase().replace(/(\d)-(\d)/g, '$1.$2');
-    const headByNorm = new Map(names.map(n => [norm(n), n]));
-    const vOf = new Map();
-    const hs = [];
-    for (const n of names) {
-      const head = headByNorm.get(norm(modelBaseName(n)));
-      if (head && head !== n) {
-        if (!vOf.has(head)) vOf.set(head, []);
-        vOf.get(head).push(n);
-      } else hs.push(n);
-    }
-    return { heads: hs, variantsOf: vOf };
-  }, [displayModels]);
-  useEffect(() => { if (onVariants) onVariants(variantsOf); }, [variantsOf, onVariants]);
+  const names = useMemo(() => displayModels.map(([n]) => n), [displayModels]);
 
   const types = useMemo(() => {
     const seen = new Set();
@@ -1320,33 +1333,33 @@ function ModelChipGroups({
   }, [displayModels, modelTypeMap]);
 
   const q = query.trim().toLowerCase();
-  const failedNames = heads.filter(n => info.get(n)?.anyFail);
-  const communityOnlyNames = heads.filter(n => info.get(n)?.communityOnly);
+  const failedNames = names.filter(n => info.get(n)?.anyFail);
+  const communityOnlyNames = names.filter(n => info.get(n)?.communityOnly);
   const matches = (name) => {
     if (typeFilter === 'failed') { if (!info.get(name)?.anyFail) return false; }
     else if (typeFilter === 'community') { if (!info.get(name)?.communityOnly) return false; }
     else if (typeFilter && (modelTypeMap[name] || 'chat') !== typeFilter) return false;
     if (!q) return true;
-    const group = [name, ...(variantsOf.get(name) || [])];
+    const group = [name, ...(chainExtras.get(name) || [])];
     return group.some(n => n.toLowerCase().includes(q));
   };
 
   // 按厂商分组；在用的多的厂商排前面
   const groups = useMemo(() => {
     const g = new Map();
-    for (const n of heads) {
+    for (const n of names) {
       if (!matches(n)) continue;
       const v = modelVendor(n);
       if (!g.has(v)) g.set(v, []);
       g.get(v).push(n);
     }
-    const used = (n) => info.get(n)?.used || (variantsOf.get(n) || []).some(x => info.get(x)?.used);
+    const used = (n) => info.get(n)?.used || (chainExtras.get(n) || []).some(x => info.get(x)?.used);
     const out = [...g.entries()].map(([vendor, list]) => {
       const sorted = [...list].sort((a, b) => (info.get(b)?.inChain - info.get(a)?.inChain) || (used(b) - used(a)) || a.localeCompare(b));
       return { vendor, shown: sorted.filter(used), rest: sorted.filter(n => !used(n)) };
     });
     return out.sort((a, b) => (b.shown.length - a.shown.length) || (b.rest.length - a.rest.length) || a.vendor.localeCompare(b.vendor));
-  }, [heads, variantsOf, info, q, typeFilter, modelTypeMap]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [names, chainExtras, info, q, typeFilter, modelTypeMap]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [idleOpen, setIdleOpen] = useState(false);
   // 一个在用的都没有的厂商：合成最后一行「其余 N 个厂商」，搜索/筛选时展开
@@ -1359,12 +1372,10 @@ function ModelChipGroups({
 
   const chip = (name, dim = false) => {
     const it = info.get(name) || {};
-    const vars = variantsOf.get(name) || [];
     const off = hiddenModels.has(name);
     const reason = it.anyFail ? failReasonText(it.failCode, t) : '';
     const tip = [
       name,
-      vars.length ? `${t('psrc.chips.versions', { n: vars.length + 1 })}：${vars.join('、')}` : '',
       it.probingThis ? '测速中' : it.fastMs ? `最快 ${(it.fastMs / 1000).toFixed(1)}s` : '',
       (it.srcs || []).length > 1 ? t('psrc.chips.accounts', { n: it.srcs.length }) : '',
       off ? t('psrc.pick.offShort') : '',
@@ -1381,11 +1392,10 @@ function ModelChipGroups({
         } ${off ? 'opacity-60' : ''}`}>
         {!dim && <span className={`w-2 h-2 rounded-full shrink-0 ${it.probingThis ? 'bg-green-400 tb-probe-pulse' : speedDotClass(it.bucket)}`} />}
         <span className={`truncate ${dim ? '' : 'text-zinc-800 dark:text-zinc-200'}`}>{name}</span>
-        {vars.length > 0 && <span className="shrink-0 text-[11px] text-zinc-500">{t('psrc.chips.versions', { n: vars.length + 1 })}</span>}
         {it.mType && it.mType !== 'chat' && (
           <span className={`shrink-0 text-[10px] leading-none px-1 py-0.5 rounded ${modelTypeBtnClass(it.mType)}`}>{modelTypeLabel(it.mType, t)}</span>
         )}
-        {it.inChain && <span className="shrink-0 text-[10px] leading-none px-1 py-0.5 rounded bg-zinc-200/80 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300">{t('psrc.route.custom')}</span>}
+        {it.inChain && <span className="shrink-0 text-[10px] leading-none px-1 py-0.5 rounded bg-zinc-200/80 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300">{t('psrc.route.chainMark')}</span>}
         {reason && <span className="shrink-0 text-[11px] text-red-600 dark:text-red-400">{reason}</span>}
         {it.communityOnly && !it.offline && <span className="shrink-0 text-[10px] leading-none px-1 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300">{t('psrc.chips.communityOnly')}</span>}
         {it.offline && <span className="shrink-0 text-[11px] text-zinc-400">{t('psrc.chips.noNode')}</span>}
@@ -1473,8 +1483,8 @@ function ModelChipGroups({
 /** 右侧面板仍列出供给源和测速。落库步骤与场景路由相同：没调顺序就不钉账户。 */
 function ChainDrawer({
   model, sources, route, latencyMap, skipSpeed, cooldownFor, modelChoices = [],
-  sourcesByModel = {}, modelTypeMap = {}, t, onClose, onSave, onReset,
-  variants = [], hidden = false, onToggleHidden = null, onOpenModel = null,
+  sourcesByModel = {}, modelTypeMap = {}, t, onClose,   onSave, onReset,
+  hidden = false, onToggleHidden = null,
 }) {
   const [pick, setPick] = useState('');
   const latencyOf = (inst) => {
@@ -1592,20 +1602,6 @@ function ChainDrawer({
               </span>
               <input type="checkbox" className="w-5 h-5 shrink-0" checked={!hidden} onChange={e => onToggleHidden(!e.target.checked)} />
             </label>
-          )}
-          {/* 收在它下面的版本 */}
-          {variants.length > 0 && (
-            <div className="space-y-1">
-              <div className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300">{t('psrc.chips.versionsTitle', { n: variants.length + 1 })}</div>
-              <ul className="space-y-0.5">
-                <li className="text-xs text-zinc-800 dark:text-zinc-100">{model}<span className="ml-1.5 text-[11px] text-zinc-400">{t('psrc.chips.thisOne')}</span></li>
-                {variants.map(v => (
-                  <li key={v}>
-                    <button type="button" className="text-xs text-blue-600 dark:text-blue-400 hover:underline text-left break-all" onClick={() => onOpenModel && onOpenModel(v)}>{v}</button>
-                  </li>
-                ))}
-              </ul>
-            </div>
           )}
           <p className="text-[11px] leading-relaxed text-zinc-500">{t('psrc.route.chainHint')}</p>
           <p className="text-[11px] text-zinc-400">{route ? t('psrc.route.custom') : t('psrc.route.auto')}</p>

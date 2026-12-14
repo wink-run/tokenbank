@@ -1,0 +1,84 @@
+Token Bank · App Store 上架文案
+主题：个人智能体工厂，远程可操作，分享能赚钱
+
+名称
+Token Bank
+
+副标题（30 字以内）
+个人智能体工厂，远程可操作，分享能赚钱
+
+促销文本（170 字以内，可随时改，不用发新版本）
+你的个人智能体工厂。智能体散落在各处的电脑和服务器上，手机远程操作的是这一整套。同一套网关也是服务，生产应用可以直接调用。分享给别人，对方用一次，你赚一次积分。提示词、技能和密钥留在各自的机器上。
+
+描述
+Token Bank 是你的个人智能体工厂。智能体散落在各处的电脑和服务器上，手机远程操作这一整套。同一套网关是服务，生产应用可以直接调用。分享出去，按次赚钱。
+
+个人智能体工厂
+提示词、技能和密钥留在各自的机器上。家里的电脑、公司的机器、服务器，各放各的智能体。每个智能体是你自己的产品：写稿、写代码，或你配好的任何一件事。
+
+远程可操作
+人在外面，打开手机就能调度散落各处的智能体。发一句话，任务在对应的那台机器上做完，结果回到手机。文件和配置不用从各处拷出来。
+
+给生产应用当服务
+这一套同时也是服务。已经在跑的应用、脚本和自动化，走同一个网关就能调用这些智能体。工作台里可以看网关、模型、资产和交易。
+
+分享能赚钱
+每个智能体可以只给自己、只给一个圈子，或公开。别人用一次，按次扣积分，积分进你的账户。对方拿到的是结果，碰不到你的配置。
+
+隐私
+不上传模型供应商的密钥，不用对话内容做广告。
+隐私政策：https://tokenbank.wink.run/privacy
+
+此版本的新增内容
+个人智能体工厂：智能体散落在各处的电脑和服务器上，手机远程操作这一整套。同一套网关可供生产应用调用。分享给别人，按次获得积分。密钥和技能留在各自的机器上。
+
+关键词（100 字符以内，用英文逗号，不要空格，不要重复应用名）
+智能体,工厂,远程,分享,赚钱,网关,积分,助手,自动化,办公,技能,提示词,设备
+
+英文（本地化里若要填）
+Subtitle: Agent factory. Remote. Earn.
+Promotional Text: Your personal agent factory. Agents live across computers and servers. Your phone runs the whole set. The same gateway serves production apps. Share one, earn per use.
+Description:
+Token Bank is your personal agent factory. Agents live across your computers and servers. Your phone runs that whole set. The same gateway is a service production apps can call. Share them and earn per use.
+
+Your own factory
+Prompts, skills, and keys stay on the machine that runs each agent. A home computer, an office machine, a server: each holds its own agents. Every agent is a product you made.
+
+Operate them remotely
+Away from your desk, open the app and reach agents wherever they run. Send one message. The work happens on that machine, and the result comes back to your phone.
+
+A service for production apps
+The same set is a service. Apps, scripts, and automations already in production call these agents through one gateway. The workbench shows the gateway, models, assets, and earnings.
+
+Share them and earn
+Keep an agent private, limit it to a circle, or make it public. When someone else runs a public agent, they spend credits and those credits go to you. They get the result, not your setup.
+
+Privacy: https://tokenbank.wink.run/privacy
+Keywords: agents,factory,remote,share,earn,gateway,credits,automation,skills
+
+上架信息
+套装 ID：run.wink.tokenbank.app
+版本：0.7.4
+构建号：1724（Xcode 里的 CURRENT_PROJECT_VERSION。若这个号已经传过，归档前先加大）
+类别：效率（Productivity）。副类别可用「工具」
+版权：2026 wink-run
+技术支持网址：https://github.com/wink-run/tokenbank/issues
+营销网址：https://tokenbank.wink.run
+隐私政策网址：https://tokenbank.wink.run/privacy
+内容版权：不包含第三方内容
+出口合规：选「否」。Info.plist 里 ITSAppUsesNonExemptEncryption 已是 false，只用标准 HTTPS
+年龄分级：有用户生成内容（公开的智能体和对话），有与智能体的消息。没有博彩、没有广告、不是浏览器。积分只用来按次结算，不能当现金赌。
+隐私营养标签：收集账号邮箱、设备标识、汇总后的用量，并与账号关联。不上传模型密钥，不做广告追踪，不上传完整对话正文。相机和相册只用于给智能体发附件。本地网络只用于连接你自己部署的后端。
+
+截图（按这个顺序上传，来自模拟器里的正式界面）
+iPhone 6.9 英寸，1320×2868，文件 iphone-1.png 到 iphone-5.png
+iPad 13 英寸，2064×2752，文件 ipad-1.png 到 ipad-5.png
+工程同时支持 iPhone 和 iPad，两套都要传。
+
+1 智能体列表：自己的工厂，公开的按次赚钱
+2 远程操作写稿助手：任务在对应的那台机器上做完，结果回到手机
+3 工作台：散落各处的机器，同一套网关给生产应用用
+4 积分明细：分享出去，别人用一次记一笔
+5 我的：积分、设备和在线状态
+
+人名、积分、设备名是示例。工作台和「我的」页脚上的 127.0.0.1 是本机截图服务，不是用户要填的地址。

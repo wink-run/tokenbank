@@ -2242,7 +2242,8 @@ function applyCatalogModelsToAccount(record, pricingPid, catalog, pricing, prici
     const n = modelEntryName(m);
     return n && !names.has(n) && ovr[n] && !PRICING_OVERRIDE_META_KEYS.has(n);
   });
-  const excluded = (record.excluded_models || []).filter(n => !names.has(n));
+  // 用户点过 × 的名字留在隐藏列表里，刷新目录时不要再加回来
+  const excluded = (record.excluded_models || []).map(n => String(n || '').trim()).filter(n => n && n !== 'excluded_models');
   const next = { ...record, models: [...serverEntries, ...extras] };
   if (excluded.length) next.excluded_models = excluded;
   else delete next.excluded_models;
@@ -2355,14 +2356,11 @@ function ProviderCardBillingSection({
     [standalone, provider?.excluded_models, paygRec?.excluded_models, subRec?.excluded_models],
   );
 
-  // 表格行：服务端目录始终在。隐藏列表只挡住用户自配、目录里已经没有的名字。
+  // 点过 × 的模型不再出现，目录里的也一样
   const modelNames = useMemo(() => {
     const excluded = new Set(instanceExcluded);
-    const serverNames = serverCatalogModelNames(pricingPid, providerPricing, paygCatalog);
-    return [...userModelNames]
-      .filter(n => serverNames.has(n) || !excluded.has(n))
-      .sort();
-  }, [userModelNames, instanceExcluded, pricingPid, providerPricing, paygCatalog]);
+    return [...userModelNames].filter(n => !excluded.has(n)).sort();
+  }, [userModelNames, instanceExcluded]);
 
   const baseMonthly = subRec?.monthly_usd ?? accountInst?.monthly_usd;
   const [monthly, setMonthly] = useState(baseMonthly != null ? String(baseMonthly) : '');
@@ -2555,8 +2553,6 @@ function ProviderCardBillingSection({
 
   async function removeModel(name) {
     if (!name) return;
-    // 服务端目录里的模型不能从列表拿掉，点 × 也不写进隐藏列表
-    if (!standalone && serverCatalogModelNames(pricingPid, providerPricing, paygCatalog).has(name)) return;
 
     // 清理历史脏数据：_excluded_models 被误写入 provider.models / overrides
     if (PRICING_OVERRIDE_META_KEYS.has(name)) {

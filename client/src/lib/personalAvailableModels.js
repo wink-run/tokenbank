@@ -96,10 +96,8 @@ export function resolveModelsForModelView(
   const paygCatalog = catalog.paygCatalog || catalog.payg_provider_catalog || [];
   const providerPricing = catalog.providerPricing || catalog.provider_pricing || {};
 
-  // 目录里的名字即使被标过隐藏也保留，和账户刊例价表格一致
-  const keepVisible = (names, serverNames) => [...names].filter(n => (
-    isValidModelName(n) && (serverNames.has(n) || !excluded.has(n))
-  ));
+  // 点过 × 的名字不再出现，目录里的也一样
+  const keepVisible = (names) => [...names].filter(n => isValidModelName(n) && !excluded.has(n));
 
   if (inst.kind === 'payg') {
     const p = userPayg.find(x => x.id === inst.id);
@@ -110,7 +108,7 @@ export function resolveModelsForModelView(
       ...fromArr(p?.models),
       ...configuredModelsFromOverrides(pricingPid, pricingOverrides),
     ]);
-    return keepVisible(names, serverNames);
+    return keepVisible(names);
   }
   if (inst.kind === 'sub') {
     if (inst.tag === 'app_sub') return [];
@@ -133,7 +131,7 @@ export function resolveModelsForModelView(
       ...fromArr(s?.models),
       ...configuredModelsFromOverrides(pricingPid, pricingOverrides),
     ]);
-    return keepVisible(names, serverNames);
+    return keepVisible(names);
   }
   if (inst.kind === 'direct') {
     const d = directByAgent[inst.id];

@@ -2430,7 +2430,8 @@ function proxyResponsesViaChat(provider, responsesBody, model, res) {
         proxyRes.on('end', () => {
           const errBody = Buffer.concat(ec).toString().slice(0, 800);
           debugLog('proxyResponsesViaChat 上游错误', { status: proxyRes.statusCode, base_url: provider.base_url, provider: provider.id, body: errBody });
-          reject(Object.assign(new Error(`HTTP_${proxyRes.statusCode}`), { status: proxyRes.statusCode, body: errBody }));
+          // message 带上上游原文。只写 HTTP_429 时，Codex 看不到额度用尽这类原因。
+          reject(Object.assign(new Error(formatHttpError(proxyRes.statusCode, errBody)), { status: proxyRes.statusCode, body: errBody }));
         });
         proxyRes.on('error', () => reject(Object.assign(new Error(`HTTP_${proxyRes.statusCode}`), { status: proxyRes.statusCode })));
         return;
@@ -2543,7 +2544,7 @@ function proxyResponsesViaAnthropic(provider, responsesBody, model, res) {
         proxyRes.on('end', () => {
           const errBody = Buffer.concat(ec).toString().slice(0, 800);
           debugLog('proxyResponsesViaAnthropic 上游错误', { status: proxyRes.statusCode, body: errBody, sent_headers: Object.keys(headers) });
-          reject(Object.assign(new Error(`HTTP_${proxyRes.statusCode}`), { status: proxyRes.statusCode, body: errBody }));
+          reject(Object.assign(new Error(formatHttpError(proxyRes.statusCode, errBody)), { status: proxyRes.statusCode, body: errBody }));
         });
         proxyRes.on('error', () => reject(Object.assign(new Error(`HTTP_${proxyRes.statusCode}`), { status: proxyRes.statusCode })));
         return;
@@ -3805,6 +3806,21 @@ async function route(model, reqPath, body, res, callerKey, skipP2P = false, user
     if (!res.headersSent) {
       const detail = lastErr?.message || 'all_providers_failed';
       const status = resolveFailStatus(lastErr);
+      // Codex 请求带了 stream。失败时如果回一段 JSON 再断开，客户端等不到
+      // response.completed，只会显示 stream closed before response.completed。
+      if (isResponses && streaming) {
+        const sm = new codexTransform.ChatToResponsesStream();
+        sm.model = origModel || model || '';
+        const errType = lastErr?.code || lastErr?.apiErrorType || 'api_error';
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          'X-Accel-Buffering': 'no',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(sm._ensureStarted() + sm.failedEvent(detail, errType));
+        return;
+      }
       if (isAnthropic && !isResponses && lastErr?.code === 'model_not_found') {
         writeAnthropicApiError(res, status, detail, 'model_not_found');
         return;

@@ -560,7 +560,8 @@ function Me() {
   const book = useCloudAddressBook(!!user);
   const rawDevices = backend ? (mesh.enabled ? mesh.devices : []) : cloud.devices;
   const devList = rawDevices.filter((d) => listedInAddressBook(d, book));
-  const [devicesOpen, setDevicesOpen] = useState(false);
+  // 截图时直接展开设备；平时从收起开始
+  const [devicesOpen, setDevicesOpen] = useState(() => window.__tbDevicesOpen === true);
   const version = useAppVersion();
   const server = getServerUrl() || DEFAULT_TOKEN_SERVER_URL;
   const card = 'rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 px-3 divide-y divide-zinc-900/5 dark:divide-white/10';
@@ -765,6 +766,21 @@ function Shell({ onPushed }) {
     };
     window.addEventListener('tb:open-agent', open);
     return () => window.removeEventListener('tb:open-agent', open);
+  }, [navigate]);
+  // 截图构建：先等外层切好底部栏，再进对话或积分，避免被拉回栏目首页
+  useEffect(() => {
+    const onShot = (e) => {
+      const shot = e.detail;
+      const go = () => {
+        if (shot === 'chat') navigate(`/market/${encodeURIComponent('pro:writer')}`);
+        else if (shot === 'credits') navigate('/credits', { state: { from: '/me' } });
+        else if (shot === 'me') navigate('/me');
+        else if (shot === 'agents') navigate('/market');
+      };
+      setTimeout(go, shot === 'credits' ? 280 : 80);
+    };
+    window.addEventListener('tb:shot', onShot);
+    return () => window.removeEventListener('tb:shot', onShot);
   }, [navigate]);
   // 分享链接唤起 App：打开这个智能体的对话，带分享就接着那段聊
   useEffect(() => {

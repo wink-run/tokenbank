@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8" />
+<title>Token Bank App Store</title>
+<style>
+  :root {
+    --bg: #f4f4f5;
+    --card: #ffffff;
+    --ink: #18181b;
+    --sub: #71717a;
+    --line: rgba(24, 24, 27, 0.06);
+    --blue: #2563eb;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1290px; height: 2796px; overflow: hidden; background: var(--bg);
+    font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif; color: var(--ink); }
+  html.pad, html.pad body { width: 2064px; height: 2752px; }
+  .shot { display: none; width: 1290px; height: 2796px; flex-direction: column; background: var(--bg); position: relative; }
+  html.pad .shot { width: 2064px; height: 2752px; }
+  /* iPad 画布更宽，内容收成一列，避免列表被拉成一条细线 */
+  html.pad .status, html.pad .head, html.pad .body, html.pad .tabbar { width: 1500px; margin-left: auto; margin-right: auto; }
+  html.pad .tabbar { width: 2064px; }
+  .shot.on { display: flex; }
+  .status { height: 162px; padding: 78px 72px 0; display: flex; align-items: flex-start; justify-content: space-between;
+    font-size: 48px; font-weight: 600; letter-spacing: -0.5px; }
+  .status .icons { display: flex; gap: 18px; align-items: center; color: var(--ink); }
+  .home { position: absolute; left: 50%; bottom: 28px; width: 402px; height: 15px; margin-left: -201px;
+    border-radius: 8px; background: #18181b; }
+  .head { padding: 12px 72px 36px; }
+  .head h1 { font-size: 84px; line-height: 1.12; font-weight: 700; letter-spacing: -1.5px; }
+  .head p { margin-top: 18px; font-size: 42px; line-height: 1.35; color: var(--sub); }
+  .body { flex: 1; padding: 0 48px; display: flex; flex-direction: column; gap: 28px; min-height: 0; }
+  .card { background: var(--card); border-radius: 48px; border: 1px solid rgba(0,0,0,0.05); overflow: hidden; }
+  .search { background: rgba(228, 228, 231, 0.7); border-radius: 32px; padding: 28px 36px; font-size: 42px; color: #a1a1aa; }
+  .chips { display: flex; gap: 18px; align-items: center; }
+  .chip { border-radius: 999px; padding: 14px 32px; font-size: 36px; background: rgba(228,228,231,.75); color: #52525b; }
+  .chip.on { background: #18181b; color: #fff; }
+  .chip.live { background: #16a34a; color: #fff; display: inline-flex; align-items: center; gap: 14px; }
+  .dot { width: 16px; height: 16px; border-radius: 50%; background: #22c55e; display: inline-block; }
+  .sec { font-size: 36px; color: var(--sub); padding: 8px 36px 0; }
+  .row { display: flex; align-items: center; gap: 28px; padding-left: 32px; }
+  .av { width: 120px; height: 120px; border-radius: 32px; color: #fff; font-size: 52px; font-weight: 650;
+    display: flex; align-items: center; justify-content: center; position: relative; flex: none; }
+  .av i { position: absolute; right: -6px; bottom: -6px; width: 32px; height: 32px; border-radius: 50%;
+    background: #22c55e; border: 6px solid #fff; }
+  .mid { flex: 1; min-width: 0; padding: 28px 32px 28px 0; }
+  .row + .row .mid { border-top: 1px solid var(--line); }
+  .name { font-size: 44px; font-weight: 650; display: flex; align-items: center; gap: 16px; }
+  .tag { font-size: 28px; font-weight: 600; border-radius: 999px; padding: 4px 18px; background: #dbeafe; color: #1d4ed8; }
+  .desc { margin-top: 6px; font-size: 34px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta { margin-top: 4px; font-size: 30px; color: #a1a1aa; }
+  .tabbar { height: 230px; background: rgba(255,255,255,.94); border-top: 1px solid rgba(24,24,27,.1);
+    display: flex; justify-content: space-around; padding-top: 22px; }
+  .tab { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 30px; color: #a1a1aa; width: 220px; }
+  .tab.on { color: #18181b; font-weight: 650; }
+  .tab svg { width: 64px; height: 64px; }
+  .chat { flex: 1; display: flex; flex-direction: column; gap: 28px; padding-bottom: 20px; }
+  .bubble { max-width: 86%; padding: 32px 36px; border-radius: 40px; font-size: 42px; line-height: 1.45; }
+  .me { align-self: flex-end; background: #18181b; color: #fff; border-bottom-right-radius: 12px; }
+  .bot { align-self: flex-start; background: #fff; border: 1px solid rgba(0,0,0,.05); border-bottom-left-radius: 12px; }
+  .who { font-size: 32px; color: var(--sub); margin-bottom: 8px; }
+  .composer { background: #fff; border-radius: 40px; border: 1px solid rgba(0,0,0,.06); padding: 28px 32px;
+    display: flex; align-items: center; gap: 20px; font-size: 40px; color: #a1a1aa; }
+  .send { margin-left: auto; width: 88px; height: 88px; border-radius: 50%; background: #18181b; color: #fff;
+    display: flex; align-items: center; justify-content: center; font-size: 40px; }
+  .gcard { background: #fff; border-radius: 48px; border: 1px solid rgba(0,0,0,.05); padding: 40px 36px;
+    display: flex; align-items: center; gap: 28px; }
+  .gcard .t { font-size: 46px; font-weight: 650; }
+  .gcard .s { font-size: 36px; color: var(--sub); margin-top: 6px; }
+  .chev { margin-left: auto; color: #d4d4d8; font-size: 56px; }
+  .ico { width: 84px; height: 84px; border-radius: 22px; color: #fff; display: flex; align-items: center; justify-content: center; flex: none; }
+  .menu .item { display: flex; align-items: center; gap: 28px; padding-left: 28px; }
+  .menu .txt { flex: 1; padding: 34px 32px 34px 0; }
+  .menu .item + .item .txt { border-top: 1px solid var(--line); }
+  .menu .t { font-size: 46px; }
+  .menu .s { font-size: 32px; color: var(--sub); margin-top: 4px; }
+  .pill { border-radius: 999px; background: #f4f4f5; color: var(--blue); font-size: 40px; font-weight: 650; padding: 16px 40px; }
+  .profile { background: #fff; border-radius: 48px; border: 1px solid rgba(0,0,0,.05); padding: 32px; display: flex; gap: 28px; align-items: center; }
+  .face { width: 120px; height: 120px; border-radius: 50%; background: linear-gradient(135deg, #a5b4fc, #f0abfc); flex: none; }
+  .kv { display: flex; justify-content: space-between; align-items: center; padding: 36px 36px; font-size: 44px; }
+  .kv + .kv { border-top: 1px solid var(--line); }
+  .kv b { font-weight: 500; }
+  .kv span { color: var(--sub); font-size: 40px; }
+  .earn { background: #fff; border-radius: 48px; border: 1px solid rgba(0,0,0,.05); padding: 40px 36px; }
+  .earn .k { font-size: 34px; color: var(--sub); }
+  .earn .n { font-size: 92px; font-weight: 700; letter-spacing: -2px; margin-top: 8px; }
+  .earn .n small { font-size: 40px; font-weight: 500; color: var(--sub); margin-left: 8px; }
+  .note { font-size: 36px; color: var(--sub); line-height: 1.45; padding: 8px 12px; }
+</style>
+</head>
+<body>
+<script>
+const tabs = (active) => {
+  const items = [
+    ['agents', '智能体', 'M12 3v3M7 6h10a3 3 0 013 3v7a3 3 0 01-3 3H7a3 3 0 01-3-3V9a3 3 0 013-3zM9.5 12v1M14.5 12v1M2 12v2M22 12v2'],
+    ['work', '工作台', 'M4 5h16v11H4zM8 20h8M12 16v4'],
+    ['me', '我的', 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0'],
+  ];
+  return `<nav class="tabbar">${items.map(([k, label, d]) => `
+    <div class="tab ${k === active ? 'on' : ''}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${k === active ? 2 : 1.6}" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>
+      ${label}
+    </div>`).join('')}</nav>`;
+};
+const status = `<div class="status"><span>9:41</span><span class="icons">
+  <svg width="54" height="36" viewBox="0 0 18 12" fill="currentColor"><rect x="0" y="7" width="3" height="5" rx=".6"/><rect x="5" y="4.5" width="3" height="7.5" rx=".6"/><rect x="10" y="2" width="3" height="10" rx=".6"/><rect x="15" y="0" width="3" height="12" rx=".6"/></svg>
+  <svg width="48" height="36" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1 4.2C3.2 2 6.2 1 8 1s4.8 1 7 3.2"/><path d="M3.2 6.6C4.6 5.2 6.2 4.5 8 4.5s3.4.7 4.8 2.1"/><path d="M6 9.2c.5-.5 1.2-.8 2-.8s1.5.3 2 .8"/></svg>
+  <svg width="72" height="36" viewBox="0 0 28 13" fill="none"><rect x=".7" y=".7" width="23" height="11.6" rx="2.4" stroke="currentColor" stroke-width="1.4"/><rect x="2.2" y="2.2" width="18" height="8.6" rx="1.2" fill="currentColor"/><path d="M25.2 4.2v4.6c.8-.3 1.4-1.2 1.4-2.3s-.6-2-1.4-2.3z" fill="currentColor"/></svg>
+</span></div><div class="home"></div>`;
+function row(color, letter, name, desc, meta, extra) {
+  return `<div class="row"><div class="av" style="background:${color}">${letter}<i></i></div>
+    <div class="mid"><div class="name">${name}${extra || ''}</div><div class="desc">${desc}</div><div class="meta">${meta}</div></div></div>`;
+}
+
+const shots = {
+  1: () => `
+    ${status}
+    <div class="head"><h1>自己的智能体<br>手机上就能用</h1><p>人在外面，任务仍在你的电脑上执行。</p></div>
+    <div class="body">
+      <div class="search">搜索智能体、作者</div>
+      <div class="chips">
+        <span class="chip on">全部</span><span class="chip">我的</span><span class="chip">圈子</span><span class="chip">公开</span>
+        <span class="chip live"><span class="dot" style="background:#fff"></span>在线</span>
+      </div>
+      <div class="sec">我的智能体</div>
+      <div class="card">
+        ${row('#4f46e5', '路', '智能体路由', '按你的规则，派给合适的智能体', '我的 · macbook · 不花积分')}
+        ${row('#0ea5e9', '写', '写稿助手', '纪要已经收成三段', '我的 · macbook · 不花积分', '<span class="tag">进行中</span>')}
+        ${row('#f59e0b', '码', '代码助手', '在主人的电脑上执行', '我的 · macmini · 不花积分')}
+      </div>
+      <div class="sec">公开</div>
+      <div class="card">
+        ${row('#e11d48', '海', '海报设计', '按次扣积分，做完把图送回来', '公开 · 别人的智能体')}
+      </div>
+    </div>
+    ${tabs('agents')}`,
+  2: () => `
+    ${status}
+    <div class="head"><h1>发一句话<br>它在你的电脑上做完</h1><p>密钥、技能和文件留在你的电脑上，手机只收结果。</p></div>
+    <div class="body">
+      <div class="chat">
+        <div class="bubble me">把今天的会议纪要收成三段，发我。</div>
+        <div>
+          <div class="who">写稿助手 · 在 macbook 上执行</div>
+          <div class="bubble bot">已在你的电脑上写好。<br><br>1. 决定下周三发布 iOS 版<br>2. 智能体继续放在你自己的机器上跑<br>3. 公开的按次结算积分</div>
+        </div>
+        <div class="bubble me">再补一句：密钥不要写进纪要。</div>
+        <div>
+          <div class="who">写稿助手</div>
+          <div class="bubble bot">已去掉。纪要只留结论，配置和密钥还在这台电脑上。</div>
+        </div>
+      </div>
+      <div class="composer">发消息<span class="send">↑</span></div>
+    </div>
+    ${tabs('agents')}`,
+  3: () => `
+    ${status}
+    <div class="head"><h1>点一下<br>连上自己的电脑</h1><p>网关、资产、交易和盘点，都跟到手机上。</p></div>
+    <div class="body">
+      <div style="font-size:72px;font-weight:700;letter-spacing:-1px">工作台</div>
+      <div class="gcard"><span class="dot" style="width:28px;height:28px"></span>
+        <div><div class="t">网关运行中</div><div class="s">端口 11430</div></div><span class="chev">›</span></div>
+      <div class="card menu">
+        <div class="item"><div class="ico" style="background:#3b82f6"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg></div>
+          <div class="txt"><div class="t">网关</div><div class="s">应用接入、智能体和路由</div></div><span class="chev">›</span></div>
+        <div class="item"><div class="ico" style="background:#8b5cf6"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8"><path d="M12 3 3 8l9 5 9-5-9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></svg></div>
+          <div class="txt"><div class="t">模型</div><div class="s">模型供应商和可用模型</div></div><span class="chev">›</span></div>
+        <div class="item"><div class="ico" style="background:#f59e0b"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8"><path d="M6 3h9l3 3v15H6zM9 11h6M9 15h6"/></svg></div>
+          <div class="txt"><div class="t">资产</div><div class="s">技能、提示词、MCP 和智能体模板</div></div><span class="chev">›</span></div>
+        <div class="item"><div class="ico" style="background:#22c55e"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8"><path d="M12 3v18M16.5 6H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7"/></svg></div>
+          <div class="txt"><div class="t">交易</div><div class="s">市场、出租和收支</div></div><span class="chev">›</span></div>
+      </div>
+      <div class="gcard">
+        <div><div class="s">后端</div><div class="t">macbook</div><div class="s">192.168.1.20:11431</div></div>
+        <span class="pill" style="margin-left:auto">切换</span>
+      </div>
+    </div>
+    ${tabs('work')}`,
+  4: () => `
+    ${status}
+    <div class="head"><h1>分享给别人<br>用一次，你赚一次</h1><p>任务仍在你的电脑上做。提示词和密钥不外泄。</p></div>
+    <div class="body">
+      <div class="earn">
+        <div class="k">近 7 天 · 写稿助手</div>
+        <div class="n">+128<small>积分</small></div>
+        <div class="k" style="margin-top:8px">被使用 36 次 · 公开</div>
+      </div>
+      <div class="sec">正在出租</div>
+      <div class="card">
+        ${row('#0ea5e9', '写', '写稿助手', '公开 · 谁都能用，按次扣积分', '在 macbook 上执行 · 密钥不出本机')}
+        ${row('#f59e0b', '码', '代码助手', '只给「产品组」圈子', '在 macmini 上执行')}
+        ${row('#4f46e5', '路', '智能体路由', '未公开 · 只有自己能用', '我的 · 不花积分')}
+      </div>
+      <p class="note">上架时每一项单独选：只给自己、只给圈子，或公开。别人拿到的是结果，碰不到你的配置。</p>
+    </div>
+    ${tabs('work')}`,
+  5: () => `
+    ${status}
+    <div class="head"><h1>赚到的积分<br>和设备都在这里</h1><p>电脑、服务器和手机，用的是同一套智能体。</p></div>
+    <div class="body">
+      <div style="font-size:72px;font-weight:700">我的</div>
+      <div class="profile">
+        <div class="face"></div>
+        <div><div style="font-size:46px;font-weight:650">阿宁</div><div class="meta">ning@example.com</div></div>
+      </div>
+      <div class="card">
+        <div class="kv"><b>积分</b><span>1,280 ›</span></div>
+        <div class="kv"><b>我的设备</b><span>2 台在线 / 共 3 台 ›</span></div>
+        <div class="kv"><b>邀请好友</b><span>复制链接 ›</span></div>
+      </div>
+      <div class="sec">我的设备</div>
+      <div class="card" style="padding:28px 32px;display:flex;flex-direction:column;gap:22px">
+        <div><div class="name"><span class="dot"></span> macbook <span class="meta" style="margin-left:8px">本机</span></div><div class="meta" style="padding-left:32px">这台电脑 · macOS</div></div>
+        <div><div class="name"><span class="dot"></span> macmini</div><div class="meta" style="padding-left:32px">局域网直连 · 7 ms</div></div>
+        <div><div class="name"><span class="dot" style="background:#d4d4d8"></span> 服务器</div><div class="meta" style="padding-left:32px">2 小时前在线</div></div>
+      </div>
+    </div>
+    ${tabs('me')}`,
+};
+
+const q = new URLSearchParams(location.search);
+if (q.get('device') === 'ipad') document.documentElement.classList.add('pad');
+const n = q.get('shot') || '1';
+document.body.innerHTML = `<section class="shot on">${shots[n]()}</section>`;
+</script>
+</body>
+</html>

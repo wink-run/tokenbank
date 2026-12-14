@@ -1,5 +1,4 @@
-// 模型按厂商分组、去掉厂商前缀、日期/档位版本折叠到主模型下：模型页和选模型的下拉框共用
-// ── 模型多时的整理：按厂商分组、去掉厂商前缀、日期/档位版本折叠到主模型下 ──
+// 模型按厂商分组、去掉厂商前缀。日期和档位不再另算版本，只进同一条降级链。
 const MODEL_VENDORS = [
   ['DeepSeek', /^deepseek/i, /^deepseek[-_]?/i],
   ['豆包', /^(doubao|seed|ark|skylark)/i, /^doubao[-_]?/i],
@@ -35,18 +34,5 @@ export function modelShortName(name) {
     }
   }
   return rest;
-}
-
-/** 日期、档位版本归到哪个主模型（deepseek-v4-flash-ga-260731 → deepseek-v4-flash） */
-export function modelBaseName(name) {
-  let n = String(name || '').trim();
-  for (let i = 0; i < 3; i++) {
-    const next = n
-      .replace(/[-_@](\d{4}-\d{2}-\d{2}|\d{6,8})$/, '')
-      .replace(/[-_](ga|economy|eco|preview|latest|exp|beta|turbo-\d+)$/i, '');
-    if (next === n) break;
-    n = next;
-  }
-  return n;
 }
 

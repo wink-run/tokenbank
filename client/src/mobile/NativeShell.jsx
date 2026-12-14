@@ -137,6 +137,17 @@ export default function NativeShell({ App = null }) {
   // 智能体栏进了下一级（对话、登录、后端设置）：和系统 App 一样不显示底部栏
   const [pushed, setPushed] = useState(false);
   const keyboard = useKeyboardOpen();
+  // 截图构建用：mock 服务发 tb:shot，切到底部栏。正式包没有人发这个事件。
+  useEffect(() => {
+    const onShot = (e) => {
+      const shot = e.detail;
+      if (shot === 'work') setTab('work');
+      else if (shot === 'me' || shot === 'credits') setTab('me');
+      else setTab('agents');
+    };
+    window.addEventListener('tb:shot', onShot);
+    return () => window.removeEventListener('tb:shot', onShot);
+  }, []);
   // 工作台里点了「试一下」：切到智能体栏，由那边打开对话
   useEffect(() => {
     const go = () => setTab('agents');

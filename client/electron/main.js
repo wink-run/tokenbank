@@ -5229,12 +5229,33 @@ function registerIPC() {
       .some(p => { try { return fs.existsSync(p); } catch { return false; } });
   }
 
+  // Codex Desktop 已并进 ChatGPT.app，不再单独发 Codex.app。
+  function _codexLaunchApp() {
+    if (_appInstalled('Codex')) return 'Codex';
+    const fs = require('fs');
+    const home = require('os').homedir();
+    for (const base of ['/Applications', `${home}/Applications`]) {
+      const app = `${base}/ChatGPT.app`;
+      const framework = `${app}/Contents/Frameworks/Codex Framework.framework`;
+      try {
+        if (fs.existsSync(app) && fs.existsSync(framework)) return 'ChatGPT';
+      } catch { /* 路径不可读就继续找 */ }
+    }
+    return null;
+  }
+
   ipcMain.handle('sessions:launch', (_e, { target_agent, cwd, handoffFile } = {}) => {
     try {
       if (process.platform !== 'darwin') return { error: 'launch_unsupported_platform' };
-      const app = _AGENT_APP[target_agent];
+      let app = _AGENT_APP[target_agent];
       if (!app) return { error: 'unsupported_target' };
-      if (!_appInstalled(app)) return { error: 'app_not_found', app };
+      if (target_agent === 'codex') {
+        const resolved = _codexLaunchApp();
+        if (!resolved) return { error: 'app_not_found', app };
+        app = resolved;
+      } else if (!_appInstalled(app)) {
+        return { error: 'app_not_found', app };
+      }
 
       const args = ['-a', app];
       if (_EDITOR_AGENTS.has(target_agent)) {

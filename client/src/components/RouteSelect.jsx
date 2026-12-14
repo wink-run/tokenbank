@@ -130,6 +130,16 @@ function chainListState(routes, availableModels) {
   const heads = new Set();
   const hidden = new Set();
   const savedHeads = new Set();
+  // 链头 → 已经收进去的名字。搜索链头时要用，下拉本身不再把它们摊开。
+  const members = new Map();
+  const addMember = (head, name) => {
+    const model = String(name || '').trim();
+    if (!head || !model || model === head) return;
+    const list = members.get(head);
+    if (list) {
+      if (!list.includes(model)) list.push(model);
+    } else members.set(head, [model]);
+  };
   for (const route of routes || []) {
     if (!route?.list_route) continue;
     const head = String(route.model_key || '').trim();
@@ -138,7 +148,10 @@ function chainListState(routes, availableModels) {
     heads.add(head);
     for (const step of route.steps || []) {
       const name = String(step?.model || '').trim();
-      if (name && name !== head) hidden.add(name);
+      if (name && name !== head) {
+        hidden.add(name);
+        addMember(head, name);
+      }
     }
   }
   const localIds = (availableModels || [])
@@ -151,17 +164,21 @@ function chainListState(routes, availableModels) {
     // v4.1 / v4-1 不是用户移出的，始终跟链头走。
     if (savedHeads.has(head)) {
       for (const name of extra) {
+        addMember(head, name);
         if (folded?.has(name)) hidden.add(name);
       }
       continue;
     }
-    for (const name of extra) hidden.add(name);
+    for (const name of extra) {
+      hidden.add(name);
+      addMember(head, name);
+    }
   }
-  return { heads, hidden };
+  return { heads, hidden, members };
 }
 
 /** 弹出菜单条目 */
-function buildRouteMenuItems({ routes, availableModels, t, showGatewayRoutes, isManual, showOfficial, chainHeads, hiddenModels }) {
+function buildRouteMenuItems({ routes, availableModels, t, showGatewayRoutes, isManual, showOfficial, chainHeads, hiddenModels, chainMembers }) {
   const items = [];
   if (!isManual && showOfficial !== false) {
     items.push({ kind: 'option', value: '', label: t('gateway.app.routeOfficial') });
@@ -179,7 +196,7 @@ function buildRouteMenuItems({ routes, availableModels, t, showGatewayRoutes, is
   const listed = (m) => !hiddenModels?.has(m.id);
   const local = (availableModels || []).filter(m => (m.tier === 'free' || m.tier === 'paid') && listed(m));
   const remote = (availableModels || []).filter(m => m.tier === 'p2p' && listed(m));
-  // 每个模型只列一次：个人账户和社区合在一起，后面写有哪些来源；按厂商分组
+  // 每个模型只列一次，按厂商分组。不写供给源名字。
   const byId = new Map();
   const entry = (m) => {
     if (!byId.has(m.id)) byId.set(m.id, { id: m.id, locals: [], remote: null, type: m.type });
@@ -187,7 +204,6 @@ function buildRouteMenuItems({ routes, availableModels, t, showGatewayRoutes, is
   };
   for (const m of local) if (m?.id) entry(m).locals.push(m);
   for (const m of remote) if (m?.id) { const e = entry(m); e.remote = m; e.type = e.type || m.type; }
-  const sourceName = (m) => String(m?.providerName || m?.owner || '').trim();
   const groups = new Map();
   for (const e of byId.values()) {
     const v = modelVendor(e.id);
@@ -206,24 +222,13 @@ function buildRouteMenuItems({ routes, availableModels, t, showGatewayRoutes, is
       const value = chain ? e.id : (communityOnly ? modelTierKey(e.remote) : routeOptionValue(e.locals[0]));
       if (seenValues.has(value)) continue;
       seenValues.add(value);
-      const names = [...new Set(e.locals.map(sourceName).filter(Boolean))];
-      const sources = [...names, ...(e.remote ? [t('gateway.app.sourceCommunity')] : [])];
-      // 多个来源时可以展开，指定只用某一个
-      const pins = [];
-      if (!communityOnly && (e.locals.length > 1 || e.remote)) {
-        for (const m of e.locals) {
-          const v = routeOptionValue(m);
-          if (v !== value && !pins.some(p => p.value === v)) pins.push({ value: v, label: t('gateway.app.pinOnly', { name: sourceName(m) || m.owner }) });
-        }
-        if (e.remote) pins.push({ value: modelTierKey(e.remote), label: t('gateway.app.pinCommunity'), community: true });
-        if (!chain && e.locals.length) {
-          pins.unshift({ value, label: t('gateway.app.pinOnly', { name: sourceName(e.locals[0]) || e.locals[0].owner }), isDefault: true });
-        }
-      }
+      // 一条链只占一行。已经收进去的名字不展开，只留给搜索。
+      const aliases = chainMembers?.get(e.id) || [];
       rows.push({
         kind: 'option', value, label: String(e.id), modelId: e.id, type: e.type, chain,
         owner: '', tier: communityOnly ? 'p2p' : undefined,
-        sub: sources.join(' · '), communityOnly, pins: pins.filter(p => p.value !== value || p.isDefault),
+        communityOnly,
+        search: [e.id, ...aliases].join(' '),
       });
     }
     if (rows.length) {
@@ -531,7 +536,7 @@ function ProviderGlyph({ id, compact }) {
   );
 }
 
-function RouteMenuRow({ mark, label, owner, modelType, chain, active, theme, compact, multi, t, onEnter, onClick, isModel, speed, sub = '', communityOnly = false, canExpand = false, expanded = false, onToggle = null, indent = false }) {
+function RouteMenuRow({ mark, label, owner, modelType, chain, active, theme, compact, multi, t, onEnter, onClick, isModel, speed, sub = '', communityOnly = false }) {
   return (
     <div
       role={multi ? 'menuitemcheckbox' : 'option'}
@@ -555,7 +560,7 @@ function RouteMenuRow({ mark, label, owner, modelType, chain, active, theme, com
         <span title={speed?.title || speedTitle(speed)} className={`w-1.5 h-1.5 rounded-full shrink-0 mr-1.5 ${speedDotClass(speed?.bucket)}`} />
       )}
       {owner ? <ProviderGlyph id={owner} compact={compact} /> : null}
-      <span className={`flex-1 min-w-0 ${indent ? 'pl-3' : ''}`}>
+      <span className="flex-1 min-w-0">
         <span className="block truncate">{label}</span>
         {sub ? <span className={`block truncate text-[10px] ${active ? 'text-white/80' : 'text-zinc-500 dark:text-zinc-400'}`}>{sub}</span> : null}
       </span>
@@ -565,13 +570,6 @@ function RouteMenuRow({ mark, label, owner, modelType, chain, active, theme, com
           {chain && <ChainBadge t={t} active={active} compact={compact} />}
           <ModelTypeBadge type={modelType} t={t} active={active} compact={compact} />
         </span>
-      )}
-      {canExpand && (
-        <button type="button" aria-expanded={expanded} aria-label={t('gateway.app.pinExpand')}
-          className={`shrink-0 ml-1 w-6 h-6 flex items-center justify-center rounded ${active ? 'text-white hover:bg-white/20' : 'text-zinc-400 hover:bg-zinc-200/60 dark:hover:bg-white/10'}`}
-          onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); onToggle?.(); }}>
-          {expanded ? '▾' : '▸'}
-        </button>
       )}
     </div>
   );
@@ -602,7 +600,6 @@ export default function RouteSelect({
   /** 多选草稿：点「确定」后才 onChange */
   const [draftSelected, setDraftSelected] = useState([]);
   const [query, setQuery] = useState('');
-  const [expandedKey, setExpandedKey] = useState(null);
   const [listScroll, setListScroll] = useState(0);
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
@@ -622,6 +619,7 @@ export default function RouteSelect({
       showOfficial,
       chainHeads: chainState.heads,
       hiddenModels: chainState.hidden,
+      chainMembers: chainState.members,
     }),
     [routes, availableModels, t, showGatewayRoutes, isManual, showOfficial, chainState],
   );
@@ -651,7 +649,7 @@ export default function RouteSelect({
     let group = null;
     for (const it of menuItems) {
       if (it.kind === 'group') { group = it; continue; }
-      const hay = `${it.label || ''} ${it.sub || ''}`.toLowerCase();
+      const hay = `${it.label || ''} ${it.sub || ''} ${it.search || ''}`.toLowerCase();
       if (!hay.includes(q)) continue;
       if (group) { out.push(group); group = null; }
       out.push(it);
@@ -659,26 +657,10 @@ export default function RouteSelect({
     return out;
   }, [menuItems, query]);
 
-  // 把展开的「指定账户」行摊平，长列表按滚动位置只取一段来画
-  const selectedKey = workingSelected.join('\0');
-  const menuRows = useMemo(() => {
-    const picked = new Set(multi ? selectedKey.split('\0').filter(Boolean) : []);
-    const marked = (itemValue) => {
-      if (itemValue === '') return officialActive;
-      return multi ? picked.has(itemValue) : singleValue === itemValue;
-    };
-    const rows = [];
-    for (const item of visibleItems) {
-      if (item.kind === 'group') { rows.push(item); continue; }
-      const key = item.value || '__official__';
-      const pins = item.pins || [];
-      const expanded = pins.length > 0 && (expandedKey === key || (expandedKey == null && pins.some(p => marked(p.value))));
-      rows.push({ ...item, _key: key, _expanded: expanded });
-      if (!expanded) continue;
-      for (const p of pins) rows.push({ kind: 'pin', _key: `${key}>${p.value}`, pin: p });
-    }
-    return rows;
-  }, [visibleItems, expandedKey, officialActive, multi, selectedKey, singleValue]);
+  // 长列表按滚动位置只取一段来画。一条链一行，不再摊开供给源。
+  const menuRows = useMemo(() => visibleItems.map(item => (
+    item.kind === 'group' ? item : { ...item, _key: item.value || '__official__' }
+  )), [visibleItems]);
   const virtual = menuRows.length > VIRTUAL_MIN;
   const rowOffsets = useMemo(() => {
     if (!virtual) return null;
@@ -725,7 +707,7 @@ export default function RouteSelect({
   }, []);
 
   useEffect(() => {
-    if (!open) { setHoverKey(null); setPanelVisible(false); setQuery(''); setExpandedKey(null); return; }
+    if (!open) { setHoverKey(null); setPanelVisible(false); setQuery(''); return; }
     updatePanelPos();
     const raf = requestAnimationFrame(() => requestAnimationFrame(() => setPanelVisible(true)));
     const onDoc = (e) => {
@@ -759,13 +741,26 @@ export default function RouteSelect({
     else { onChange(null); setOpen(false); }
   };
 
-  const pickRoute = (val) => {
+  // 以前钉在某一家上的选中值，和这条链是同一个模型。
+  const selectionModelId = (routeId) => {
+    if (!routeId) return '';
+    const custom = (routes || []).find(r => !r.list_route && (r.model_key === routeId || r.id === routeId));
+    if (custom) return '';
+    const from = modelIdFromRoute(routeId, routes);
+    if (from) return from;
+    if ((routes || []).some(r => r.list_route && (r.model_key === routeId || r.id === routeId))) return routeId;
+    return '';
+  };
+  const sameModel = (routeId, modelId) => !!modelId && !!routeId && (routeId === modelId || selectionModelId(routeId) === modelId);
+
+  const pickRoute = (val, modelId = '') => {
     if (!val) return;
     if (multi) {
       setDraftSelected(prev => {
+        const hit = (v) => v === val || sameModel(v, modelId);
+        if (prev.some(hit)) return prev.filter(v => !hit(v));
         if (!isManual && prev.length === 0) return [val];
-        if (prev.includes(val)) return prev.filter(v => v !== val);
-        return [...prev, val];
+        return [...prev.filter(v => !hit(v)), val];
       });
     } else {
       onChange(val);
@@ -778,9 +773,10 @@ export default function RouteSelect({
     setOpen(false);
   };
 
-  const isMarked = (itemValue) => {
+  const isMarked = (itemValue, modelId = '') => {
     if (itemValue === '') return officialActive;
-    return multi ? workingSelected.includes(itemValue) : singleValue === itemValue;
+    if (multi) return workingSelected.some(v => v === itemValue || sameModel(v, modelId));
+    return singleValue === itemValue || sameModel(singleValue, modelId);
   };
 
   const popupPanel = open && !disabled && panelPos && createPortal(
@@ -822,41 +818,18 @@ export default function RouteSelect({
         if (item.kind === 'group') {
           return <div key={`grp-${item.label}`} className={theme.group}>{item.label}</div>;
         }
-        if (item.kind === 'pin') {
-          const p = item.pin;
-          return (
-            <RouteMenuRow
-              key={item._key}
-              compact={compact}
-              multi={multi}
-              theme={theme}
-              t={t}
-              indent
-              mark={isMarked(p.value)}
-              label={p.label}
-              sub={p.community ? t('gateway.app.pinCommunityHint') : (p.isDefault ? t('gateway.app.pinDefault') : '')}
-              active={hoverKey === item._key}
-              onEnter={() => setHoverKey(item._key)}
-              onClick={() => pickRoute(p.value)}
-            />
-          );
-        }
         const key = item._key;
         const isOfficial = item.value === '';
-        const pins = item.pins || [];
         return (
           <RouteMenuRow
             key={key}
             sub={item.sub}
             communityOnly={!!item.communityOnly}
-            canExpand={pins.length > 0}
-            expanded={!!item._expanded}
-            onToggle={() => setExpandedKey(item._expanded ? '' : key)}
             compact={compact}
             multi={multi}
             theme={theme}
             t={t}
-            mark={isMarked(item.value)}
+            mark={isMarked(item.value, item.modelId)}
             label={item.label}
             owner={item.owner}
             modelType={item.type}
@@ -865,7 +838,7 @@ export default function RouteSelect({
             speed={speedForItem(item)}
             active={hoverKey === key}
             onEnter={() => setHoverKey(key)}
-            onClick={() => (isOfficial ? pickOfficial() : pickRoute(item.value))}
+            onClick={() => (isOfficial ? pickOfficial() : pickRoute(item.value, item.modelId))}
           />
         );
       })}
