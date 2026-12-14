@@ -3,28 +3,28 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Token Bank · 智能体应用工厂</title>
-<meta name="description" content="开源的智能体应用工厂：Claude Code、Codex、Cursor、Pi、GrokBot 等运行时和各家模型一处纳管；一个本地网关提供智能体任务接口和 OpenAI、Anthropic、Codex 三种模型协议；场景路由、Trace、用量看板、跨端归集；上架即得网页应用。限时免费，注册送 50 积分。">
-<meta name="keywords" content="Token Bank,智能体,AI Agent,智能体平台,智能体应用工厂,Claude Code,Codex,Cursor,模型网关,LLM 网关,OneHarness,场景路由,Trace,智能体编排,MCP,Skill">
+<title>Token Bank · 个人 AI 工厂</title>
+<meta name="description" content="跨设备调用模型和智能体，无需配置 Tailscale 或逐个适配 API。集中管理 Skill、Prompt 和智能体模板，接入自己的应用，或通过手机和网页直接使用。">
+<meta name="keywords" content="Token Bank,智能体,AI Agent,智能体平台,个人 AI 工厂,Claude Code,Codex,Cursor,模型网关,LLM 网关,OneHarness,场景路由,Trace,智能体编排,MCP,Skill">
 <link rel="canonical" href="https://tokenbank.wink.run/">
 <meta name="theme-color" content="#17150f">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Token Bank">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:locale:alternate" content="en_US">
-<meta property="og:title" content="Token Bank · 智能体应用工厂">
-<meta property="og:description" content="开源的智能体应用工厂：Claude Code、Codex、Cursor、Pi、GrokBot 等运行时和各家模型一处纳管；一个本地网关提供智能体任务接口和 OpenAI、Anthropic、Codex 三种模型协议；场景路由、Trace、用量看板、跨端归集；上架即得网页应用。限时免费，注册送 50 积分。">
+<meta property="og:title" content="Token Bank · 个人 AI 工厂">
+<meta property="og:description" content="跨设备调用模型和智能体，无需配置 Tailscale 或逐个适配 API。集中管理 Skill、Prompt 和智能体模板，接入自己的应用，或通过手机和网页直接使用。">
 <meta property="og:url" content="https://tokenbank.wink.run/">
 <meta property="og:image" content="https://tokenbank.wink.run/static/og/token-bank.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Token Bank · 智能体应用工厂">
-<meta name="twitter:description" content="开源的智能体应用工厂：Claude Code、Codex、Cursor、Pi、GrokBot 等运行时和各家模型一处纳管；一个本地网关提供智能体任务接口和 OpenAI、Anthropic、Codex 三种模型协议；场景路由、Trace、用量看板、跨端归集；上架即得网页应用。限时免费，注册送 50 积分。">
+<meta name="twitter:title" content="Token Bank · 个人 AI 工厂">
+<meta name="twitter:description" content="跨设备调用模型和智能体，无需配置 Tailscale 或逐个适配 API。集中管理 Skill、Prompt 和智能体模板，接入自己的应用，或通过手机和网页直接使用。">
 <meta name="twitter:image" content="https://tokenbank.wink.run/static/og/token-bank.png">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "Organization", "name": "Token Bank", "url": "https://tokenbank.wink.run/", "logo": "https://tokenbank.wink.run/static/logo.svg", "sameAs": ["https://github.com/wink-run/tokenbank"]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebSite", "name": "Token Bank", "url": "https://tokenbank.wink.run/", "inLanguage": ["zh-CN", "en"], "potentialAction": {"@type": "SearchAction", "target": "https://tokenbank.wink.run/agents?q={search_term_string}", "query-input": "required name=search_term_string"}}</script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Token Bank", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux, iOS, Android", "description": "开源的智能体应用工厂：Claude Code、Codex、Cursor、Pi、GrokBot 等运行时和各家模型一处纳管；一个本地网关提供智能体任务接口和 OpenAI、Anthropic、Codex 三种模型协议；场景路由、Trace、用量看板、跨端归集；上架即得网页应用。限时免费，注册送 50 积分。", "url": "https://tokenbank.wink.run/", "downloadUrl": "https://github.com/wink-run/tokenbank/releases", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "CNY"}}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Token Bank", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux, iOS, Android", "description": "跨设备调用模型和智能体，无需配置 Tailscale 或逐个适配 API。集中管理 Skill、Prompt 和智能体模板，接入自己的应用，或通过手机和网页直接使用。", "url": "https://tokenbank.wink.run/", "downloadUrl": "https://github.com/wink-run/tokenbank/releases", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "CNY"}}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "会改变我使用 AI 工具的习惯吗？", "acceptedAnswer": {"@type": "Answer", "text": "不会。Claude Code、Codex、Cursor 等保持原来的命令、界面和模型名，Token Bank 只是让它们指向一个本地地址；想退出时，点「还原」即可一键恢复官方配置。"}}, {"@type": "Question", "name": "和直接调用 API 有什么区别？", "acceptedAnswer": {"@type": "Answer", "text": "你的工具保持原生模型名和配置不变，Token Bank 作为本地网关夹在中间：追踪每个 Token、按场景路由到合适的来源、转换协议；还能统一调度智能体、管理 Skill 等资产，并把智能体分享出去。"}}, {"@type": "Question", "name": "API Key 会上传到云端吗？", "acceptedAnswer": {"@type": "Answer", "text": "不会。密钥留在本机，仅由本地网关使用。登录只同步用量统计用于多设备归集，不上传你的凭证。"}}, {"@type": "Question", "name": "分享智能体，别人能拿走我的配方吗？", "acceptedAnswer": {"@type": "Answer", "text": "不能。别人只拿到任务结果；提示词、Skill、Key 留在你的机器上，任务也在你的设备上执行。"}}, {"@type": "Question", "name": "社区算力安全吗？", "acceptedAnswer": {"@type": "Answer", "text": "社区路由需主动开启，且仅作兜底。分享者通过出站连接接入，不暴露入站端口；结算规则公开、积分可查。"}}, {"@type": "Question", "name": "支持哪些模型和提供商？", "acceptedAnswer": {"@type": "Answer", "text": "OpenAI、Anthropic、Codex 三种协议自动互通，另含 Ollama、Groq、GitHub Models 以及任意 OpenAI 兼容端点；可按应用更换模型，客户端零改动。"}}, {"@type": "Question", "name": "是免费且开源的吗？", "acceptedAnswer": {"@type": "Answer", "text": "是。Apache-2.0 许可，macOS、Windows、Linux / Docker 均可免费使用。积分靠分享获得。"}}]}</script>
 <link rel="icon" href="/static/logo.svg">
 <!-- AdSense 自动广告（沿用原首页） -->
@@ -36,6 +36,8 @@
 <script src="/static/plaza-nav.js?v=20"></script>
 <script src="/static/vue.global.prod.js"></script>
 <style>
+.pz-hero .pz-promise { flex-direction: column; }
+.pz-hero .pz-promise li::before { flex-shrink: 0; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [v-cloak] { display: none !important; }
 body { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; background: #fafafb; color: #0a0a0a; min-height: 100vh; -webkit-font-smoothing: antialiased; }
@@ -77,8 +79,8 @@ a { color: inherit; text-decoration: none; }
         <p class="pz-sub">{{ T.sub }}</p>
         <ul class="pz-promise"><li v-for="p in T.promise" :key="p">{{ p }}</li></ul>
         <div class="nw-ctas">
-          <a class="pz-btn pri" href="#download">{{ N.download }}</a>
-          <a class="pz-btn ghost" href="#api">{{ T.ctaApi }}</a>
+          <a class="pz-btn pri" href="#api">{{ T.ctaApi }}</a>
+          <a class="pz-btn ghost" href="#download">{{ N.download }}</a>
         </div>
         <a class="dv-user-door" href="/agents"><span>{{ T.userDoorK }}</span>{{ T.userDoor }} →</a>
       </div>
@@ -135,12 +137,69 @@ a { color: inherit; text-decoration: none; }
   </header>
 
   <main class="ag-page">
-    <!-- 智能体应用工厂：六层架构（左 3D 堆叠，右分层清单，联动高亮） -->
+
+    <section class="pz-sec pz-rv" aria-labelledby="dv-build">
+      <div class="pz-head-c">
+        <div class="pz-kicker">{{ T.buildKicker }}</div>
+        <h2 id="dv-build" class="pz-h2">{{ T.buildTitle }}</h2>
+        <p class="pz-lead">{{ T.buildLead }}</p>
+      </div>
+      <div class="dv-build">
+        <div v-for="b in T.builds" :key="b.t" class="dv-b">
+          <em>{{ b.k }}</em><b>{{ b.t }}</b><p>{{ b.d }}</p>
+          <ul><li v-for="x in b.get" :key="x">{{ x }}</li></ul>
+          <a :href="b.href">{{ b.cta }} →</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="api" class="pz-sec pz-rv" aria-labelledby="hs-api">
+      <div class="pz-head-c">
+        <div class="pz-kicker">{{ H.apiKicker }}</div>
+        <h2 id="hs-api" class="pz-h2">{{ H.apiTitle }}</h2>
+        <p class="pz-lead">{{ H.apiLead }}</p>
+      </div>
+      <div class="hs-code">
+        <div class="hs-code-tabs" role="tablist">
+          <button v-for="(ex, i) in examples" :key="ex.key" type="button" role="tab" :aria-selected="exIdx === i" :class="{ on: exIdx === i }" @click="exIdx = i">
+            <img v-if="ex.icon" :src="ex.icon" alt="">{{ ex.label }}
+          </button>
+          <button type="button" class="hs-copy" @click="copyCode">{{ copied ? H.copied : H.copy }}</button>
+        </div>
+        <pre><code><template v-for="(ln, i) in examples[exIdx].lines" :key="i"><span :class="{ hl: ln.hl }">{{ ln.t }}</span>
+</template></code></pre>
+        <div class="hs-code-f">{{ examples[exIdx].note }}</div>
+      </div>
+      <div class="hs-facts">
+        <div v-for="f in H.facts" :key="f[0]"><b>{{ f[0] }}</b><span>{{ f[1] }}</span></div>
+      </div>
+    </section>
+
+    <section id="vs" class="pz-sec pz-rv" aria-labelledby="hs-vs">
+      <div class="pz-head-c">
+        <div class="pz-kicker">{{ H.vsKicker }}</div>
+        <h2 id="hs-vs" class="pz-h2">{{ H.vsTitle }}</h2>
+      </div>
+      <div class="pz-cmp" role="table">
+        <div class="pz-cmp-row" role="row">
+          <div class="pz-cmp-dim" role="columnheader"></div>
+          <div class="pz-cmp-them" role="columnheader"><div class="pz-cmp-h">{{ H.vsThem }}<small>{{ H.vsThemHint }}</small></div></div>
+          <div class="pz-cmp-us" role="columnheader"><div class="pz-cmp-h">{{ H.vsUs }}<small>{{ H.vsUsHint }}</small></div></div>
+        </div>
+        <div v-for="row in H.vs" :key="row[0]" class="pz-cmp-row" role="row">
+          <div class="pz-cmp-dim" role="rowheader">{{ row[0] }}</div>
+          <div class="pz-cmp-them" role="cell"><i class="pz-x" aria-hidden="true">–</i><span>{{ row[1] }}</span></div>
+          <div class="pz-cmp-us" role="cell"><i class="pz-v" aria-hidden="true">✓</i><span>{{ row[2] }}</span></div>
+        </div>
+      </div>
+    </section>
+
     <section class="dv-arch" aria-labelledby="dv-stack">
       <div class="dv-arch-in">
         <div class="dv-arch-head">
           <div class="pz-kicker">{{ T.stackKicker }}</div>
           <h2 id="dv-stack">{{ T.stackTitle }}</h2>
+          <p class="pz-lead" style="margin-inline:auto;color:rgba(255,255,255,.75)">{{ T.stackLead }}</p>
           <a class="dv-arch-link" href="#vs">{{ T.vsMore }} →</a>
         </div>
         <div class="dv-arch-grid" @mouseleave="archHover = false">
@@ -167,8 +226,6 @@ a { color: inherit; text-decoration: none; }
       </div>
     </section>
 
-    <!-- 在上面架应用：三条路 -->
-    <!-- 支持的应用 -->
     <section class="pz-sec" aria-labelledby="hs-apps">
       <div class="pz-head-c">
         <div class="pz-kicker">{{ H.appsKicker }}</div>
@@ -186,7 +243,6 @@ a { color: inherit; text-decoration: none; }
       </div>
     </section>
 
-    <!-- 功能一览：按名字找到每个功能 -->
     <section id="features" class="pz-sec" aria-labelledby="hs-feat">
       <div class="pz-head-c">
         <div class="pz-kicker">{{ H.featKicker }}</div>
@@ -248,44 +304,6 @@ a { color: inherit; text-decoration: none; }
       </div>
     </section>
 
-    <section class="pz-sec pz-rv" aria-labelledby="dv-build">
-      <div class="pz-head-c">
-        <div class="pz-kicker">{{ T.buildKicker }}</div>
-        <h2 id="dv-build" class="pz-h2">{{ T.buildTitle }}</h2>
-      </div>
-      <div class="dv-build">
-        <div v-for="b in T.builds" :key="b.t" class="dv-b">
-          <em>{{ b.k }}</em><b>{{ b.t }}</b><p>{{ b.d }}</p>
-          <ul><li v-for="x in b.get" :key="x">{{ x }}</li></ul>
-          <a :href="b.href">{{ b.cta }} →</a>
-        </div>
-      </div>
-    </section>
-
-
-    <!-- 统一管理里的功能 -->
-
-    <!-- 循环：获取 → 加工 → 管理 → 上架 → 普通用户用 -->
-    <!-- 和纯模型网关的区别 -->
-    <section id="vs" class="pz-sec pz-rv" aria-labelledby="hs-vs">
-      <div class="pz-head-c">
-        <div class="pz-kicker">{{ H.vsKicker }}</div>
-        <h2 id="hs-vs" class="pz-h2">{{ H.vsTitle }}</h2>
-      </div>
-      <div class="pz-cmp" role="table">
-        <div class="pz-cmp-row" role="row">
-          <div class="pz-cmp-dim" role="columnheader"></div>
-          <div class="pz-cmp-them" role="columnheader"><div class="pz-cmp-h">{{ H.vsThem }}<small>{{ H.vsThemHint }}</small></div></div>
-          <div class="pz-cmp-us" role="columnheader"><div class="pz-cmp-h">{{ H.vsUs }}<small>{{ H.vsUsHint }}</small></div></div>
-        </div>
-        <div v-for="row in H.vs" :key="row[0]" class="pz-cmp-row" role="row">
-          <div class="pz-cmp-dim" role="rowheader">{{ row[0] }}</div>
-          <div class="pz-cmp-them" role="cell"><i class="pz-x" aria-hidden="true">–</i><span>{{ row[1] }}</span></div>
-          <div class="pz-cmp-us" role="cell"><i class="pz-v" aria-hidden="true">✓</i><span>{{ row[2] }}</span></div>
-        </div>
-      </div>
-    </section>
-
     <section class="pz-sec pz-rv" aria-labelledby="dv-loop">
       <div class="pz-head-c">
         <div class="pz-kicker">{{ T.loopKicker }}</div>
@@ -295,32 +313,6 @@ a { color: inherit; text-decoration: none; }
         <a v-for="s in T.loop" :key="s.b" :href="s.href" :class="['dv-node', s.cls]"><small>{{ s.k }}</small><b>{{ s.b }}</b><span>{{ s.d }}</span></a>
       </div>
     </section>
-
-    <!-- 一套接口 -->
-    <!-- 统一接口 -->
-    <section id="api" class="pz-sec pz-rv" aria-labelledby="hs-api">
-      <div class="pz-head-c">
-        <div class="pz-kicker">{{ H.apiKicker }}</div>
-        <h2 id="hs-api" class="pz-h2">{{ H.apiTitle }}</h2>
-        <p class="pz-lead">{{ H.apiLead }}</p>
-      </div>
-      <div class="hs-code">
-        <div class="hs-code-tabs" role="tablist">
-          <button v-for="(ex, i) in examples" :key="ex.key" type="button" role="tab" :aria-selected="exIdx === i" :class="{ on: exIdx === i }" @click="exIdx = i">
-            <img v-if="ex.icon" :src="ex.icon" alt="">{{ ex.label }}
-          </button>
-          <button type="button" class="hs-copy" @click="copyCode">{{ copied ? H.copied : H.copy }}</button>
-        </div>
-        <pre><code><template v-for="(ln, i) in examples[exIdx].lines" :key="i"><span :class="{ hl: ln.hl }">{{ ln.t }}</span>
-</template></code></pre>
-        <div class="hs-code-f">{{ examples[exIdx].note }}</div>
-      </div>
-      <div class="hs-facts">
-        <div v-for="f in H.facts" :key="f[0]"><b>{{ f[0] }}</b><span>{{ f[1] }}</span></div>
-      </div>
-    </section>
-
-
 
     <!-- 手机版 -->
     <section id="phone" class="pz-sec pz-rv" aria-labelledby="dv-phone">
@@ -355,7 +347,6 @@ a { color: inherit; text-decoration: none; }
       </div>
     </section>
 
-    <!-- 常见问题 -->
     <section id="faq" class="pz-sec pz-rv" aria-labelledby="dv-faq">
       <div class="pz-head-c">
         <div class="pz-kicker">FAQ</div>
@@ -381,12 +372,12 @@ createApp({
     try { loggedIn = !!localStorage.getItem('user_token') } catch {}
     const i18n = {
       zh: {
-        title: '开发者', homeTitle: 'Token Bank · 智能体应用工厂', eyebrow: '智能体应用工厂',
-        h1a: '不只是管理智能体，', h1b: '还能把应用架在上面',
-        sub: '现成的运行时、模型、资产、接口、观测和分发。你只管做应用。',
-        promise: ['不用自己造 harness', '一套接口调智能体和模型', '上架即得网页应用', '开源 · 桌面 / 手机 / Linux'],
-        ctaApi: '看统一接口', heroOut: ['界面', '接口', '你的应用'], hubDesc: '统一纳管 · 统一接口', deploy: ['云端 VPS', '个人 MacBook', '本地 Mac mini', '外部产品'], deployMore: '…还有公司服务器、Docker、树莓派',
-        stackKicker: 'THE FACTORY', stackTitle: '六层现成能力', stackLead: '纯模型网关只做最底下那一层。这里从执行引擎到分发，每一层都已经搭好，你只管在最上面做应用。',
+        title: '开发者', homeTitle: 'Token Bank · 个人 AI 工厂', eyebrow: '你的个人 AI 工厂',
+        h1a: '散落各处的 AI，', h1b: '汇聚成一个 API',
+        sub: '笔记本上的 Codex、工作站上的本地模型、服务器上的智能体，接入一次，你的每个应用都能调用。',
+        promise: ['跨设备调用，不用折腾 Tailscale', '模型和智能体接入同一网关，不用逐个适配 API', 'Skill、Prompt 和智能体模板，一处管理，多端复用'],
+        ctaApi: '查看 API 示例', heroOut: ['应用 API', '手机 App', '分享网页'], hubDesc: '统一纳管 · 统一接口', deploy: ['云端 VPS', '个人 MacBook', '本地 Mac mini', '外部产品'], deployMore: '…还有公司服务器、Docker、树莓派',
+        stackKicker: 'THE FACTORY', stackTitle: '从设备到应用', stackLead: '应用发起请求，网关选出模型或智能体，接单的设备负责执行。每次调用都能追踪到用量。',
         layerChips: [['智能体广场', '资源市场', '圈子', '按次计费'], ['Trace', '盘点', '多设备'], [['智能体 /v1/agent/*', '#A'], ['OpenAI /v1/chat/completions', '/static/brand-icons/openai.svg'], ['Anthropic /v1/messages', '/static/brand-icons/anthropic.svg'], ['Codex /v1/responses', '/static/brand-icons/codex-color.svg']], ['Skill', 'MCP', 'Prompt', '智能体模板'], [['Pi', '#Pi'], ['Claude Code', '/static/brand-icons/claudecode-color.svg'], ['Codex', '/static/brand-icons/codex-color.svg'], ['Cursor', '/static/brand-icons/cursor.svg'], ['Kimi Code', '/static/brand-icons/kimi-color.svg'], ['GrokBot', '/static/brand-icons/grokbot.svg'], ['Muse', '/static/brand-icons/muse.svg'], ['WorkBuddy', '/static/brand-icons/codebuddy-color.svg'], ['OpenClaw', '/static/brand-icons/openclaw-color.svg'], ['Hermes', '/static/brand-icons/hermesagent.svg']], [['Ollama', '/static/brand-icons/ollama.svg'], ['DeepSeek', '/static/brand-icons/deepseek-color.svg'], ['Kimi', '/static/brand-icons/kimi-color.svg'], ['Qwen', '/static/brand-icons/qwen-color.svg'], ['OpenAI', '/static/brand-icons/openai.svg'], ['Claude', '/static/brand-icons/claude-color.svg'], '订阅', '社区']],
         stackTop: '你的应用', stackApps: ['你的产品后台', '网页智能体', '团队内部工具', '你的 Claude Code 工作流'],
         layers: [
@@ -397,11 +388,11 @@ createApp({
           ['运行时层', '各家智能体运行时', '已装好的运行时直接当执行引擎', '#f-onboard'],
           ['模型层', '各家模型 + 场景路由', '本地、免费、订阅、按量、社区，自动兜底', '#f-route'],
         ],
-        buildKicker: 'BUILD ON TOP', buildTitle: '在上面架应用，三条路', buildLead: '选哪条都不用从零写运行时、计费和网页。',
+        buildKicker: 'ONE AGENT', buildTitle: '一个智能体，三种用法', buildLead: '假设你在服务器上配好了一个能读取项目提交记录的周报智能体。',
         builds: [
-          { k: '路线 A', t: '用接口做进你的产品', d: '后端调 /v1/agent/responses，选运行时执行。', get: ['运行时随时换，代码不动', '模型路由、计量、Trace 自带', '任务可查询、可取消、断线续接'], cta: '看接口', href: '#api' },
-          { k: '路线 B', t: '组一个智能体，上架就是网页应用', d: '运行时 + 模型 + Skill，保存上架即可。', get: ['自带网页对话页，支持图片和文件', '可被搜索的介绍页和分享链接', '跑在你局域网的机器上，有没有公网 IP 都行', '未登录试一轮、多人接龙、按次计费'], cta: '怎么上架', href: '/share' },
-          { k: '路线 C', t: '把你已有的应用接进来', d: '「新建应用」以 API 接入，同享路由和观测。', get: ['绑定场景路由，原生模型名不变', '用量进盘点，调用进 Trace', '多设备归集到同一个账号'], cta: '看统一管理', href: '#f-onboard' },
+          {"k": "01 / API", "t": "接进项目看板", "d": "让看板每周五调用智能体，自动生成本周的提交摘要。", "get": ["用任务 ID 查询进度", "记录每次调用的用量"], "cta": "查看调用示例", "href": "#api"},
+          {"k": "02 / APP", "t": "用手机派任务", "d": "在路上打开手机，选中服务器上的智能体，问一句「还有哪些问题没解决？」", "get": ["查看执行进度", "回到会话继续追问"], "cta": "了解设备管理", "href": "#f-devices"},
+          {"k": "03 / WEB", "t": "发个链接给同事", "d": "把智能体分享给团队圈子。同事在浏览器里就能生成各自的周报。", "get": ["不用为它再写一套前端", "任务仍在你的服务器上执行"], "cta": "了解如何分享", "href": "/share"},
         ],
         liveTitle: '网络里此刻有', kNodes: '在线节点', kModels: '可用模型', kAgents: '在线智能体', kRes: '技能与模板', liveFoot: '都来自开发者分享，你也可以拿来自用或加工。',
         featKicker: 'MANAGE', featTitle: '统一管理里有什么', featLead: '桌面客户端里现成的功能，同一套能力也有接口。点任意一项看细节。',
@@ -415,14 +406,14 @@ createApp({
           ['f-devices', '07', '跨端归集', '多台设备用量云端合并，订阅与配置跨设备同步'],
           ['f-orchestrate', '08', '智能体编排', '主 Agent 接任务，按特点派给本机或社区的智能体'],
         ],
-        vsMore: '和纯模型网关有什么不同',
-        loopKicker: 'THE LOOP', loopTitle: '从拿来，到被普通用户用上', loopLead: '三件事连成一个循环：从市场获取，在本机加工和管理，再上架给普通用户。',
+        vsMore: '看看能省掉哪些开发工作',
+        loopKicker: 'THE LOOP', loopTitle: '把你调好的智能体分享给别人', loopLead: '三件事连成一个循环：从市场获取，在本机加工和管理，再上架给普通用户。',
         loop: [
           { k: '获取', b: '资源市场', d: '别人分享的模型、Skill、提示词和智能体模板', href: '/market' },
           { k: '加工', b: '在资产里改', d: '换模型、改提示词、加 Skill，调成你自己的智能体', href: '/market#paths' },
           { k: '管理', b: '纳管到运行时', d: '投射到 Pi、Claude Code、Cursor 等，用统一接口调试', href: '#features' },
           { k: '上架', b: '分享出去', d: '只给自己、只给圈子，或公开给所有人', href: '/share' },
-          { k: '使用', b: '普通用户', d: '在智能体广场像打车一样用，任务在你的设备上执行', href: '/agents', cls: 'user' },
+          { k: '使用', b: '普通用户', d: '像打车一样用智能体，随用随叫，按次付费', href: '/agents', cls: 'user' },
         ],
         loopBack: '每次被使用都结算积分，分摊你的订阅和算力开销；用户反馈再回到你的下一版。',
         apiKicker: 'ONE INTERFACE', apiTitle: '一个网关，智能体和三种模型协议', apiLead: '写一次集成，后面随便换。',
@@ -433,7 +424,7 @@ createApp({
           ['# 社区智能体（按次扣积分）', false], ['"harness_id": "community:<id>@<owner>"', true],
           ['# 模型：三种协议都可以，原生模型名不变', false], ['POST /v1/chat/completions   # OpenAI', true], ['POST /v1/messages           # Anthropic', true], ['POST /v1/responses          # Codex', true],
         ],
-        userDoorK: '只想用智能体？', userDoor: '去智能体广场，打开就能用',
+        userDoorK: '想直接办事？', userDoor: '像打车一样叫个智能体',
         phoneKicker: 'ON YOUR PHONE', phoneTitle: '手机上也是这一套', phoneLead: 'iOS 和 Android。打开就能用社区智能体。连上自己的电脑或服务器，工作台里有网关、模型、资产、交易、盘点和智能管家。',
         phones: [
           { src: 'mobile-agents.webp', alt: '手机版 · 智能体', cap: '智能体', d: '逛社区里的智能体，点开就能说一句话。未登录可以试一轮。' },
@@ -456,12 +447,12 @@ createApp({
         finalTitle: '先把手上的运行时接进来', finalText: '已装的应用自动出现，不喜欢一键还原。', finalCta2: '逛逛资源市场',
       },
       en: {
-        title: 'Developers', homeTitle: 'Token Bank · An agent app factory', eyebrow: 'An agent app factory',
-        h1a: 'Don\'t just manage agents —', h1b: 'build apps on top of them',
-        sub: 'Runtimes, models, assets, interface, observability and distribution — ready. You build the app.',
-        promise: ['No harness to build', 'One API for agents and models', 'List it, get a web app', 'Open source · desktop / phone / Linux'],
-        ctaApi: 'See the interface', heroOut: ['UI', 'API', 'Your app'], hubDesc: 'One place · one API', deploy: ['Cloud VPS', 'Personal MacBook', 'Mac mini server', 'External products'], deployMore: '…plus office servers, Docker, Raspberry Pi',
-        stackKicker: 'THE FACTORY', stackTitle: 'Six layers, ready', stackLead: 'A model gateway only covers the bottom layer. Here every layer from execution to distribution is built — you work on the top.',
+        title: 'Developers', homeTitle: 'Token Bank · Your personal AI factory', eyebrow: 'Your personal AI factory',
+        h1a: 'AI across devices.', h1b: 'One API.',
+        sub: 'Connect Codex on your laptop, a local model on your workstation, and an agent on your server. Reuse them in every app you build.',
+        promise: ['Reach your devices without setting up Tailscale', 'Use one gateway instead of writing adapters for each model and agent', 'Manage skills, prompts, and agent templates in one place'],
+        ctaApi: 'API examples', heroOut: ['App API', 'Mobile', 'Web link'], hubDesc: 'One place · one API', deploy: ['Cloud VPS', 'Personal MacBook', 'Mac mini server', 'External products'], deployMore: '…plus office servers, Docker, Raspberry Pi',
+        stackKicker: 'THE FACTORY', stackTitle: 'From your devices to your apps', stackLead: 'An app sends a request. The gateway routes it to a model or agent, the host runs the task, and you can trace usage across devices.',
         layerChips: [['Agent Plaza', 'Market', 'Circles', 'Per-use billing'], ['Trace', 'Usage', 'Devices'], [['Agents /v1/agent/*', '#A'], ['OpenAI /v1/chat/completions', '/static/brand-icons/openai.svg'], ['Anthropic /v1/messages', '/static/brand-icons/anthropic.svg'], ['Codex /v1/responses', '/static/brand-icons/codex-color.svg']], ['Skill', 'MCP', 'Prompt', 'Agent templates'], [['Pi', '#Pi'], ['Claude Code', '/static/brand-icons/claudecode-color.svg'], ['Codex', '/static/brand-icons/codex-color.svg'], ['Cursor', '/static/brand-icons/cursor.svg'], ['Kimi Code', '/static/brand-icons/kimi-color.svg'], ['GrokBot', '/static/brand-icons/grokbot.svg'], ['Muse', '/static/brand-icons/muse.svg'], ['WorkBuddy', '/static/brand-icons/codebuddy-color.svg'], ['OpenClaw', '/static/brand-icons/openclaw-color.svg'], ['Hermes', '/static/brand-icons/hermesagent.svg']], [['Ollama', '/static/brand-icons/ollama.svg'], ['DeepSeek', '/static/brand-icons/deepseek-color.svg'], ['Kimi', '/static/brand-icons/kimi-color.svg'], ['Qwen', '/static/brand-icons/qwen-color.svg'], ['OpenAI', '/static/brand-icons/openai.svg'], ['Claude', '/static/brand-icons/claude-color.svg'], 'Subscriptions', 'Community']],
         stackTop: 'Your apps', stackApps: ['Your product backend', 'Web agents', 'Internal team tools', 'Your Claude Code workflow'],
         layers: [
@@ -472,11 +463,11 @@ createApp({
           ['Runtimes', 'Every agent runtime', 'Installed runtimes as execution engines', '#f-onboard'],
           ['Models', 'Every provider + scene routing', 'Local, free, subscription, PAYG, community, with fallback', '#f-route'],
         ],
-        buildKicker: 'BUILD ON TOP', buildTitle: 'Three ways to build on top', buildLead: 'None of them needs you to write a runtime, billing or a web front end from scratch.',
+        buildKicker: 'ONE AGENT', buildTitle: 'One agent, three ways to use it', buildLead: 'Say you have a reporting agent on a server with access to your project’s commit history.',
         builds: [
-          { k: 'Path A', t: 'Build it into your product', d: 'Your backend calls /v1/agent/responses and picks a runtime.', get: ['Swap runtimes without touching code', 'Model routing, metering and trace built in', 'Tasks can be queried, cancelled and resumed'], cta: 'See the API', href: '#api' },
-          { k: 'Path B', t: 'Compose an agent, list it as a web app', d: 'Runtime + model + skills, saved and listed.', get: ['A web chat page with images and files', 'A searchable intro page and share links', 'Runs on your LAN machine, public IP or not', 'Guest trial, shared threads, per-use billing'], cta: 'How to list', href: '/share' },
-          { k: 'Path C', t: 'Plug in the apps you already have', d: '"New app" connects it via API with the same routing and observability.', get: ['Scene routes, native model names kept', 'Usage in the dashboard, calls in Trace', 'Rolled up across devices in one account'], cta: 'See Manage', href: '#f-onboard' },
+          {"k": "01 / API", "t": "In your dashboard", "d": "Have your dashboard request a commit summary every Friday.", "get": ["Track progress by task ID", "Inspect usage per request"], "cta": "See the API", "href": "#api"},
+          {"k": "02 / APP", "t": "On your phone", "d": "On your way to a meeting, pick the server and ask the agent which issues are still open.", "get": ["Follow the task as it runs", "Ask follow-up questions"], "cta": "Explore devices", "href": "#f-devices"},
+          {"k": "03 / WEB", "t": "Behind a link", "d": "Share the agent with a private circle. Teammates can request their own reports in a browser.", "get": ["No custom frontend required", "Tasks still run on your server"], "cta": "Learn how to share", "href": "/share"},
         ],
         liveTitle: 'On the network right now', kNodes: 'Online nodes', kModels: 'Models', kAgents: 'Agents online', kRes: 'Skills & templates', liveFoot: 'All shared by developers — take them for yourself or remix them.',
         featKicker: 'MANAGE', featTitle: 'What\'s inside Manage', featLead: 'Features that ship in the desktop app, with the same capabilities behind the API. Open any one for details.',
@@ -490,14 +481,14 @@ createApp({
           ['f-devices', '07', 'Cross-device roll-up', 'Usage from every device merged in the cloud, config synced'],
           ['f-orchestrate', '08', 'Agent orchestration', 'A main agent takes the task and dispatches to local or community agents'],
         ],
-        vsMore: 'How it differs from a model gateway',
-        loopKicker: 'THE LOOP', loopTitle: 'From sourcing to everyday users', loopLead: 'The three jobs form a loop: source from the market, remix and manage locally, then list for everyday users.',
+        vsMore: 'See what you can skip building',
+        loopKicker: 'THE LOOP', loopTitle: 'Share an agent you’ve built', loopLead: 'The three jobs form a loop: source from the market, remix and manage locally, then list for everyday users.',
         loop: [
           { k: 'Source', b: 'Market', d: 'Models, skills, prompts and agent templates others shared', href: '/market' },
           { k: 'Remix', b: 'Edit in Assets', d: 'Swap models, tweak prompts, add skills — make it yours', href: '/market#paths' },
           { k: 'Manage', b: 'Onboard to runtimes', d: 'Project to Pi, Claude Code, Cursor and test through one API', href: '#features' },
           { k: 'List', b: 'Share it', d: 'Just you, a circle, or everyone', href: '/share' },
-          { k: 'Use', b: 'Everyday users', d: 'They hail it on the Agent Plaza; tasks run on your device', href: '/agents', cls: 'user' },
+          { k: 'Use', b: 'Everyday users', d: 'Pick an agent on demand and pay per task', href: '/agents', cls: 'user' },
         ],
         loopBack: 'Every use settles credits that offset your subscriptions and compute; feedback flows into your next version.',
         apiKicker: 'ONE INTERFACE', apiTitle: 'One gateway: agents and three model protocols', apiLead: 'Integrate once, swap freely.',
@@ -508,7 +499,7 @@ createApp({
           ['# community agent (credits per task)', false], ['"harness_id": "community:<id>@<owner>"', true],
           ['# models: any of three protocols, native names kept', false], ['POST /v1/chat/completions   # OpenAI', true], ['POST /v1/messages           # Anthropic', true], ['POST /v1/responses          # Codex', true],
         ],
-        userDoorK: 'Just want to use agents?', userDoor: 'Open the Agent Plaza and go',
+        userDoorK: 'Have a task in mind?', userDoor: 'Find an agent',
         phoneKicker: 'ON YOUR PHONE', phoneTitle: 'The same product, on your phone', phoneLead: 'iOS and Android. Use agents right away, or connect Token Bank on your computer or server — the workbench is the gateway, models, assets, trades, usage and the butler.',
         phones: [
           { src: 'mobile-agents.webp', alt: 'Phone · Agents', cap: 'Agents', d: 'Browse community agents and send a sentence. Guests get one free turn.' },
@@ -538,7 +529,7 @@ createApp({
         h1a: '智能体平台再多，', h1b: '一个入口全管起来',
         sub: '各家运行时和模型来源，接到同一个本地网关。界面里管，接口里调。',
         promise: ['运行时和模型一处管', '界面和接口都统一', '每个 Token 看得清', '开源 · 随时一键还原'],
-        ctaStart: '下载客户端', ctaApi: '看统一接口', ctaFeat: '看全部功能',
+        ctaStart: '下载客户端', ctaApi: '查看 API 示例', ctaFeat: '看全部功能',
         heroOut: ['界面', '接口', '你的任务'],
         appsKicker: 'WORKS WITH', appsTitle: '你的运行时和模型来源，都能接进来', appsLead: '不改使用习惯：装好的应用自动出现在列表里，点一下纳管，不想用了一键还原；模型来源本地优先，必要时自动走社区共享。',
         groups: { cli: ['智能体运行时 · 透明托管', '自动注入网关地址，命令照常敲'], cfg: ['智能体运行时 · 配置写入', '一键改写配置文件，指向本地网关'], stats: ['智能体运行时 · 用量统计', '读取会话记录，Token 和费用照样看得清'], models: ['模型供应商', '本地源优先，按路由切换，原生模型名不变'] },
@@ -580,24 +571,24 @@ createApp({
         ],
         dRoute: { app: '你的应用', apps: ['Claude Code', 'Codex', 'Cursor', 'Pi'], bind: '按应用绑定路由', scene: '场景 / 任务分型', scenes: ['日常对话', '代码补全', '长文分析', 'design', 'repo-qa', 'chore', 'debug'], chainK: '供给链，逐级直到命中', chain: ['Ollama', '免费 API', '订阅 / 按量', '社区共享'], policyK: '策略组', policies: ['fallback', 'round-robin', 'weighted', 'latency', 'direct'], note: '' },
         dDev: { devices: [['MacBook', '桌面版', '设备 A · 在线'], ['Windows 台式机', '桌面版', '设备 B · 在线'], ['Linux 服务器', 'CLI / Docker 网关', '设备 C · 在线']], up: '定时上报盘点快照', cloud: '你的账号', cloudD: '用量云端合并 · 订阅与配置同步', down: '在任意一台上查看', views: ['各设备占比', '在线状态', '独立明细', '汇总视图'] },
-        vsKicker: 'NOT JUST A GATEWAY', vsTitle: '模型网关是一层，这里是一座智能体应用工厂', vsLead: '',
-        vsThem: '纯模型网关 / 切换工具', vsThemHint: '只做模型转发和 Key 切换', vsUs: 'Token Bank', vsUsHint: '智能体应用工厂',
+        vsKicker: 'DEVELOPER WORKFLOW', vsTitle: '把智能体接进应用，能省掉哪些工作？', vsLead: '',
+        vsThem: '自己搭建', vsThemHint: '每个项目重复做', vsUs: 'Token Bank', vsUsHint: '接一次，多个应用复用',
         vs: [
-          ['管什么', '主要是模型供应商和 Key 的切换、转发', 'Pi、Claude Code、Cursor 等运行时，加上模型、Skill、MCP、Prompt'],
-          ['接口', '模型补全接口', '模型接口，加上智能体任务接口：本机和社区智能体同一套，换 harness_id 就换'],
-          ['看得见', '多数只管转发', '全链路 Trace、会话补录、多设备盘点、订阅与按量对照'],
-          ['调度', '按模型路由', '按模型路由，加主 Agent 按特点把步骤派给不同智能体'],
-          ['资产', '一般不涉及', '一处纳管，投射到每个已装的运行时，问题交给管家'],
-          ['能在上面做应用吗', '它本身就是终点', '统一任务接口做进你的产品；或者上架成网页应用，对话页、分享、试用、计费现成'],
-          ['对外提供服务', '多为本机使用；要对外得自己解决公网 IP、服务器或穿透', '有公网 IP 就让用户直连你的网关（CLI / Docker 可监听 0.0.0.0）；没有就让局域网机器出站连 Token Bank，不开端口也能服务'],
-          ['之后', '到此为止', '调好的智能体分享出去分摊费用；从资源市场拿模板再加工'],
+          ["跨网调用", "为家里和公司的电脑单独组网", "同账号设备获准加入后优先直连，连不上时自动尝试中继"],
+          ["接口适配", "每接一个智能体，就重写一遍调用逻辑", "模型沿用熟悉的协议，智能体用同一套任务接口，换目标只改 harness_id"],
+          ["配置复用", "同一套写作规范，在不同工具里各改一遍", "集中管理 Skill、Prompt、MCP 和智能体模板，按需分发到支持的应用"],
+          ["资源调度", "本地模型闲着，应用却一直在用付费 API", "按场景设置模型优先级，优先使用本地资源，或在不可用时切换来源"],
+          ["长任务", "为了等一份报告，让请求一直连着", "后台提交，拿到任务 ID 就能返回，之后按需查询进度、取结果或取消"],
+          ["协作交付", "在多个对话框之间复制任务和中间结果", "主智能体拆分任务，交给不同智能体执行，汇总结果并按需返工"],
+          ["用量排查", "费用突然上涨，逐台查日志找原因", "按设备、应用和模型查看用量，再追到具体请求的 Token 数和估算费用"],
+          ["发布分享", "给同事试用一个智能体，还得做网页、教安装", "发布到指定圈子，发个链接就能用。任务仍在你的设备上执行"],
         ],
         routeKicker: 'BY STRENGTH', routeTitle: '一句话，派给最擅长的那个', routeLead: '主 Agent 接住整件事，按每一步的特点挑执行者。本机的、社区的、模型，都在同一张名单里。',
         mainAgent: '主 Agent', routeTask: '把这个仓库的登录 bug 修了，再写篇更新说明配张封面',
         routes: [['定位并修复 bug', 'Codex（本机）', 'local'], ['跑测试、整理提交', 'Claude Code（本机）', 'local'], ['写更新说明', '内容创作教练（社区）', 'community'], ['生成封面图', 'gemini-2.5-flash-image', 'model']],
         kind: { local: '本机应用', community: '社区智能体 · 在对方设备执行', model: '社区模型' },
         routeNote: '示例',
-        apiKicker: 'ONE INTERFACE', apiTitle: '一个网关：智能体任务 + 三种模型协议', apiLead: '本机和社区智能体同一个任务接口；模型保持原生名。',
+        apiKicker: 'ONE INTERFACE', apiTitle: '一个网关，调模型也能派任务', apiLead: '模型沿用原来的名称。给智能体派任务时，指定智能体 ID，随后按任务 ID 查询进度和结果。',
         copy: '复制', copied: '已复制',
         exLabels: ['本机 Claude Code', '本机 Codex', '社区智能体', '模型 · OpenAI', '模型 · Anthropic', '模型 · Codex', '个人智能体'],
         exNotes: [
@@ -621,7 +612,7 @@ createApp({
         h1a: 'However many agent platforms,', h1b: 'one place to run them all',
         sub: 'Every runtime and model source on one local gateway. Manage in the UI, call through the API.',
         promise: ['Runtimes and models in one place', 'One UI, one API', 'See every token', 'Open source · restore any time'],
-        ctaStart: 'Download the client', ctaApi: 'See the interface', ctaFeat: 'All features',
+        ctaStart: 'Download the client', ctaApi: 'API examples', ctaFeat: 'All features',
         heroOut: ['UI', 'API', 'Your task'],
         appsKicker: 'WORKS WITH', appsTitle: 'Bring your runtimes and model providers', appsLead: 'Keep your habits: installed apps show up automatically, one click to onboard or restore; model sources prefer local and fall back to the community.',
         groups: { cli: ['Runtimes · transparent wrap', 'Gateway address injected — run commands as usual'], cfg: ['Runtimes · config patch', 'One click rewrites the config to point at the gateway'], stats: ['Runtimes · usage tracking', 'Reads session logs so tokens and cost stay visible'], models: ['Model providers', 'Local first, switched by route, native model names kept'] },
@@ -663,24 +654,24 @@ createApp({
         ],
         dRoute: { app: 'Your apps', apps: ['Claude Code', 'Codex', 'Cursor', 'Pi'], bind: 'route bound per app', scene: 'Scene / task type', scenes: ['chat', 'completion', 'long docs', 'design', 'repo-qa', 'chore', 'debug'], chainK: 'supply chain, until one answers', chain: ['Ollama', 'Free APIs', 'Subscription / PAYG', 'Community'], policyK: 'Policy group', policies: ['fallback', 'round-robin', 'weighted', 'latency', 'direct'], note: 'Native model names kept; failover is fully transparent to the agent.' },
         dDev: { devices: [['MacBook', 'Desktop', 'device A · online'], ['Windows PC', 'Desktop', 'device B · online'], ['Linux server', 'CLI / Docker gateway', 'device C · online']], up: 'usage snapshots reported', cloud: 'Your account', cloudD: 'usage merged · subscriptions and config synced', down: 'view from any device', views: ['share per device', 'online status', 'per-device detail', 'combined view'] },
-        vsKicker: 'NOT JUST A GATEWAY', vsTitle: 'A gateway is one layer; this is an agent app factory', vsLead: '',
-        vsThem: 'Model gateway / switcher', vsThemHint: 'model forwarding and key switching', vsUs: 'Token Bank', vsUsHint: 'an agent app factory',
+        vsKicker: 'DEVELOPER WORKFLOW', vsTitle: 'What can you skip building?', vsLead: '',
+        vsThem: 'On your own', vsThemHint: 'Repeated for each app', vsUs: 'Token Bank', vsUsHint: 'Connect once, reuse across apps',
         vs: [
-          ['What it manages', 'Mostly switching and forwarding model providers and keys', 'Runtimes like Pi, Claude Code and Cursor, plus models, skills, MCP and prompts'],
-          ['Interface', 'Model completion endpoints', 'Model endpoints plus an agent task endpoint: local and community agents alike, switch by harness_id'],
-          ['Visibility', 'Usually forwarding only', 'Full trace, session back-fill, multi-device usage, subscription vs pay-as-you-go'],
-          ['Dispatch', 'Routes by model', 'Routes by model, plus a main agent sending each step to a different agent'],
-          ['Assets', 'Usually out of scope', 'One library projected to every installed runtime, problems handed to the butler'],
-          ['Build apps on it?', 'It is the end of the line', 'Put the task API in your product, or list agents as web apps with chat, sharing, trial and billing ready'],
-          ['Serving users', 'Mostly local; serving others means sorting out a public IP, server or tunnel yourself', 'With a public IP, users connect straight to your gateway (CLI / Docker can listen on 0.0.0.0); without one, LAN machines dial out to Token Bank and serve with no open ports'],
-          ['Afterwards', 'That\'s it', 'Share tuned agents to split costs; remix templates from the market'],
+          ["Networking", "Set up a private network between home and work", "Approved devices on your account try a direct connection first, then a relay"],
+          ["Integration", "Write a new adapter for every agent", "Keep your preferred model protocol. Switch agents on the task API by changing harness_id"],
+          ["Configuration", "Update the same instructions in several tools", "Manage skills, prompts, MCP servers, and agent templates together and distribute them to supported apps"],
+          ["Routing", "Pay for API calls while a local model sits idle", "Set model priorities by task. Try local resources first and choose a fallback"],
+          ["Long tasks", "Keep a request open while a report runs", "Submit a background task and use its ID to check progress, retrieve results, or cancel"],
+          ["Coordination", "Copy instructions and partial results between chats", "A lead agent splits the work, delegates steps, and reviews results for revisions"],
+          ["Cost tracking", "Search logs on every machine after a spending spike", "Filter by device, app, and model, then inspect token counts and estimated costs per request"],
+          ["Sharing", "Build a UI and walk teammates through installation", "Publish to a private circle and share a web link. Tasks still run on your device"],
         ],
         routeKicker: 'BY STRENGTH', routeTitle: 'One sentence, sent to whoever does it best', routeLead: 'The main agent owns the whole job and picks an executor for each step. Local apps, community agents and models sit on the same roster.',
         mainAgent: 'Main agent', routeTask: 'Fix the login bug in this repo, then write release notes with a cover image',
         routes: [['Find and fix the bug', 'Codex (local)', 'local'], ['Run tests, tidy the commit', 'Claude Code (local)', 'local'], ['Write release notes', 'Content coach (community)', 'community'], ['Make the cover image', 'gemini-2.5-flash-image', 'model']],
         kind: { local: 'Local app', community: 'Community agent · runs on their device', model: 'Community model' },
         routeNote: 'Example. Who gets what depends on the agents you have onboarded and used; every tool call is visible and you can stop or resume any time.',
-        apiKicker: 'ONE INTERFACE', apiTitle: 'One gateway: agent tasks + three model protocols', apiLead: 'One task endpoint for local and community agents; models keep native names.',
+        apiKicker: 'ONE INTERFACE', apiTitle: 'One gateway for models and agents', apiLead: 'Keep your existing model names. For agent tasks, choose an agent by ID and track progress using the returned task ID.',
         copy: 'Copy', copied: 'Copied',
         exLabels: ['Local Claude Code', 'Local Codex', 'Community agent', 'Model · OpenAI', 'Model · Anthropic', 'Model · Codex', 'Personal agent'],
         exNotes: [
@@ -752,7 +743,7 @@ createApp({
       const t = H.value
       const agent = (id, prompt = t.prompt) => [
         { t: 'curl http://127.0.0.1:11430/v1/agent/responses \\' },
-        { t: '  -H "Authorization: Bearer $TOKENBANK_KEY" \\' },
+        { t: '  -H "Authorization: Bearer $TB_KEY" \\' },
         { t: '  -H "content-type: application/json" \\' },
         { t: '  -d \'{' },
         { t: '    "input": "' + prompt + '",' },
@@ -761,13 +752,20 @@ createApp({
         { t: '  }\'' },
       ]
       return [
+        {
+          key: 'list', label: lang.value === 'zh' ? '可用智能体' : 'List agents',
+          lines: [{ t: 'curl http://127.0.0.1:11430/v1/agent/harnesses -H "Authorization: Bearer $TB_KEY"' }],
+          note: lang.value === 'zh'
+            ? '启动本地网关，把网关密钥存入环境变量 TB_KEY。执行后，在下一个示例中填入返回的 harness_id。'
+            : 'Start the local gateway and set TB_KEY to your gateway key. Use a returned harness_id in the next example.',
+        },
         { key: 'cc', label: t.exLabels[0], icon: B + 'claudecode-color.svg', lines: agent('claude-code'), note: t.exNotes[0] },
         { key: 'cx', label: t.exLabels[1], icon: B + 'codex-color.svg', lines: agent('codex'), note: t.exNotes[1] },
         { key: 'as', label: t.exLabels[6], icon: '', lines: agent('assistant:res-assistant-video-gen-agent', t.promptAssistant), note: t.exNotes[6] },
         { key: 'cm', label: t.exLabels[2], icon: '', lines: agent('community:<agent-id>@<owner>'), note: t.exNotes[2] },
         { key: 'oa', label: t.exLabels[3], icon: B + 'openai.svg', note: t.exNotes[3], lines: [
           { t: 'curl http://127.0.0.1:11430/v1/chat/completions \\' },
-          { t: '  -H "Authorization: Bearer $TOKENBANK_KEY" \\' },
+          { t: '  -H "Authorization: Bearer $TB_KEY" \\' },
           { t: '  -H "content-type: application/json" \\' },
           { t: '  -d \'{' },
           { t: '    "model": "gpt-5",', hl: true },
@@ -776,7 +774,7 @@ createApp({
         ] },
         { key: 'an', label: t.exLabels[4], icon: B + 'anthropic.svg', note: t.exNotes[4], lines: [
           { t: 'curl http://127.0.0.1:11430/v1/messages \\' },
-          { t: '  -H "x-api-key: $TOKENBANK_KEY" \\' },
+          { t: '  -H "x-api-key: $TB_KEY" \\' },
           { t: '  -H "anthropic-version: 2023-06-01" \\' },
           { t: '  -H "content-type: application/json" \\' },
           { t: '  -d \'{' },
@@ -787,7 +785,7 @@ createApp({
         ] },
         { key: 'rs', label: t.exLabels[5], icon: B + 'codex-color.svg', note: t.exNotes[5], lines: [
           { t: 'curl http://127.0.0.1:11430/v1/responses \\' },
-          { t: '  -H "Authorization: Bearer $TOKENBANK_KEY" \\' },
+          { t: '  -H "Authorization: Bearer $TB_KEY" \\' },
           { t: '  -H "content-type: application/json" \\' },
           { t: '  -d \'{' },
           { t: '    "model": "gpt-5-codex",', hl: true },

@@ -1,104 +1,216 @@
-# Token Bank
+# Token Bank · Your personal AI factory
 
-> ## Your AI needs a manager.
->
-> **Personal AI hub · An agent app factory.** One local gateway and one key for models *and* agents: the Claude Code, Codex, Cursor and Kimi Code apps on your machine, the professional agents you set up in Assets, external agents you connect, and agents others rent out in the community market. See every token, spend less, keep every AI asset in one place, hand problems to the butler, and rent out what sits idle.
->
-> Open source · Keep your workflow · One-click revert · Desktop / phone / CLI / Docker web UI
+**One API for the AI scattered across your devices**
 
-[Website](https://tokenbank.wink.run) · [Free download](https://github.com/wink-run/tokenbank/releases/latest) · [▶ Watch on YouTube](https://www.youtube.com/watch?v=AYLIdneVEgc) · [中文文档](./README.zh-CN.md) · [Architecture](./DESIGN.md) · [Privacy Policy](./docs/PRIVACY_POLICY.md)
+You code with Codex on a laptop, run a local model on a workstation, and keep a custom agent on a server. Connect them to Token Bank and reuse them in your next app.
 
+[Website](https://tokenbank.wink.run) · [Free download](https://github.com/wink-run/tokenbank/releases/latest) · [▶ Watch on YouTube](https://www.youtube.com/watch?v=AYLIdneVEgc) · [中文文档](./README.zh-CN.md) · [Architecture](./DESIGN.md) · [Privacy Policy](./docs/PRIVACY_POLICY.md) · [v0.7.0](./client/releases/v0.7.0.md)
 
----
-
-## 0.7.0: from model gateway to agent app factory
-
-Up to 0.6, Token Bank focused on the **model layer**: onboard your AI apps into a local gateway, swap models, route requests, and see every token.
-
-0.7.0 makes **agents** first-class. The same gateway and the same key now call models *and* dispatch tasks to agents. Above the gateway, the runtime, asset, interface, observability and distribution layers are built too, so with the model layer you get six ready layers and can build your own apps on top without writing a harness, billing or web pages from scratch.
-
-| 0.7.0 | What you get |
+| I want to… | Start here |
 |---|---|
-| **New interface** | Gateway, Models, Assets, Usage and Trade open on the current state; click in to change things |
-| **One API** | One gateway key and one base URL for models and agents; each agent can also get its own key |
-| **External agents** | Agents that run elsewhere, such as Muse or GrokBot, connect with a pairing code; you assign work, they send results back |
-| **The butler** | Hand asset, projection and task problems to the butler: it fixes what it can and only asks you when a decision is yours |
-| **Full desktop in Docker** | Open a browser on your server and get the same gateway, assets, playground and sessions as the desktop app |
-| **Web app & agent market** | Shared agents get their own web card that anyone can open and use right away; when listing, choose public or specific circles per item |
+| Connect an app to models or agents | [Install the gateway](#quick-start) · [First request](#first-request) · [More API examples](https://tokenbank.wink.run/#api) |
+| Get a task done | [Find an agent](https://tokenbank.wink.run/agents) · [How it works and what it costs](https://tokenbank.wink.run/why) |
+| Share my own agent | [Publish to the web or a circle](https://tokenbank.wink.run/share) |
 
-Also in this release: set the keys a skill needs right in Assets; the Usage page switches by device chips, with the same devices as your profile; the Tools page registers MCP servers, HTTP APIs and local CLIs; Trade is three tabs (market / rent out / earnings) and every listing picks its own scope. **Removed**: the work portrait and model-driven recommendations (the community catalog is now searched and enabled directly), the Trade page's “sharing network” entry, and the butler's scheduled self-review reports — the butler no longer spends tokens on its own.
+## First request
 
-See the [v0.7.0 release notes](./client/releases/v0.7.0.md).
+Start the gateway in the desktop app and connect an installed agent. Set the gateway key as `TB_KEY` in your terminal, then run this on the gateway machine.
 
----
+```bash
+curl http://127.0.0.1:11430/v1/agent/harnesses -H "Authorization: Bearer $TB_KEY"
+```
 
-## Overview
+Choose a returned `harness_id` for the request below. The task runs on the device hosting the agent. For other devices, sign in with the same account and approve each device. Token Bank tries a direct connection first, then a relay. No Tailscale setup required.
 
-**Token Bank is a next-generation personal AI resource hub** that enables one-click onboarding and intelligent orchestration of mainstream AI tools like Claude, Cursor, Codex, and WorkBuddy through a local gateway architecture.
+```bash
+curl http://127.0.0.1:11430/v1/agent/responses \
+  -H "Authorization: Bearer $TB_KEY" -H "Content-Type: application/json" \
+  -d '{"input":"Write a one-line weekly update: added mobile dispatch and fixed task reconnection.","metadata":{"harness_id":"<harness_id>"}}'
+```
 
-### Core Value Proposition
+## One agent, three ways to use it
 
-- **Usage Transparency**: Full-chain trace makes every token consumption accountable
-- **Cost Optimization**: Smart routing automatically switches between local models, free quotas, paid subscriptions, and community-shared compute with lossless protocol adaptation
-- **Sharing Economy**: P2P compute-sharing network creates a decentralized exchange for models and agents, monetizing idle resources into credits
+Suppose you have a weekly reporting agent on a server with access to your project’s commit history.
 
-### Technical Highlights
+- **From your app** — Have your dashboard send a task to `POST /v1/agent/responses` and check the result by task ID. Model requests and agent tasks share a gateway URL and key.
+- **From your phone** — Select the server in the mobile app, ask the agent to summarize the week’s commits and flag open issues, then follow its progress.
+- **From a shared link** — Publish the agent to a private circle. Teammates can open its web page and submit tasks that run on your server.
 
-**Zero-Intrusion Integration**  
-Declarative application handlers (CLI env injection + config hot-patching) enable seamless onboarding without modifying agent applications.
+## Hiring an agent is like hailing a ride
 
-**Multi-Protocol Adaptation Layer**  
-Transparent protocol conversion (Anthropic Messages, OpenAI Chat, Codex Responses) allows agents to use third-party models without awareness.
+**No need to build or buy the car.** Pick an online agent in the [Agent Plaza](https://tokenbank.wink.run/agents), check the credit price, and describe the job. No developer tools or separate model subscription required.
 
-**Unified Asset Layer Architecture**  
-Community agents run directly on users' existing agent applications (Codex, Claude, Cursor, etc.) without rebuilding harnesses, executing within user-accumulated MCP/Skill/Prompt assets for dual reuse of runtimes and tool ecosystems.
+> Write three social post titles for weekend campers. Highlight that our portable espresso maker brews in 30 seconds.
 
-**Scenario Routing Engine**  
-- Routing policy learning from usage patterns
-- Lossless context compression
-- Vision enhancement layer for non-multimodal models (automatic image recognition injection)
-
-**MCP Built-in Relay & Resource Projection Gating**  
-Constructs personal knowledge and tool ecosystems with controlled resource deployment.
-
-**AI-Native Architecture**  
-Abandons traditional hard-coded rules; a built-in **butler** handles projection repair, asset checks (duplicates, risky skills, new versions), install retries and route fallback by rules, using a model only when rules are not enough—managing agents with an agent. It never spends tokens on its own.
-
-**Learns from you**  
-Every correction you make becomes a rule the butler follows next time, and agent routing remembers who you send which work to. Multi-device usage aggregation, agent orchestration, and more make Token Bank truly **smarter with you**.
-
-**New in 0.7.0:** the gateway no longer only forwards model calls. The **unified agent API** `/v1/agent` uses the same key to dispatch tasks to four kinds of agents (local apps, professional, external and community agents), returning synchronously, in the background or as a stream; **agent routes** let a main agent read your rules and pick who to dispatch to; **external agents** register with a pairing code, long-poll for tasks, return results and push messages; the **butler** handles asset, projection and task problems by the rules you taught it, and tasks sent in by others pass a safety check first.
-
----
+The agent runs on the provider’s device. You get the result in your browser.
 
 ## Why Token Bank
 
-**Eight AI headaches. One hub.**
+| Stage | Work you can skip | What Token Bank provides |
+|---|---|---|
+| Networking | Set up a private network between home and work | Approved devices on your account try a direct connection first, then a relay |
+| Integration | Write a new adapter for every agent | Keep your preferred model protocol. Switch agents on the task API by changing `harness_id` |
+| Configuration | Update the same instructions in several tools | Manage skills, prompts, MCP servers, and agent templates together and distribute them to supported apps |
+| Routing | Pay for API calls while a local model sits idle | Set model priorities by task. Try local resources first and choose a fallback |
+| Long tasks | Keep a request open while a report runs | Submit a background task and use its ID to check progress, retrieve results, or cancel |
+| Coordination | Copy instructions and partial results between chats | A lead agent splits the work, delegates steps, and reviews results for revisions |
+| Cost tracking | Search logs on every machine after a spending spike | Filter by device, app, and model, then inspect token counts and estimated costs per request |
+| Sharing | Build a UI and walk teammates through installation | Publish to a private circle and share a web link. Tasks still run on your device |
 
-| Sound familiar? | What Token Bank does |
-|---|---|
-| **Too many AI tools** — each configured differently, switched by hand | **One-click onboarding**: every tool behind one local address; revert to the official config anytime |
-| **Bills keep growing** — no idea where the tokens went | **Full-chain trace**: app, model, tokens and cost for every call, merged across devices |
-| **Quota expires unused** — free tiers idle while paid usage climbs | **Smart routing**: local and free sources first, native model names unchanged, protocols converted automatically |
-| **Skills & MCPs everywhere** — copy-pasted, out of sync | **AI assets in one place**: MCP / Skill / Prompt / Agent in one library, projected to the agents that need them |
-| **Top models out of reach** — rare models and expert agents feel unreachable | **Sharing market**: pay per call in credits to use rare models and expert agents |
-| **Idle capacity wasted** — unused subscriptions, local models gathering dust | **Earn from idle**: rent out models and agents for credits — API keys, Skills and configs never leave your machine |
-| **Agents live in silos** — putting one into your product means writing a harness, API and billing | **Unified agent API**: one key for models and agents, change `harness_id` to change agent; list it and get a web card |
-| **You debug everything yourself** — missing skills, broken projections, tasks that won't run | **The butler**: fixes what it can, asks only when the call is yours, and remembers every correction |
+## Quick start
 
-**Token Bank is your personal AI hub — and an agent app factory.** Plug Claude Code, Codex, Cursor, WorkBuddy, Kimi Code and more into one local gateway without changing how you work: **see clearly, spend less, stay simple**, keep your AI assets in order and let them **get smarter with you**, call models and agents with one key, orchestrate a team of agents from one sentence, and **earn from idle** by renting out what you don't use.
+### Desktop app (Mac / Windows — recommended)
 
-**Five pillars:**
+Download the installer from [Releases](https://github.com/wink-run/tokenbank/releases/latest):
 
-| Pillar | What you get |
-|---|---|
-| **See clearly** | One-click onboard; full trace; multi-device analytics; subscriptions vs PAYG side by side |
-| **Spend less** | Seamless model swap; smart local-first + task-type routing; scene strategies; optional lossless compression |
-| **Stay simple** | One-click onboard/restore; all AI assets in one library, projected to every agent; one key for models and agents; problems handed to the butler; multi-account CLI by directory; tray status; one local address |
-| **Get smarter with you** | The butler remembers the rules you teach it — correct it once and it won't repeat the mistake; dispatch preferences sharpen with use; duplicate, risky or outdated assets are flagged automatically |
-| **Earn from idle** | Rent out idle models and agents for credits (keys and Skills stay local); use rare models and expert agents per call in the market; each listing public or for chosen circles |
+- **macOS** `.dmg` — double-click to install, lives in the menu bar, auto-updates
+- **Windows** `.exe` — NSIS installer, auto-updates; title bar matches the app shell theme
+
+After installing: open the app → go to **Config** → enter your backend URL and relay API key → done.
+
+**Point your AI tools at the local gateway:**
+
+```
+OPENAI_BASE_URL=http://localhost:11430/v1
+```
+
+Create a local API key in the **Gateway** tab, or use an existing upstream key.
 
 ---
+
+### CLI mode (Linux / servers)
+
+```bash
+git clone https://github.com/wink-run/tokenbank.git
+cd tokenbank/client
+npm install
+node cli/gateway.js start
+```
+
+Open `http://localhost:11431` in a browser to configure. Works identically to the desktop app.
+
+```bash
+# Background (nohup)
+nohup node cli/gateway.js start > gateway.log 2>&1 &
+
+# Or with pm2
+pm2 start cli/gateway.js -- start
+```
+
+---
+
+### Docker (containerised)
+
+```bash
+git clone https://github.com/wink-run/tokenbank.git
+cd tokenbank
+
+# First deployment
+./deploy.sh gateway
+
+# Or with plain Compose
+docker compose up -d gateway
+```
+
+**Since 0.7.0 the Docker build is the full desktop app in a browser**: open `:11431` and you get the same Gateway, Models, Assets, Trade, Usage, Playground and Sessions, usable on a phone too. Install CLI agents (Claude Code, Codex, Kimi Code…) into the container from the Gateway's app toolbox, log in once with something like `docker exec -it -u node <container> claude` (the login is kept in `/data`), and mount your project at `/workspace`, where agents work by default. Skills, MCP, HTTP APIs and local commands are all configurable in the container, and external agents can register to take tasks.
+
+The `gateway-data/` volume is mounted automatically; **`local-config.json` is created on first start**. Configure routes and apps in the Web UI on `:11431`. See [`gateway-data/README.md`](./gateway-data/README.md).
+
+| Port | Purpose |
+|---|---|
+| `11430` | Model requests (`OPENAI_BASE_URL=http://host:11430/v1`); agent API at `http://host:11430/v1/agent` |
+| `11431` | Web management UI |
+
+**Separate deployment:** the server and the gateway can be deployed and updated independently; see [DEPLOY.md](./DEPLOY.md).
+
+```bash
+# First server deployment
+./deploy.sh server --https --with-deps
+
+# Update the server (database keeps running)
+./deploy.sh server
+
+# Update the gateway (server unaffected)
+./deploy.sh gateway
+```
+
+## Agent gateway: one key for models and agents (0.7.0)
+
+The Gateway page is split into **general, professional and external agents** plus **routes**. Every agent can be tried in the Playground and called from the API.
+
+| Agent | What it is | Where it runs |
+|---|---|---|
+| **General** | Local apps such as Claude Code, Codex, Cursor, Kimi Code, Pi | Your machine |
+| **Professional** | Agent templates from Assets (prompt + skills + model) projected onto an app | The app it is projected to; pick a default when projected to several |
+| **External** | Agents that run elsewhere, such as Muse or GrokBot, connected with a pairing code | Their own side; results come back to you |
+| **Community** | Agents others rent out in the market; open one and use it, credits per task | The owner's device; you only receive results |
+
+- **Agent routes**: a main agent reads your rules and picks one agent from the list; external, professional and local agents can all be on it. The Playground's “Agent routing” uses this
+- **Keys**: models and agents share the gateway key, and app keys work too; each agent can also get its own key that only calls that agent, regenerated anytime
+- **Three ways to get results**: wait for completion; add `background` to get a task id now and poll later; add `stream` for server-sent events
+
+```bash
+# List agents you can dispatch to (returns harness_id)
+curl http://localhost:11430/v1/agent/harnesses -H "Authorization: Bearer $TB_KEY"
+
+# Dispatch a task to an agent (or an agent route) and wait
+curl http://localhost:11430/v1/agent/responses \
+  -H "Authorization: Bearer $TB_KEY" -H "Content-Type: application/json" \
+  -d '{"input":"Turn this week'"'"'s commits into a weekly report","metadata":{"harness_id":"<harness_id>"}}'
+
+# Background: get an id now, poll later, cancel if needed
+curl http://localhost:11430/v1/agent/responses -H "Authorization: Bearer $TB_KEY" \
+  -H "Content-Type: application/json" -d '{"input":"…","metadata":{"harness_id":"<harness_id>"},"background":true}'
+curl http://localhost:11430/v1/agent/responses/<id> -H "Authorization: Bearer $TB_KEY"
+curl -X POST http://localhost:11430/v1/agent/responses/<id>/cancel -H "Authorization: Bearer $TB_KEY"
+```
+
+### Connecting an external agent
+
+1. On Gateway → External agents, click **Connect external agent** to create a pairing code
+2. The agent registers with the code (following the self-updating `tokenbank-connect` skill) and you click **Allow**
+3. It pulls tasks (`/v1/agent/external/tasks`), returns results, and can push messages that appear in your current conversation
+4. Disabling or removing it takes effect immediately; it only counts as offline after two missed heartbeats
+
+### The butler
+
+Hand problems with assets, projections or tasks to the butler:
+
+- Click **Look** on a problem in Assets and the issue goes straight into the butler chat, where it uses the same actions as the Assets page
+- It follows the rules you taught it first; correct it once and the rule sticks
+- It keeps watch on its own: repairs broken projections, flags duplicate / risky / outdated assets, retries failed installs by cause, and tells you when a key is invalid, a quota is used up or an app is logged out
+- It only interrupts you when a decision is yours; it never spends tokens or community credits on its own
+- Tasks sent in by others pass a safety check first; loosening the review needs your own confirmation
+- Replies can include tables, lists and charts
+
+## Connecting any OpenAI-compatible client
+
+```bash
+# Claude Code (or one-click onboard in Gateway — auto-injects ANTHROPIC_BASE_URL)
+export ANTHROPIC_BASE_URL=http://localhost:11430
+
+# Codex CLI (Gateway onboarding auto-injects OPENAI_BASE_URL)
+export OPENAI_BASE_URL=http://localhost:11430/v1
+
+# Cursor / any OpenAI-compatible tool
+OPENAI_BASE_URL=http://localhost:11430/v1
+OPENAI_API_KEY=your-local-key
+
+# Quick curl test
+curl http://localhost:11430/v1/chat/completions \
+  -H "Authorization: Bearer your-local-key" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}],"stream":true}'
+```
+
+```bash
+# Agent API (0.7.0): same key, dispatch to an agent or an agent route
+curl http://localhost:11430/v1/agent/responses \
+  -H "Authorization: Bearer your-local-key" -H "Content-Type: application/json" \
+  -d '{"input":"Find out why this repo'"'"'s tests fail","metadata":{"harness_id":"<harness_id>"}}'
+```
+
+> Prefer **Gateway → Track** for one-click onboarding — no manual env vars. Pick a route and the agent keeps its native model names while the gateway transparently forwards to your chosen provider. The app settings panel also lists bound resources and MCP for tryout.
 
 ## Architecture
 
@@ -151,59 +263,6 @@ A model gateway only covers the bottom layer. Token Bank builds every layer from
 | **Assets** | Skills, MCP, prompts, agent templates | Composed into agents, projected to runtimes |
 | **Runtimes** | Every agent runtime | Installed Claude Code, Codex, Cursor, Kimi Code and others become execution engines |
 | **Models** | Every provider + scene routing | Local, free, subscription, PAYG, community, with fallback |
-
----
-
-## Agent gateway: one key for models and agents (0.7.0)
-
-The Gateway page is split into **general, professional and external agents** plus **routes**. Every agent can be tried in the Playground and called from the API.
-
-| Agent | What it is | Where it runs |
-|---|---|---|
-| **General** | Local apps such as Claude Code, Codex, Cursor, Kimi Code, Pi | Your machine |
-| **Professional** | Agent templates from Assets (prompt + skills + model) projected onto an app | The app it is projected to; pick a default when projected to several |
-| **External** | Agents that run elsewhere, such as Muse or GrokBot, connected with a pairing code | Their own side; results come back to you |
-| **Community** | Agents others rent out in the market; open one and use it, credits per task | The owner's device; you only receive results |
-
-- **Agent routes**: a main agent reads your rules and picks one agent from the list; external, professional and local agents can all be on it. The Playground's “Agent routing” uses this
-- **Keys**: models and agents share the gateway key, and app keys work too; each agent can also get its own key that only calls that agent, regenerated anytime
-- **Three ways to get results**: wait for completion; add `background` to get a task id now and poll later; add `stream` for server-sent events
-
-```bash
-# List agents you can dispatch to (returns harness_id)
-curl http://localhost:11430/v1/agent/harnesses -H "Authorization: Bearer $TB_KEY"
-
-# Dispatch a task to an agent (or an agent route) and wait
-curl http://localhost:11430/v1/agent/responses \
-  -H "Authorization: Bearer $TB_KEY" -H "Content-Type: application/json" \
-  -d '{"input":"Turn this week'"'"'s commits into a weekly report","metadata":{"harness_id":"<harness_id>"}}'
-
-# Background: get an id now, poll later, cancel if needed
-curl http://localhost:11430/v1/agent/responses -H "Authorization: Bearer $TB_KEY" \
-  -H "Content-Type: application/json" -d '{"input":"…","metadata":{"harness_id":"<harness_id>"},"background":true}'
-curl http://localhost:11430/v1/agent/responses/<id> -H "Authorization: Bearer $TB_KEY"
-curl -X POST http://localhost:11430/v1/agent/responses/<id>/cancel -H "Authorization: Bearer $TB_KEY"
-```
-
-### Connecting an external agent
-
-1. On Gateway → External agents, click **Connect external agent** to create a pairing code
-2. The agent registers with the code (following the self-updating `tokenbank-connect` skill) and you click **Allow**
-3. It pulls tasks (`/v1/agent/external/tasks`), returns results, and can push messages that appear in your current conversation
-4. Disabling or removing it takes effect immediately; it only counts as offline after two missed heartbeats
-
-### The butler
-
-Hand problems with assets, projections or tasks to the butler:
-
-- Click **Look** on a problem in Assets and the issue goes straight into the butler chat, where it uses the same actions as the Assets page
-- It follows the rules you taught it first; correct it once and the rule sticks
-- It keeps watch on its own: repairs broken projections, flags duplicate / risky / outdated assets, retries failed installs by cause, and tells you when a key is invalid, a quota is used up or an app is logged out
-- It only interrupts you when a decision is yours; it never spends tokens or community credits on its own
-- Tasks sent in by others pass a safety check first; loosening the review needs your own confirmation
-- Replies can include tables, lists and charts
-
----
 
 ## Core capabilities: one-click onboarding · seamless model swap · full trace
 
@@ -379,9 +438,8 @@ Skills in one folder, MCP configs in three, prompts in a text file you can't fin
 | **Keys a skill needs** | Finds the variables a skill needs (declared in SKILL.md, or mentioned in its docs and scripts) and lets you fill them in; values stay on this machine and never ship with the skill; injected into tasks, written to a `.env` in the skill folder readable only by you, and optionally loaded from your shell profile |
 | **Problems first** | Problem assets sort to the top; agent templates show where they are projected and which skills are missing; click **Look** to hand a problem to the butler |
 
----
-
-## Five things it does
+<details>
+<summary>Five things it does</summary>
 
 ### 1 — See clearly
 
@@ -445,88 +503,10 @@ Contribute rate > consume rate; plus check-in, wheel, and referrals. Circles sha
 
 **Choose the audience per item:** every model and agent you list can be public or limited to specific circles, so some can go to a circle while others stay public. The Sell tab shows how often each item was used and what it earned in the last 7 days, plus the tasks currently running for others.
 
----
+</details>
 
-## Quick start
-
-### Desktop app (Mac / Windows — recommended)
-
-Download the installer from [Releases](https://github.com/wink-run/tokenbank/releases/latest):
-
-- **macOS** `.dmg` — double-click to install, lives in the menu bar, auto-updates
-- **Windows** `.exe` — NSIS installer, auto-updates; title bar matches the app shell theme
-
-After installing: open the app → go to **Config** → enter your backend URL and relay API key → done.
-
-**Point your AI tools at the local gateway:**
-
-```
-OPENAI_BASE_URL=http://localhost:11430/v1
-```
-
-Create a local API key in the **Gateway** tab, or use an existing upstream key.
-
----
-
-### CLI mode (Linux / servers)
-
-```bash
-git clone https://github.com/wink-run/tokenbank.git
-cd tokenbank/client
-npm install
-node cli/gateway.js start
-```
-
-Open `http://localhost:11431` in a browser to configure. Works identically to the desktop app.
-
-```bash
-# Background (nohup)
-nohup node cli/gateway.js start > gateway.log 2>&1 &
-
-# Or with pm2
-pm2 start cli/gateway.js -- start
-```
-
----
-
-### Docker (containerised)
-
-```bash
-git clone https://github.com/wink-run/tokenbank.git
-cd tokenbank
-
-# First deployment
-./deploy.sh gateway
-
-# Or with plain Compose
-docker compose up -d gateway
-```
-
-**Since 0.7.0 the Docker build is the full desktop app in a browser**: open `:11431` and you get the same Gateway, Models, Assets, Trade, Usage, Playground and Sessions, usable on a phone too. Install CLI agents (Claude Code, Codex, Kimi Code…) into the container from the Gateway's app toolbox, log in once with something like `docker exec -it -u node <container> claude` (the login is kept in `/data`), and mount your project at `/workspace`, where agents work by default. Skills, MCP, HTTP APIs and local commands are all configurable in the container, and external agents can register to take tasks.
-
-The `gateway-data/` volume is mounted automatically; **`local-config.json` is created on first start**. Configure routes and apps in the Web UI on `:11431`. See [`gateway-data/README.md`](./gateway-data/README.md).
-
-| Port | Purpose |
-|---|---|
-| `11430` | Model requests (`OPENAI_BASE_URL=http://host:11430/v1`); agent API at `http://host:11430/v1/agent` |
-| `11431` | Web management UI |
-
-**Separate deployment:** the server and the gateway can be deployed and updated independently; see [DEPLOY.md](./DEPLOY.md).
-
-```bash
-# First server deployment
-./deploy.sh server --https --with-deps
-
-# Update the server (database keeps running)
-./deploy.sh server
-
-# Update the gateway (server unaffected)
-./deploy.sh gateway
-```
-
----
-
-## What's in the UI
+<details>
+<summary>What's in the UI</summary>
 
 ### Phone · iOS / Android
 
@@ -621,38 +601,7 @@ Gateway status, token up/down, per-app route / TTFT / today’s usage; open the 
 | **Trade (incl. Circles)** | Market / rent out / earnings: **use community agents** · market models · each listing public or for chosen circles · 7-day earnings (also usable on the web) |
 | **Config** | Gateway port, timeout, concurrency · lossless compression · cloud account & relay key |
 
----
-
-## Connecting any OpenAI-compatible client
-
-```bash
-# Claude Code (or one-click onboard in Gateway — auto-injects ANTHROPIC_BASE_URL)
-export ANTHROPIC_BASE_URL=http://localhost:11430
-
-# Codex CLI (Gateway onboarding auto-injects OPENAI_BASE_URL)
-export OPENAI_BASE_URL=http://localhost:11430/v1
-
-# Cursor / any OpenAI-compatible tool
-OPENAI_BASE_URL=http://localhost:11430/v1
-OPENAI_API_KEY=your-local-key
-
-# Quick curl test
-curl http://localhost:11430/v1/chat/completions \
-  -H "Authorization: Bearer your-local-key" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}],"stream":true}'
-```
-
-```bash
-# Agent API (0.7.0): same key, dispatch to an agent or an agent route
-curl http://localhost:11430/v1/agent/responses \
-  -H "Authorization: Bearer your-local-key" -H "Content-Type: application/json" \
-  -d '{"input":"Find out why this repo'"'"'s tests fail","metadata":{"harness_id":"<harness_id>"}}'
-```
-
-> Prefer **Gateway → Track** for one-click onboarding — no manual env vars. Pick a route and the agent keeps its native model names while the gateway transparently forwards to your chosen provider. The app settings panel also lists bound resources and MCP for tryout.
-
----
+</details>
 
 ## Self-hosted P2P backend (optional)
 
@@ -690,15 +639,11 @@ python agent.py start
 
 **Upstream API keys never leave your machine.** Only the worker key and model list are sent during registration.
 
----
-
 ## License
 
 Apache License 2.0 — see [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE).  
 Redistribution and derivative works must retain the NOTICE and credit the source:  
 **Token Bank · https://github.com/wink-run/tokenbank**
-
----
 
 ## Disclaimer
 

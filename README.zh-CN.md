@@ -1,72 +1,226 @@
-# Token Bank
+# Token Bank · 你的个人 AI 工厂
 
-> ## 你的 AI，该有个管家了。
->
-> **个人 AI 中枢 · 智能体应用工厂。** 一个本地网关、一把 Key，既调模型，也把任务派给智能体：Claude Code、Codex、Cursor、Kimi Code 等本机应用，你在资产里配好的专业智能体，接进来的外部智能体，还有社区市场里别人出租的智能体。每个 Token 看得清、花得更少；AI 资产一处纳管；出了问题交给智能管家；闲置的模型和智能体还能出租赚钱。
->
-> 开源 · 不改使用习惯 · 随时一键还原 · 桌面版 / 手机版 / 命令行 / Docker 网页版
+**把散落在各台设备上的 AI，汇聚成一个 API**
 
-[官网](https://tokenbank.wink.run) · [免费下载](https://github.com/wink-run/tokenbank/releases/latest) · [▶ YouTube 观看](https://www.youtube.com/watch?v=AYLIdneVEgc) · [English](./README.md) · [架构文档](./DESIGN.md) · [隐私政策](./docs/PRIVACY_POLICY.md)
+笔记本上用 Codex 写代码，工作站上跑本地模型，服务器上还有你调好的智能体。把它们接到 Token Bank，下一款应用就能直接复用。
 
-<iframe width="560" height="315" src="https://www.youtube.com/embed/AYLIdneVEgc?si=d2wfuuvXrKem73oy" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+[官网](https://tokenbank.wink.run) · [免费下载](https://github.com/wink-run/tokenbank/releases/latest) · [▶ YouTube 观看](https://www.youtube.com/watch?v=AYLIdneVEgc) · [English](./README.md) · [架构文档](./DESIGN.md) · [隐私政策](./docs/PRIVACY_POLICY.md) · [v0.7.0](./client/releases/v0.7.0.md)
 
----
-
-## 0.7.0：从「模型网关」到「智能体应用工厂」
-
-0.6 及以前，Token Bank 的重心在**模型这一层**：把 AI 应用纳管进本地网关，换模型、走路由、看清每个 Token。
-
-0.7.0 把**智能体**也变成了一等公民。同一个网关、同一把 Key，既能调模型，也能把任务派给智能体。网关之上，运行时、资产、接口、观测、分发五层也都搭好了，加上底下的模型层，一共六层现成能力。你可以直接在最上面做自己的应用，不用再从零写 harness、计费和网页。
-
-| 0.7.0 更新 | 你得到什么 |
+| 我想做什么 | 从这里开始 |
 |---|---|
-| **全新界面** | 打开网关、模型、资产、盘点或交易，先看到现在的状态，要改再点进去 |
-| **API 统一** | 同一把网关 Key、同一套地址，调模型也派智能体；每个智能体还能单独发一把 Key |
-| **外部智能体** | Muse、GrokBot 这类在别处运行的智能体用配对码接进来，你派活，它们做完送回 |
-| **智能管家** | 资产、投射、任务出了问题交给管家：能修的当场修好，要你决定的才来问 |
-| **Docker 完整桌面版** | 在服务器上打开浏览器，用到的就是和桌面版一样的网关、资产、游乐场和会话 |
-| **网页版与智能体市场** | 分享出去的智能体有自己的网页名片，别人打开链接就能直接用；上架时每一项单独选公开或只给哪些圈子 |
+| 给应用接入模型或智能体 | [安装网关](#快速开始) · [第一次调用](#第一次调用) · [更多 API 示例](https://tokenbank.wink.run/#api) |
+| 直接找个智能体办事 | [打开智能体广场](https://tokenbank.wink.run/agents) · [了解使用和计费](https://tokenbank.wink.run/why) |
+| 把自己的智能体分享出去 | [发布到网页或圈子](https://tokenbank.wink.run/share) |
 
-同一版里还有：技能要用的 Key 在资产页直接配；盘点页按设备胶囊切换、设备和个人页一致；工具页能登记 MCP、HTTP API 和本地命令；交易页市场 / 出租 / 收支三栏，上架每项单独选范围。**去掉了**：工作画像与模型推荐（社区目录改为直接搜索启用）、交易页的「共享网络」入口、管家的定时自省报告——管家不再自己花 Token。
+## 第一次调用
 
-完整说明见 [v0.7.0 发布说明](./client/releases/v0.7.0.md)。
+先在桌面客户端启动网关，接入一个已安装的智能体。将网关密钥保存到当前终端的环境变量 `TB_KEY`，然后在网关所在设备上运行下面的命令。
 
----
+```bash
+curl http://127.0.0.1:11430/v1/agent/harnesses -H "Authorization: Bearer $TB_KEY"
+```
 
-**Token Bank 是新一代个人AI资源管理中枢**，通过本地网关架构实现对 Claude、Cursor、Codex、WorkBuddy 等主流 AI 工具的一键纳管与智能调度，核心价值在于**用量透明化**、**成本优化**与**共享交换网络**——全链路 Trace 让每一笔 Token 消耗有据可查，智能路由自动在本地模型、免费额度、付费订阅与社区共享算力间无损切换，并通过 **P2P 算力共享网络**形成模型与智能体的去中心化共享交换网络，闲置资源变现为积分。技术层面通过**声明式应用 Handler**（CLI 环境变量注入 + 配置文件热补丁）实现零侵入接入，多协议适配层（Anthropic Messages、OpenAI Chat、Codex Responses）让 Agent 无感使用第三方模型；**统一资产层架构**使社区智能体可直接运行在客户既有的 agent 应用（Codex、Claude、Cursor 等）上，无需重复构建 harness，在用户沉淀的 MCP/Skill/Prompt 资产中执行，实现运行时与工具生态的双重复用；**场景路由引擎**支持转发策略学习、上下文无损压缩，并可为非多模态模型自动注入图片识别能力（视觉增强层）；通过 **MCP 内置中转**与**资源投射门控**构建个人知识与工具生态。产品采用**AI 原生架构**，摒弃传统硬编码规则，由内置的**智能管家**按规则处理投射修复、资产检查（重复、风险技能、新版本）、安装重试与路由回退，规则不够时才用模型判断，你的每次纠正都沉淀为规则（以智能体管理智能体平台），且管家不会自己花 Token；同时实现多设备用量云端聚合、Agent 聚合编排等能力，成为真正意义上的**越用越懂你的 AI 管家**。
+从返回列表中选一个 `harness_id`，填入下方请求。发给智能体的任务会在它所在的设备上执行。要接入其他电脑，先登录同一账号并批准设备加入，Token Bank 会优先直连，必要时尝试中继，无需另配 Tailscale。
 
-0.7.0 起，网关不只转发模型请求：**统一智能体接口** `/v1/agent` 用同一把 Key 把任务派给四类智能体（本机应用、专业智能体、外部智能体、社区智能体），任务可以同步等结果、后台查询或流式返回；**智能体路由**由主智能体读规则、从名单里挑人派发；**外部智能体**通过配对码注册、长轮询取任务、回传结果和主动推送；**智能管家**按你教过的规则处理资产、投射和任务里的问题，别人派来的任务先过安全检查。
+```bash
+curl http://127.0.0.1:11430/v1/agent/responses \
+  -H "Authorization: Bearer $TB_KEY" -H "Content-Type: application/json" \
+  -d '{"input":"把以下更新整理成一句周报：新增手机派单，修复任务重连。","metadata":{"harness_id":"<harness_id>"}}'
+```
 
----
+## 同一个智能体，三种用法
+
+假设你在服务器上配好了一个能读取项目提交记录的周报智能体。
+
+- **接入应用**　让项目看板通过 `POST /v1/agent/responses` 派发任务，按任务 ID 查询结果。模型请求和智能体任务共用网关地址与密钥。
+- **手机上用**　在手机 App 里选中运行它的设备，发一句「整理本周提交，列出还没解决的问题」，随后查看进度和结果。
+- **分享给同事**　把智能体发布到指定圈子，分享网页链接。同事打开页面就能交任务，执行仍在你的服务器上。
+
+## 用智能体，就像打车一样
+
+**不用造车，不用买车，随用随叫。** 在[智能体广场](https://tokenbank.wink.run/agents)挑一个在线的智能体，看清积分价格，直接说出需求。无需安装开发工具或单独开通模型订阅。
+
+> 帮我给便携咖啡机写 3 个小红书标题，突出 30 秒出杯，面向周末露营的人。
+
+智能体在提供者的设备上工作，你在浏览器里看结果。
 
 ## 为什么需要 Token Bank
 
-**八个 AI 痛点，一个中枢解决。**
+| 开发环节 | 过去要自己做 | Token Bank 提供的能力 |
+|---|---|---|
+| 跨网调用 | 为家里和公司的电脑单独组网 | 同账号设备获准加入后优先直连，连不上时自动尝试中继 |
+| 接口适配 | 每接一个智能体，就重写一遍调用逻辑 | 模型沿用熟悉的协议，智能体用同一套任务接口，换目标只改 `harness_id` |
+| 配置复用 | 同一套写作规范，在不同工具里各改一遍 | 集中管理 Skill、Prompt、MCP 和智能体模板，按需分发到支持的应用 |
+| 资源调度 | 本地模型闲着，应用却一直在用付费 API | 按场景设置模型优先级，优先使用本地资源，或在不可用时切换来源 |
+| 长任务 | 为了等一份报告，让请求一直连着 | 后台提交，拿到任务 ID 就能返回，之后按需查询进度、取结果或取消 |
+| 协作交付 | 在多个对话框之间复制任务和中间结果 | 主智能体拆分任务，交给不同智能体执行，汇总结果并按需返工 |
+| 用量排查 | 费用突然上涨，逐台查日志找原因 | 按设备、应用和模型查看用量，再追到具体请求的 Token 数和估算费用 |
+| 发布分享 | 给同事试用一个智能体，还得做网页、教安装 | 发布到指定圈子，发个链接就能用。任务仍在你的设备上执行 |
 
-| 是不是你？ | Token Bank 怎么解决 |
-|---|---|
-| **AI 工具越装越多**——配置各管各，切换全靠手改 | **一键纳管**：所有工具接入同一个本地地址，随时一键还原官方配置 |
-| **账单越来越长**——Token 花在哪，说不清 | **全链路 Trace**：每次调用的应用、模型、Token、费用，多设备汇总 |
-| **额度月底清零**——免费额度闲着，付费却在涨 | **智能路由**：本地和免费来源优先，原生模型名不变，协议自动转换 |
-| **Skill / MCP 越装越乱**——复制粘贴，版本对不上 | **AI 资产一处纳管**：MCP / Skill / Prompt / Agent 统一收纳，按需投射到各智能体 |
-| **好模型用不起**——稀缺模型、专家智能体，够不着 | **共享市场**：按次消耗积分，用上稀有模型和专家智能体 |
-| **闲置能力白白浪费**——订阅用不完，本地模型吃灰 | **闲置赚钱**：出租模型和智能体赚积分，API Key、Skill 与配置不出本机 |
-| **智能体各跑各的**——想接进自己的产品，得自己写 harness、接口和计费 | **统一智能体接口**：一把 Key 调模型和智能体，换 `harness_id` 就换智能体；上架即得网页名片 |
-| **出了问题全靠自己查**——技能丢了、投射失效、任务跑不起来 | **智能管家**：能修的当场修好，要你决定的才来问；纠正一次就记住 |
+## 快速开始
 
-**Token Bank 是你的个人 AI 中枢，也是一座智能体应用工厂。** 把 Claude Code、Codex、Cursor、WorkBuddy、Kimi Code 等接入一个本地网关，使用习惯一点不用改：Token **用的明白、用的节省、用的简单**；AI 资产井井有条，**越用越懂你**；一把 Key 调模型也派智能体，一句话调度一支智能体团队；用不上的模型和智能体租出去，**闲置赚钱**。
+### 桌面版（Mac / Windows，推荐）
 
-**五条主线：**
+从 [Releases](https://github.com/wink-run/tokenbank/releases/latest) 下载安装包：
 
-| 主线 | 你得到什么 |
-|---|---|
-| **用的明白** | 一键纳管；全链路 Trace；多维盘点与多设备汇总；订阅 / 按量对照 |
-| **用的节省** | 无损换模；智能路由（本地源优先 + 任务分型）；场景策略；可选无损压缩 |
-| **用的简单** | 纳管 / 还原一键完成；AI 资产一处纳管、投射到各智能体；一把 Key 调模型和智能体；问题交给智能管家；CLI 多账号按目录分发；托盘常驻；改一个本地地址即可接入 |
-| **越用越懂你** | 智能管家记住你教过的规则，纠正一次就不再犯；派活偏好越用越准；资产重复、有风险、有新版本自动发现 |
-| **闲置赚钱** | 出租闲置模型与智能体赚积分（Key 与 Skill 不出本机）；在市场里按次用稀有模型和专家智能体；每一项单独选公开或只给哪些圈子 |
+- **macOS** `.dmg` — 双击安装，托盘常驻，支持后台自动更新
+
+  若提示 **「已损坏，无法打开」**（Gatekeeper 拦截，非文件损坏），安装后在终端执行：
+
+  ```bash
+  xattr -cr "/Applications/Token Bank.app"
+  ```
+
+  然后重新打开。或在「系统设置 → 隐私与安全性」中选择「仍要打开」。
+- **Windows** `.exe` — NSIS 安装包，支持后台自动更新；标题栏与壳层主题一致
+
+安装后打开 → 进入「配置」页 → 填写账号服务地址和转发 Key → 完成。
+
+**接入 AI 工具：**
+
+在 Claude Code、Cursor、Open WebUI 等工具中，把 API Base URL 改为：
+
+```
+http://localhost:11430/v1
+```
+
+API Key 在「网关」页创建本地 Key，或使用你已有的上游 Key。
 
 ---
+
+### 命令行版（Linux / 服务器）
+
+```bash
+git clone https://github.com/wink-run/tokenbank.git
+cd tokenbank/client
+npm install
+node cli/gateway.js start
+```
+
+浏览器打开 `http://localhost:11431` 进行配置，使用方式与桌面版完全一致。
+
+```bash
+# 后台运行
+nohup node cli/gateway.js start > gateway.log 2>&1 &
+
+# 或用 pm2
+pm2 start cli/gateway.js -- start
+```
+
+---
+
+### Docker 版（容器化）
+
+```bash
+git clone https://github.com/wink-run/tokenbank.git
+cd tokenbank
+
+# 首次部署
+./deploy.sh gateway
+
+# 或使用传统命令
+docker compose up -d gateway
+```
+
+**0.7.0 起 Docker 版就是完整的桌面版**：浏览器打开 `:11431`，网关、模型、资产、交易、盘点、游乐场和会话都和桌面版一样，手机上也能完整操作。命令行智能体（Claude Code、Codex、Kimi Code 等）在网关页「应用百宝箱」一键装进容器，首次用 `docker exec -it -u node <容器名> claude` 之类登录一次，登录状态保存在 `/data`；智能体默认在 `/workspace` 里干活，把项目目录挂载到这里即可。技能、MCP、HTTP API 和本地命令都能在容器里配置，外部智能体也能注册进来接任务。
+
+配置目录 `gateway-data/` 由 Compose 自动挂载；**`local-config.json` 在首次启动时由程序创建**，路由与应用在 `:11431` Web UI 中配置。请求记录在 `gateway-data/tokenbank/`，容器重启后保留。说明见 [`gateway-data/README.md`](./gateway-data/README.md)。
+
+| 端口 | 用途 |
+|---|---|
+| `11430` | 模型请求入口（`OPENAI_BASE_URL=http://host:11430/v1`）；智能体接口 `http://host:11430/v1/agent` |
+| `11431` | Web 管理界面 |
+
+**独立部署：** 支持分别部署和更新服务端/Gateway，详见 [DEPLOY.md](./DEPLOY.md)。
+
+```bash
+# 首次部署服务端
+./deploy.sh server --https --with-deps
+
+# 更新服务端（不重启数据库）
+./deploy.sh server
+
+# 更新Gateway（不影响服务端）
+./deploy.sh gateway
+```
+
+## 智能体网关：一把 Key，调模型也派智能体（0.7.0）
+
+网关页分成**通用、专业、外部智能体**和**路由**四块。每类智能体都能在游乐场里直接试，也能从接口调用。
+
+| 智能体 | 是什么 | 在哪跑 |
+|---|---|---|
+| **通用智能体** | Claude Code、Codex、Cursor、Kimi Code、Pi 等本机应用 | 你的电脑 |
+| **专业智能体** | 资产里配好的智能体模板（提示词 + 技能 + 模型），投射到应用上跑 | 它投射到的应用里；投射到多个应用时可选默认在哪跑 |
+| **外部智能体** | Muse、GrokBot 这类在别处运行的智能体，用配对码接进来 | 它自己那边，做完把结果送回 |
+| **社区智能体** | 市场里别人出租的智能体，点开就能用，按次扣积分 | 对方设备，你只拿到结果 |
+
+- **智能体路由**：主智能体读你写的规则，从名单里挑一个派出去；外部智能体、专业智能体、本机应用都能进名单。游乐场的「智能体路由」用的就是它
+- **接口钥匙**：模型和智能体接口通用同一把网关 Key，应用自己的 Key 也能用；每个智能体还能单独发一把 Key，只能调它自己，随时可以重新生成
+- **三种拿结果的方式**：等跑完再返回；加 `background` 马上拿到任务 id，之后再查；加 `stream` 边跑边推
+
+```bash
+# 列出能派的智能体（返回 harness_id）
+curl http://localhost:11430/v1/agent/harnesses -H "Authorization: Bearer $TB_KEY"
+
+# 派一个任务给智能体（或智能体路由），等结果
+curl http://localhost:11430/v1/agent/responses \
+  -H "Authorization: Bearer $TB_KEY" -H "Content-Type: application/json" \
+  -d '{"input":"把这周的提交整理成周报","metadata":{"harness_id":"<harness_id>"}}'
+
+# 后台跑：马上拿到 id，之后再查、需要时取消
+curl http://localhost:11430/v1/agent/responses -H "Authorization: Bearer $TB_KEY" \
+  -H "Content-Type: application/json" -d '{"input":"…","metadata":{"harness_id":"<harness_id>"},"background":true}'
+curl http://localhost:11430/v1/agent/responses/<id> -H "Authorization: Bearer $TB_KEY"
+curl -X POST http://localhost:11430/v1/agent/responses/<id>/cancel -H "Authorization: Bearer $TB_KEY"
+```
+
+### 外部智能体接入
+
+1. 网关页「外部智能体」点 **接入外部智能体**，生成配对码
+2. 对方用配对码注册（照 `tokenbank-connect` 技能里的步骤做，技能会自动更新），你点 **允许**
+3. 它定时来取任务（`/v1/agent/external/tasks`），做完送回结果；也可以主动推送消息，出现在你当前的对话里
+4. 停用、移除会马上通知到它；在线状态按心跳判断，两次没来才算离线
+
+### 智能管家
+
+资产、投射或任务出了问题，交给管家就行：
+
+- 资产页有问题的条目点 **看一下**，问题直接带到管家对话里，它用和资产页相同的入口去处理
+- 先按你教过的规则办；你纠正一次，对应规则就记住
+- 平时自己盯着：投射失效自动修回、资产重复 / 技能有风险 / 有新版本时提醒、安装失败分类重试、Key 失效 / 额度用完 / 应用掉登录时告诉你
+- 只在有事要你决定时才打扰你；不会自己花 Token，也不会自己花社区积分
+- 别人派来的任务先过安全检查，放宽审查需要你本人确认
+- 回复可以是表格、列表和图表
+
+## 接入任意 OpenAI 兼容客户端
+
+```bash
+# Claude Code（也可在网关页一键纳管，自动注入 ANTHROPIC_BASE_URL）
+export ANTHROPIC_BASE_URL=http://localhost:11430
+
+# Codex CLI（网关页纳管后自动注入 OPENAI_BASE_URL）
+export OPENAI_BASE_URL=http://localhost:11430/v1
+
+# Cursor / Copilot 等
+OPENAI_BASE_URL=http://localhost:11430/v1
+OPENAI_API_KEY=your-local-key
+
+# curl 测试
+curl http://localhost:11430/v1/chat/completions \
+  -H "Authorization: Bearer your-local-key" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"你好"}],"stream":true}'
+```
+
+```bash
+# 智能体接口（0.7.0）：同一把 Key，派任务给智能体或智能体路由
+curl http://localhost:11430/v1/agent/responses \
+  -H "Authorization: Bearer your-local-key" -H "Content-Type: application/json" \
+  -d '{"input":"帮我检查这个仓库的测试为什么失败","metadata":{"harness_id":"<harness_id>"}}'
+```
+
+> 推荐在 **网关** 页一键纳管，无需手动改环境变量；选择路由后 Agent 仍显示原生模型名，网关透明转发至第三方模型。应用配置页可查看并试用已绑定的资源与 MCP。
 
 ## 技术架构
 
@@ -119,59 +273,6 @@
 | **资产层** | Skill、MCP、Prompt、智能体模板 | 组合进智能体，投射到各个运行时 |
 | **运行时层** | 各家智能体运行时 | 已装好的 Claude Code、Codex、Cursor、Kimi Code 等直接当执行引擎 |
 | **模型层** | 各家模型 + 场景路由 | 本地、免费、订阅、按量、社区，自动兜底 |
-
----
-
-## 智能体网关：一把 Key，调模型也派智能体（0.7.0）
-
-网关页分成**通用、专业、外部智能体**和**路由**四块。每类智能体都能在游乐场里直接试，也能从接口调用。
-
-| 智能体 | 是什么 | 在哪跑 |
-|---|---|---|
-| **通用智能体** | Claude Code、Codex、Cursor、Kimi Code、Pi 等本机应用 | 你的电脑 |
-| **专业智能体** | 资产里配好的智能体模板（提示词 + 技能 + 模型），投射到应用上跑 | 它投射到的应用里；投射到多个应用时可选默认在哪跑 |
-| **外部智能体** | Muse、GrokBot 这类在别处运行的智能体，用配对码接进来 | 它自己那边，做完把结果送回 |
-| **社区智能体** | 市场里别人出租的智能体，点开就能用，按次扣积分 | 对方设备，你只拿到结果 |
-
-- **智能体路由**：主智能体读你写的规则，从名单里挑一个派出去；外部智能体、专业智能体、本机应用都能进名单。游乐场的「智能体路由」用的就是它
-- **接口钥匙**：模型和智能体接口通用同一把网关 Key，应用自己的 Key 也能用；每个智能体还能单独发一把 Key，只能调它自己，随时可以重新生成
-- **三种拿结果的方式**：等跑完再返回；加 `background` 马上拿到任务 id，之后再查；加 `stream` 边跑边推
-
-```bash
-# 列出能派的智能体（返回 harness_id）
-curl http://localhost:11430/v1/agent/harnesses -H "Authorization: Bearer $TB_KEY"
-
-# 派一个任务给智能体（或智能体路由），等结果
-curl http://localhost:11430/v1/agent/responses \
-  -H "Authorization: Bearer $TB_KEY" -H "Content-Type: application/json" \
-  -d '{"input":"把这周的提交整理成周报","metadata":{"harness_id":"<harness_id>"}}'
-
-# 后台跑：马上拿到 id，之后再查、需要时取消
-curl http://localhost:11430/v1/agent/responses -H "Authorization: Bearer $TB_KEY" \
-  -H "Content-Type: application/json" -d '{"input":"…","metadata":{"harness_id":"<harness_id>"},"background":true}'
-curl http://localhost:11430/v1/agent/responses/<id> -H "Authorization: Bearer $TB_KEY"
-curl -X POST http://localhost:11430/v1/agent/responses/<id>/cancel -H "Authorization: Bearer $TB_KEY"
-```
-
-### 外部智能体接入
-
-1. 网关页「外部智能体」点 **接入外部智能体**，生成配对码
-2. 对方用配对码注册（照 `tokenbank-connect` 技能里的步骤做，技能会自动更新），你点 **允许**
-3. 它定时来取任务（`/v1/agent/external/tasks`），做完送回结果；也可以主动推送消息，出现在你当前的对话里
-4. 停用、移除会马上通知到它；在线状态按心跳判断，两次没来才算离线
-
-### 智能管家
-
-资产、投射或任务出了问题，交给管家就行：
-
-- 资产页有问题的条目点 **看一下**，问题直接带到管家对话里，它用和资产页相同的入口去处理
-- 先按你教过的规则办；你纠正一次，对应规则就记住
-- 平时自己盯着：投射失效自动修回、资产重复 / 技能有风险 / 有新版本时提醒、安装失败分类重试、Key 失效 / 额度用完 / 应用掉登录时告诉你
-- 只在有事要你决定时才打扰你；不会自己花 Token，也不会自己花社区积分
-- 别人派来的任务先过安全检查，放宽审查需要你本人确认
-- 回复可以是表格、列表和图表
-
----
 
 ## 核心能力：一键纳管 · 无损换模 · 全链路 Trace
 
@@ -347,9 +448,8 @@ Skill 在这个目录，MCP 配置散在三个地方，Prompt 存在找不到的
 | **技能要用的 Key** | 自动找出技能要配的变量（SKILL.md 声明 + 文档、脚本里提到的），在详情里填；值只存本机，不写进技能、分享时不带出去；任务运行时注入，技能目录里有一份只本人可读的 `.env`，也可一键在 shell 配置里加载 |
 | **问题排在前面** | 有问题的资产排在最前；智能体模板写清投射到了哪些应用、缺了哪些技能；有问题的点「看一下」交给智能管家 |
 
----
-
-## 五件事
+<details>
+<summary>五件事</summary>
 
 ### 一、用的明白
 
@@ -413,98 +513,10 @@ Token Bank 记录每一次调用：走了哪条路由、用了哪个模型、花
 
 **上架范围逐项选：** 上架的每个模型、每个智能体都能单独选「公开」或「只给哪些圈子」，一部分给圈子、一部分公开也没问题。卖页能看到每一项近 7 天被用了几次、赚了多少，以及正在为别人执行的任务。
 
----
+</details>
 
-## 快速开始
-
-### 桌面版（Mac / Windows，推荐）
-
-从 [Releases](https://github.com/wink-run/tokenbank/releases/latest) 下载安装包：
-
-- **macOS** `.dmg` — 双击安装，托盘常驻，支持后台自动更新
-
-  若提示 **「已损坏，无法打开」**（Gatekeeper 拦截，非文件损坏），安装后在终端执行：
-
-  ```bash
-  xattr -cr "/Applications/Token Bank.app"
-  ```
-
-  然后重新打开。或在「系统设置 → 隐私与安全性」中选择「仍要打开」。
-- **Windows** `.exe` — NSIS 安装包，支持后台自动更新；标题栏与壳层主题一致
-
-安装后打开 → 进入「配置」页 → 填写账号服务地址和转发 Key → 完成。
-
-**接入 AI 工具：**
-
-在 Claude Code、Cursor、Open WebUI 等工具中，把 API Base URL 改为：
-
-```
-http://localhost:11430/v1
-```
-
-API Key 在「网关」页创建本地 Key，或使用你已有的上游 Key。
-
----
-
-### 命令行版（Linux / 服务器）
-
-```bash
-git clone https://github.com/wink-run/tokenbank.git
-cd tokenbank/client
-npm install
-node cli/gateway.js start
-```
-
-浏览器打开 `http://localhost:11431` 进行配置，使用方式与桌面版完全一致。
-
-```bash
-# 后台运行
-nohup node cli/gateway.js start > gateway.log 2>&1 &
-
-# 或用 pm2
-pm2 start cli/gateway.js -- start
-```
-
----
-
-### Docker 版（容器化）
-
-```bash
-git clone https://github.com/wink-run/tokenbank.git
-cd tokenbank
-
-# 首次部署
-./deploy.sh gateway
-
-# 或使用传统命令
-docker compose up -d gateway
-```
-
-**0.7.0 起 Docker 版就是完整的桌面版**：浏览器打开 `:11431`，网关、模型、资产、交易、盘点、游乐场和会话都和桌面版一样，手机上也能完整操作。命令行智能体（Claude Code、Codex、Kimi Code 等）在网关页「应用百宝箱」一键装进容器，首次用 `docker exec -it -u node <容器名> claude` 之类登录一次，登录状态保存在 `/data`；智能体默认在 `/workspace` 里干活，把项目目录挂载到这里即可。技能、MCP、HTTP API 和本地命令都能在容器里配置，外部智能体也能注册进来接任务。
-
-配置目录 `gateway-data/` 由 Compose 自动挂载；**`local-config.json` 在首次启动时由程序创建**，路由与应用在 `:11431` Web UI 中配置。请求记录在 `gateway-data/tokenbank/`，容器重启后保留。说明见 [`gateway-data/README.md`](./gateway-data/README.md)。
-
-| 端口 | 用途 |
-|---|---|
-| `11430` | 模型请求入口（`OPENAI_BASE_URL=http://host:11430/v1`）；智能体接口 `http://host:11430/v1/agent` |
-| `11431` | Web 管理界面 |
-
-**独立部署：** 支持分别部署和更新服务端/Gateway，详见 [DEPLOY.md](./DEPLOY.md)。
-
-```bash
-# 首次部署服务端
-./deploy.sh server --https --with-deps
-
-# 更新服务端（不重启数据库）
-./deploy.sh server
-
-# 更新Gateway（不影响服务端）
-./deploy.sh gateway
-```
-
----
-
-## 界面预览
+<details>
+<summary>界面预览</summary>
 
 ### 手机版 · iOS / Android
 
@@ -599,38 +611,7 @@ docker compose up -d gateway
 | **交易（含圈子）** | 市场 / 出租 / 收支：**用社区智能体** · 市场模型 · 上架每项单独选公开或圈子 · 近 7 天收益（网页亦可试用） |
 | **配置** | 网关端口、超时、并发 · 无损压缩 · 云端账号与转发 Key |
 
----
-
-## 接入任意 OpenAI 兼容客户端
-
-```bash
-# Claude Code（也可在网关页一键纳管，自动注入 ANTHROPIC_BASE_URL）
-export ANTHROPIC_BASE_URL=http://localhost:11430
-
-# Codex CLI（网关页纳管后自动注入 OPENAI_BASE_URL）
-export OPENAI_BASE_URL=http://localhost:11430/v1
-
-# Cursor / Copilot 等
-OPENAI_BASE_URL=http://localhost:11430/v1
-OPENAI_API_KEY=your-local-key
-
-# curl 测试
-curl http://localhost:11430/v1/chat/completions \
-  -H "Authorization: Bearer your-local-key" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"你好"}],"stream":true}'
-```
-
-```bash
-# 智能体接口（0.7.0）：同一把 Key，派任务给智能体或智能体路由
-curl http://localhost:11430/v1/agent/responses \
-  -H "Authorization: Bearer your-local-key" -H "Content-Type: application/json" \
-  -d '{"input":"帮我检查这个仓库的测试为什么失败","metadata":{"harness_id":"<harness_id>"}}'
-```
-
-> 推荐在 **网关** 页一键纳管，无需手动改环境变量；选择路由后 Agent 仍显示原生模型名，网关透明转发至第三方模型。应用配置页可查看并试用已绑定的资源与 MCP。
-
----
+</details>
 
 ## 搭建私有 P2P 后端（可选）
 
@@ -668,15 +649,11 @@ python agent.py start
 
 **上游 API Key 不上云**：仅存本机 `~/.llm-agent/config.json`，注册时只传 worker_key 和模型名。
 
----
-
 ## 许可证
 
 Apache License 2.0 — 详见 [`LICENSE`](./LICENSE) 与 [`NOTICE`](./NOTICE)。  
 再分发或衍生作品须保留 NOTICE，并注明来源：  
 **Token Bank · https://github.com/wink-run/tokenbank**
-
----
 
 ## 免责声明
 
