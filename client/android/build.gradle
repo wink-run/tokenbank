@@ -4,6 +4,8 @@ buildscript {
     
     repositories {
         google()
+        // 镜像放在 mavenCentral() 前面：中央仓库限流时这里能直接下到
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
     dependencies {
@@ -20,6 +22,7 @@ apply from: "variables.gradle"
 allprojects {
     repositories {
         google()
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
 }

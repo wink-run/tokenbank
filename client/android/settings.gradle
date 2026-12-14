@@ -1,5 +1,25 @@
+pluginManagement {
+    repositories {
+        google()
+        // GitHub Actions 访问 repo.maven.apache.org 经常 403/429，Gradle 不会再试后面的仓库
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
 include ':app'
 include ':capacitor-cordova-android-plugins'
 project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
 
 apply from: 'capacitor.settings.gradle'
+
+// 每个工程（含 Capacitor 插件）解析依赖前先挂上镜像，本文件的 buildscript 也走同一条
+gradle.beforeProject { project ->
+    project.buildscript.repositories {
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+    }
+    project.repositories {
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+    }
+}
