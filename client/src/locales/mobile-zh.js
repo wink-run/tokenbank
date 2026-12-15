@@ -86,6 +86,7 @@ export default {
   'mobile.detail.emptyRoute': '说要做什么，主智能体会按这条路由的规则派给合适的智能体，最后汇总给你。',
   'mobile.detail.noMainAgent': '后端没有可以编排的命令行智能体，先在工作台装一个',
   'mobile.detail.back': '智能体',
+  'mobile.detail.pick': '从左边选一个智能体',
   'mobile.detail.by': '@{owner}',
   'mobile.detail.placeholder': '说说要它做什么',
   'mobile.detail.send': '发送',

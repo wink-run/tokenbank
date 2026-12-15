@@ -13,6 +13,7 @@ import { getServerUrl, DEFAULT_TOKEN_SERVER_URL } from '../config';
 import { getBackendUrl, setBackendUrl, markOnboarded, reloadApp } from '../platform/native';
 import BackendSettings, { useCloudAddressBook, listedInAddressBook } from './BackendSettings';
 import useEdgeSwipeBack, { usePushAnimation } from './useEdgeSwipeBack';
+import useWideLayout from './useWideLayout';
 import { useMeshDevices, withMeshAgents, deviceLabel } from '../api/meshDevices';
 import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
 import AgentChat from './AgentChat';
@@ -112,7 +113,7 @@ function TabScreen({ title, onRefresh, children }) {
 }
 
 /** 外层标签切到「智能体」或「我的」时跟着换页 */
-function FollowOuterTab({ onPushed }) {
+function FollowOuterTab({ onPushed, split }) {
   const tab = React.useContext(OuterTabContext);
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -122,9 +123,20 @@ function FollowOuterTab({ onPushed }) {
     // 已在这一栏（含智能体详情页）就不动
     if (!pathname.startsWith(want)) navigate(want);
   }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
-  // 不在两个首页上就算进了下一级，外层据此藏底部栏
-  useEffect(() => { onPushed?.(pathname !== '/market' && pathname !== '/me'); }, [pathname, onPushed]);
+  // 不在两个首页上就算进了下一级，外层据此藏底部栏。展开并排时对话不算下一级
+  useEffect(() => {
+    const home = pathname === '/market' || pathname === '/me' || (split && pathname.startsWith('/market/'));
+    onPushed?.(!home);
+  }, [pathname, onPushed, split]);
   return null;
+}
+
+/** 当前打开的智能体：/market/:id，没有就是空 */
+function openAgentId(pathname) {
+  const mark = '/market/';
+  const i = pathname.indexOf(mark);
+  if (i < 0) return '';
+  try { return decodeURIComponent(pathname.slice(i + mark.length)); } catch { return ''; }
 }
 
 // ── 游乐场的智能体（连了后端：本机、自己其他设备上的、最近用过的社区智能体）──────────
@@ -243,15 +255,18 @@ function mergeDevices(list) {
 function AgentRow({ agent: a, conv, first }) {
   const { t } = useLang();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { name, owner } = parseAgent(a);
   const busy = isRunning(conv);
   const last = conv?.messages?.length ? conv.messages[conv.messages.length - 1] : null;
   const lastText = last && !last.pending ? String(last.content || '').replace(/\s+/g, ' ').trim() : '';
+  const selected = openAgentId(pathname) === a.id;
   return (
     <button
       type="button"
+      aria-current={selected ? 'true' : undefined}
       onClick={() => navigate(`/market/${encodeURIComponent(a.id)}`, { state: { agent: a, playground: !!a.playground } })}
-      className="tb-press w-full text-left flex items-center gap-3 pl-3"
+      className={`tb-press w-full text-left flex items-center gap-3 pl-3 ${selected ? 'bg-blue-50 dark:bg-blue-500/15' : ''}`}
     >
       <AgentAvatar agent={a} name={name} online={a.kind === 'route' ? undefined : !!a.online} />
       {/* iOS 分组列表：分隔线从文字开始，不穿过头像 */}
@@ -680,6 +695,16 @@ function KeyedChat() {
   return <AgentChat key={id} />;
 }
 
+/** 展开后右边还没选智能体 */
+function PickHint() {
+  const { t } = useLang();
+  return (
+    <div className="h-full flex items-center justify-center px-8 text-center text-[15px] leading-6 text-zinc-400">
+      {t('mobile.detail.pick')}
+    </div>
+  );
+}
+
 function BackendRoute() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -729,11 +754,14 @@ function Shell({ onPushed }) {
     hadUser.current = false;
   }, [user, loading]);
   const location = useLocation();
-  const swipe = useEdgeSwipeBack(location.pathname.startsWith('/market/') ? '/market'
+  const wide = useWideLayout();
+  // 展开且停在智能体：左列表、右对话。合上或切到「我的」仍整页
+  const split = wide && (location.pathname === '/market' || location.pathname.startsWith('/market/'));
+  const swipe = useEdgeSwipeBack(!split && location.pathname.startsWith('/market/') ? '/market'
     : (location.pathname === '/backend' || location.pathname === '/login' || location.pathname === '/credits') ? (location.state?.from || '/me')
       : null);
   const pageRef = useRef(null);
-  usePushAnimation(pageRef, /^\/(market|me)\/?$/.test(location.pathname) ? 1 : 2);
+  usePushAnimation(pageRef, split || /^\/(market|me)\/?$/.test(location.pathname) ? 1 : 2);
   // 上次没跑完的任务：按任务号接上
   useEffect(() => { resumePending(); }, []);
   // 外壳的「连不上后端」提示点了修改：直接到后端设置
@@ -794,19 +822,29 @@ function Shell({ onPushed }) {
     return () => window.removeEventListener('tb:app-link', open);
   }, [navigate]);
   if (loading) return <div className="h-full flex items-center justify-center text-zinc-400">…</div>;
+  const pages = (
+    <Routes>
+      <Route path="/market" element={split ? <PickHint /> : <Market />} />
+      <Route path="/market/:id" element={<KeyedChat />} />
+      <Route path="/me" element={<Me />} />
+      <Route path="/backend" element={<BackendRoute />} />
+      <Route path="/login" element={<LoginRoute />} />
+      <Route path="/credits" element={<CreditsRoute />} />
+      <Route path="*" element={<Navigate to="/market" replace />} />
+    </Routes>
+  );
   return (
-    <div className="tb-ios-root h-full bg-zinc-100 dark:bg-zinc-950 overflow-hidden" {...swipe.handlers}>
-      <FollowOuterTab onPushed={onPushed} />
-      <div ref={pageRef} className="h-full bg-zinc-100 dark:bg-zinc-950" style={swipe.style}>
-      <Routes>
-        <Route path="/market" element={<Market />} />
-        <Route path="/market/:id" element={<KeyedChat />} />
-        <Route path="/me" element={<Me />} />
-        <Route path="/backend" element={<BackendRoute />} />
-        <Route path="/login" element={<LoginRoute />} />
-        <Route path="/credits" element={<CreditsRoute />} />
-        <Route path="*" element={<Navigate to="/market" replace />} />
-      </Routes>
+    <div className={`tb-ios-root h-full bg-zinc-100 dark:bg-zinc-950 overflow-hidden${split ? ' tb-duo-split' : ''}`} {...swipe.handlers}>
+      <FollowOuterTab onPushed={onPushed} split={split} />
+      <div ref={pageRef} className={`h-full min-h-0 bg-zinc-100 dark:bg-zinc-950${split ? ' flex' : ''}`} style={split ? undefined : swipe.style}>
+        {split && (
+          <div className="tb-duo-list h-full min-h-0 overflow-hidden border-r border-zinc-900/10 dark:border-white/10">
+            <Market />
+          </div>
+        )}
+        <div className={split ? 'tb-duo-chat h-full min-h-0 overflow-hidden bg-white dark:bg-zinc-950' : 'h-full'}>
+          {pages}
+        </div>
       </div>
     </div>
   );

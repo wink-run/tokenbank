@@ -1563,17 +1563,41 @@ html.tb-ios,
 html.tb-ios body,
 html.tb-ios #root {
   height: 100%;
+  height: 100dvh;
+  width: 100%;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
 }
+/* 侧面状态栏后面铺底色；内容在 #root 里让开，左右分开写，两侧宽度可以不相等 */
+html.tb-ios,
+html.tb-ios body {
+  background: #f4f4f5;
+}
+html.tb-ios.dark,
+html.tb-ios.dark body {
+  background: #09090b;
+}
+html.tb-ios #root {
+  box-sizing: border-box;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
 html.tb-ios .tb-ios-screen {
   padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+/* 栏目首页的固定导航栏：让出刘海。左右已由 #root 让开 */
+html.tb-ios .tb-ios-navbar {
+  padding-top: env(safe-area-inset-top);
 }
 html.tb-ios .tb-ios-tabbar,
 html.tb-ios .tb-ios-composer {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 html.tb-ios .tb-app-shell {
+  /* 壳层默认至少 900px，内屏横过来大约 890，不取消就会撑出窗口 */
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
   padding-top: max(0.35rem, env(safe-area-inset-top));
 }
 /* 连了后端：完整版下面有一条「工作台 / 市场」标签栏，底部安全区由它让 */
@@ -1604,9 +1628,26 @@ html.tb-ios .tb-app-shell .tb-ios-screen {
 .tb-typing i:nth-child(3) { animation-delay: .3s; }
 @keyframes tb-typing { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: .9; transform: translateY(-2px); } }
 
-/* iOS 栏目首页的固定导航栏：让出刘海 */
-html.tb-ios .tb-ios-navbar {
-  padding-top: env(safe-area-inset-top);
+/* 展开后左右各半，分界对着折痕：左列表，右对话 */
+html.tb-ios .tb-duo-list,
+html.tb-ios .tb-duo-chat {
+  flex: 1 1 50%;
+  min-width: 0;
+}
+/* 列表已经在左边，对话顶上的返回不再重复 */
+html.tb-ios .tb-duo-split .tb-chat-back {
+  display: none;
+}
+/* 没并排时，宽窗口里的对话不要拉成一整行 */
+@media (min-width: 700px) {
+  html.tb-ios .tb-ios-chat {
+    width: min(100%, 42rem);
+    margin-inline: auto;
+  }
+  html.tb-ios .tb-duo-split .tb-ios-chat {
+    width: 100%;
+    margin-inline: 0;
+  }
 }
 
 /* iOS 工作台：内容铺满，不要外层圆角玻璃卡片和渐变底；和另外两栏同一个底色 */
@@ -1615,6 +1656,21 @@ html.tb-ios .tb-native-work .tb-app-shell--web {
   padding-top: env(safe-area-inset-top);
   gap: 0;
   background: #f4f4f5;
+}
+/* 内屏比普通手机宽，工作台内页仍按窗口收窄，表格在卡片里横滑 */
+html.tb-ios .tb-native-work .tb-app-main,
+html.tb-ios .tb-native-work .tb-app-main > div {
+  min-width: 0;
+  max-width: 100%;
+}
+html.tb-ios .tb-native-work .tb-soft-panel,
+html.tb-ios .tb-native-work .tb-soft-card,
+html.tb-ios .tb-native-work .tb-table-shell,
+html.tb-ios .tb-native-work .overflow-x-auto {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 html.tb-ios.dark .tb-native-work .tb-app-shell--web,
 html.tb-ios .dark .tb-native-work .tb-app-shell--web {

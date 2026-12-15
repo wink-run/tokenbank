@@ -464,11 +464,11 @@ export default function AgentChat() {
   const lastIdx = messages.length - 1;
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="tb-ios-chat flex flex-col h-full">
       {/* 紧凑导航栏：返回 / 名称和状态 / 简介、新对话 */}
       <div className="tb-ios-screen shrink-0 border-b border-zinc-900/5 dark:border-white/10 bg-zinc-100/85 dark:bg-zinc-950/85 backdrop-blur">
         <div className="flex items-center gap-2 px-2 pb-2">
-          <button type="button" onClick={() => navigate('/market')} className="text-[17px] text-blue-600 dark:text-blue-400 px-2 py-1">‹ {t('mobile.detail.back')}</button>
+          <button type="button" onClick={() => navigate('/market')} className="tb-chat-back text-[17px] text-blue-600 dark:text-blue-400 px-2 py-1">‹ {t('mobile.detail.back')}</button>
           <div className="flex-1 min-w-0 text-center">
             <button type="button" onClick={() => setShowInfo((v) => !v)} className="block w-full text-[16px] font-semibold text-zinc-900 dark:text-zinc-100 truncate">{name}</button>
             {variants && !running ? (

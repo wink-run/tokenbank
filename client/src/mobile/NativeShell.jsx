@@ -117,7 +117,7 @@ function BackendBanner({ onEdit }) {
   let host = getBackendUrl();
   try { host = new URL(host).host; } catch { /* 原样显示 */ }
   return (
-    <div className="fixed left-3 right-3 z-50 top-[calc(env(safe-area-inset-top)+6px)] rounded-2xl bg-amber-50/95 dark:bg-amber-950/90 backdrop-blur border border-amber-200 dark:border-amber-800 shadow-lg px-3 py-2 flex items-center gap-2">
+    <div className="fixed z-50 top-[calc(env(safe-area-inset-top)+6px)] left-[max(0.75rem,env(safe-area-inset-left))] right-[max(0.75rem,env(safe-area-inset-right))] rounded-2xl bg-amber-50/95 dark:bg-amber-950/90 backdrop-blur border border-amber-200 dark:border-amber-800 shadow-lg px-3 py-2 flex items-center gap-2">
       <div className="flex-1 min-w-0 text-[13px] text-amber-900 dark:text-amber-100">
         <div className="font-medium">{t('mobile.backend.down')}</div>
         <div className="text-[12px] opacity-75 truncate">{host}</div>

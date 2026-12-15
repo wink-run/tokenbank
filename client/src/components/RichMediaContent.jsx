@@ -70,9 +70,9 @@ export function ZoomImage({ src: rawSrc, alt = '', className = '', ...rest }) {
         onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(true); }} />
       {open && createPortal(
         <div role="dialog" aria-modal="true" onClick={() => setOpen(false)}
-          className="fixed inset-0 z-[1000] bg-black/90 flex items-center justify-center p-3 pt-[calc(env(safe-area-inset-top)+12px)] pb-[calc(env(safe-area-inset-bottom)+12px)]">
+          className="fixed inset-0 z-[1000] bg-black/90 flex items-center justify-center p-3 pt-[calc(env(safe-area-inset-top)+12px)] pb-[calc(env(safe-area-inset-bottom)+12px)] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]">
           <img src={src} alt={alt} className="max-w-full max-h-full object-contain select-none" />
-          <div className="absolute top-[calc(env(safe-area-inset-top)+8px)] right-3 flex gap-2">
+          <div className="absolute top-[calc(env(safe-area-inset-top)+8px)] right-[max(0.75rem,env(safe-area-inset-right))] flex gap-2">
             {web && (
               <a href={src} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}
                 className="rounded-full bg-white/15 px-3 py-1.5 text-[13px] text-white">↗</a>

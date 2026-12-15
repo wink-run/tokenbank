@@ -86,6 +86,7 @@ export default {
   'mobile.detail.emptyRoute': 'Say what you need. The main agent dispatches it by this route\'s rules and sums up the result.',
   'mobile.detail.noMainAgent': 'The backend has no CLI agent that can orchestrate. Install one in the workbench first.',
   'mobile.detail.back': 'Agents',
+  'mobile.detail.pick': 'Pick an agent on the left',
   'mobile.detail.by': '@{owner}',
   'mobile.detail.placeholder': 'Tell it what to do',
   'mobile.detail.send': 'Send',
