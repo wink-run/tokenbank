@@ -9,6 +9,7 @@ import { CurrencyProvider } from '../store/currency';
 import { AuthProvider, useAuth } from '../store/index';
 import Login from '../pages/Login';
 import { listCommunityAgents, listPublicCommunityAgents, listJoinedCircles } from '../api/client';
+import DeleteAccount from '../components/DeleteAccount';
 import { getServerUrl, DEFAULT_TOKEN_SERVER_URL } from '../config';
 import { getBackendUrl, setBackendUrl, markOnboarded, reloadApp } from '../platform/native';
 import BackendSettings, { useCloudAddressBook, listedInAddressBook } from './BackendSettings';
@@ -692,6 +693,7 @@ function Me() {
             {t('mobile.me.signOut')}
           </button>
         )}
+        <DeleteAccount variant="mobile" />
 
         {/* 说明信息，不可点 */}
         <div className="px-1 pt-1 text-center text-[12px] leading-5 text-zinc-400">

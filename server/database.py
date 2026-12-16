@@ -1808,6 +1808,187 @@ async def set_user_password(user_id: int, password_hash: str) -> None:
         await db.commit()
 
 
+# 这些表是后来迁进去的，老库或还没跑过迁移时可能不存在。不存在就跳过，避免删账号事务被中断。
+_DELETE_ACCOUNT_OPTIONAL = (
+    "circle_join_requests",
+    "agent_chat_shares",
+    "agent_chat_share_members",
+    "agent_chat_share_guests",
+    "public_agent_cards",
+    "agent_task_charges",
+    "community_catalog_installs",
+    "studio_circle_mods",
+    "mesh_endpoints",
+    "mesh_revocations",
+    "mesh_approvals",
+    "mesh_address_book",
+    "mesh_hires",
+)
+
+
+async def _table_exists(db, name: str) -> bool:
+    async with db.execute("SELECT to_regclass(?)", (name,)) as cur:
+        row = await cur.fetchone()
+    return bool(row and row[0])
+
+
+async def delete_user_account(user_id: int) -> list[int] | None:
+    """立刻删掉账号和挂在这个人身上的记录，不能恢复。
+
+    他创建的圈子一并解散；别人圈子里他写的帖子、回复、点赞也去掉。
+    成功时返回被解散的圈子 id（可能是空列表），方便调用方把内存里的圈子下线。
+    用户不存在返回 None。
+    """
+    uid = int(user_id)
+    async with connect() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        async with db.execute("SELECT email FROM users WHERE id=?", (uid,)) as cur:
+            row = await cur.fetchone()
+        if not row:
+            await db.execute("ROLLBACK")
+            return None
+        email = str(row["email"] or "")
+
+        present = set()
+        for name in _DELETE_ACCOUNT_OPTIONAL:
+            if await _table_exists(db, name):
+                present.add(name)
+
+        async def go(sql: str, args: tuple = (), table: str | None = None) -> None:
+            if table and table not in present:
+                return
+            await db.execute(sql, args)
+
+        # 推荐关系只指向别人，不把别人的账号一起删掉
+        await go("UPDATE users SET referred_by=NULL WHERE referred_by=?", (uid,))
+
+        # 圈子：先清他写过的内容，再退出，最后解散他当圈主的圈子
+        await go("DELETE FROM circle_post_replies WHERE author_id=?", (uid,))
+        await go("DELETE FROM circle_announcement_likes WHERE user_id=?", (uid,))
+        await go("DELETE FROM circle_announcements WHERE author_id=?", (uid,))
+        await go("DELETE FROM circle_join_requests WHERE user_id=?", (uid,), "circle_join_requests")
+        await go("DELETE FROM circle_members WHERE user_id=?", (uid,))
+        # 供给源上的 circle_id 没有级联，先解开再删圈子
+        await go(
+            "UPDATE virtual_agents SET circle_id=NULL WHERE circle_id IN (SELECT id FROM circles WHERE owner_id=?)",
+            (uid,),
+        )
+        async with db.execute("SELECT id FROM circles WHERE owner_id=?", (uid,)) as cur:
+            circle_ids = [int(r["id"]) for r in await cur.fetchall()]
+        await go("DELETE FROM circles WHERE owner_id=?", (uid,))
+
+        # 账号凭证和用量
+        await go("DELETE FROM api_keys WHERE user_id=?", (uid,))
+        await go("DELETE FROM transactions WHERE user_id=?", (uid,))
+        await go("DELETE FROM settlement_logs WHERE user_id=?", (uid,))
+        await go("DELETE FROM purchase_orders WHERE user_id=?", (uid,))
+        await go("DELETE FROM checkins WHERE user_id=?", (uid,))
+        await go("DELETE FROM spin_logs WHERE user_id=?", (uid,))
+        await go("DELETE FROM scene_routes WHERE user_id=?", (uid,))
+        await go("DELETE FROM password_reset_codes WHERE lower(email)=lower(?)", (email,))
+
+        # 他发布的工具连同版本、票据、任务一起去掉；用过别人工具的记录也去掉
+        await go(
+            """DELETE FROM tool_tasks
+               WHERE user_id=?
+                  OR tool_id IN (SELECT id FROM tools WHERE publisher_id=?)
+                  OR ticket_id IN (SELECT ticket_id FROM tool_tickets WHERE user_id=?)""",
+            (uid, uid, uid),
+        )
+        await go(
+            """DELETE FROM tool_tickets
+               WHERE user_id=? OR tool_id IN (SELECT id FROM tools WHERE publisher_id=?)""",
+            (uid, uid),
+        )
+        await go(
+            "DELETE FROM tool_versions WHERE tool_id IN (SELECT id FROM tools WHERE publisher_id=?)",
+            (uid,),
+        )
+        await go("DELETE FROM tools WHERE publisher_id=?", (uid,))
+
+        # 设备和供给源（含本机保存的密钥）
+        await go(
+            """DELETE FROM device_stats_snapshots
+               WHERE user_id=? OR device_id IN (SELECT id FROM devices WHERE user_id=?)""",
+            (uid, uid),
+        )
+        await go("DELETE FROM devices WHERE user_id=?", (uid,))
+        await go("DELETE FROM virtual_agents WHERE user_id=? OR owner_user_id=?", (uid, uid))
+
+        # 对话分享：他发起的整段删掉；他只是参与的，退出即可
+        await go(
+            """DELETE FROM agent_chat_share_guests
+               WHERE share_id IN (SELECT id FROM agent_chat_shares WHERE user_id=?)""",
+            (uid,),
+            "agent_chat_share_guests",
+        )
+        await go(
+            """DELETE FROM agent_chat_share_members
+               WHERE user_id=? OR share_id IN (SELECT id FROM agent_chat_shares WHERE user_id=?)""",
+            (uid, uid),
+            "agent_chat_share_members",
+        )
+        await go("DELETE FROM agent_chat_shares WHERE user_id=?", (uid,), "agent_chat_shares")
+        await go(
+            "UPDATE agent_chat_shares SET turn_user_id=NULL WHERE turn_user_id=?",
+            (uid,),
+            "agent_chat_shares",
+        )
+        await go("DELETE FROM public_agent_cards WHERE owner_user_id=?", (uid,), "public_agent_cards")
+        await go(
+            "DELETE FROM agent_task_charges WHERE user_id=? OR owner_user=?",
+            (uid, uid),
+            "agent_task_charges",
+        )
+        await go(
+            "DELETE FROM community_catalog_installs WHERE user_id=?",
+            (uid,),
+            "community_catalog_installs",
+        )
+        await go(
+            "UPDATE community_catalog_installs SET recommender_id=NULL WHERE recommender_id=?",
+            (uid,),
+            "community_catalog_installs",
+        )
+        # 分享进别人圈子的插件：只去掉「谁分享的」，插件本身还是作者的
+        await go(
+            "UPDATE studio_circle_mods SET shared_by=NULL WHERE shared_by=?",
+            (uid,),
+            "studio_circle_mods",
+        )
+
+        await go(
+            "DELETE FROM mesh_endpoints WHERE user_id=?",
+            (uid,),
+            "mesh_endpoints",
+        )
+        await go(
+            "DELETE FROM mesh_revocations WHERE user_id=?",
+            (uid,),
+            "mesh_revocations",
+        )
+        await go(
+            "DELETE FROM mesh_approvals WHERE user_id=?",
+            (uid,),
+            "mesh_approvals",
+        )
+        await go(
+            "DELETE FROM mesh_address_book WHERE user_id=?",
+            (uid,),
+            "mesh_address_book",
+        )
+        await go(
+            "DELETE FROM mesh_hires WHERE hirer_user=? OR worker_user=?",
+            (uid, uid),
+            "mesh_hires",
+        )
+
+        # 场景、插件、购买记录靠 users 上的 ON DELETE CASCADE 一起去掉
+        await go("DELETE FROM users WHERE id=?", (uid,))
+        await db.commit()
+    return circle_ids
+
+
 # ── 忘记密码验证码 ────────────────────────────────────────────────────────────
 
 def _hash_reset_code(code: str) -> str:

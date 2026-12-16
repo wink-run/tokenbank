@@ -88,6 +88,8 @@ function setConv(key, fn) {
 }
 
 function patchMessage(key, msgId, patch) {
+  // 删账号后对话已经清掉，旧任务的回调不能再写回来
+  if (!state.convs[key]) return;
   setConv(key, (c) => ({
     messages: c.messages.map((m) => (m.id === msgId ? { ...m, ...(typeof patch === 'function' ? patch(m) : patch) } : m)),
     updatedAt: Date.now(),
@@ -96,6 +98,7 @@ function patchMessage(key, msgId, patch) {
 
 /** 回复结束：不在看这条对话就记未读 */
 function finishMessage(key, msgId, patch) {
+  if (!state.convs[key]) return;
   let failed = false;
   patchMessage(key, msgId, (m) => {
     const p = typeof patch === 'function' ? patch(m) : patch;
@@ -210,6 +213,26 @@ export function openHistory(key, sessionId) {
     ...NO_SHARE,
     ...(item.shareId ? { shareId: item.shareId, shareUrl: item.shareUrl || '' } : {}),
   }));
+}
+
+/** 删账号时清掉这台设备上的对话。进行中的任务不再把内容写回。 */
+export function clearLocalChats() {
+  for (const ctl of runners.values()) {
+    ctl.stopped = true;
+    try { ctl.ctrl?.abort(); } catch { /* 取消不了也继续清 */ }
+    try { ctl.off?.(); } catch { /* 没有步骤订阅 */ }
+    clearTimeout(ctl.timer);
+    try { ctl.reader?.cancel?.(); } catch { /* 流已经结束 */ }
+  }
+  runners.clear();
+  clearTimeout(saveTimer);
+  state = { convs: {} };
+  history = {};
+  try {
+    localStorage.removeItem(STORE_KEY);
+    localStorage.removeItem(HISTORY_KEY);
+  } catch { /* 存储不可用也不拦删账号 */ }
+  for (const fn of [...listeners]) fn();
 }
 
 export function deleteHistory(key, sessionId) {
@@ -652,6 +675,7 @@ function runCloud(key, msgId, agent, prompt, payload = {}, ctx = {}) {
           finishMessage(key, msgId, { error: who, errorKind: 'turnBusy' });
           return;
         }
+        if (!state.convs[key]) return;
         if (tr.status === 404) setConv(key, () => NO_SHARE); // 分享被删了，接着当普通对话聊
         else if (tr.ok) ctl.share = { id: shareId, token };
       }
@@ -808,6 +832,7 @@ export async function shareConv(key, agentId, author) {
       method: 'POST', body: { assistant_id: agentId, messages: toShareMessages(state.convs[key].messages) },
     });
     if (res.status === 401) return { error: 'auth' };
+    if (!state.convs[key]) return { error: 'fail' };
     if (!res.ok || !data?.id) return { error: 'fail' };
     const url = data.url || shareLink(agentId, data.id);
     setConv(key, () => ({ shareId: data.id, shareUrl: url }));
@@ -823,7 +848,7 @@ export async function syncShare(key) {
   if (!c?.shareId) return;
   try {
     const { res, data } = await cloudJson(`/api/agent-chats/shares/${encodeURIComponent(c.shareId)}`);
-    if (state.convs[key]?.shareId !== c.shareId) return;
+    if (!state.convs[key] || state.convs[key].shareId !== c.shareId) return;
     if (res.status === 404) { setConv(key, () => NO_SHARE); return; }
     if (!res.ok || !data) return;
     absorbShare(key, data.messages);

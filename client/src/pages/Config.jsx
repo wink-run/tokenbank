@@ -10,6 +10,7 @@ import { useCurrency } from '../store/currency';
 import { useUpdater } from '../store/updater';
 import { defaultCurrencyForLang, DEFAULT_USD_CNY_RATE } from '../utils/currency';
 import { SERVER_URL_PLACEHOLDER, normalizeServerBase, syncCloudConfigUrl, bootstrapServerUrl } from '../config';
+import DeleteAccount from '../components/DeleteAccount';
 
 /** 切换服务器时清除旧 token，避免跨服鉴权失败 */
 function persistServerUrl(url) {
@@ -674,6 +675,7 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
                   {t('settings.signOut')}
                 </button>
               </div>
+              <DeleteAccount />
             </>
           ) : (
             <div className="px-5 py-4 flex items-center justify-between gap-4">

@@ -474,6 +474,26 @@ class WorkerPool:
         except ValueError:
             pass
 
+    def drop_user(self, user_id: int) -> None:
+        """账号删除后，摘掉这个人还连着的节点和他的虚拟供给源。"""
+        uid = int(user_id)
+        for w in list(self._workers):
+            if getattr(w, "user_id", None) != uid and getattr(w, "owner_user_id", None) != uid:
+                continue
+            self.remove(w)
+            ws = getattr(w, "ws", None)
+            if ws is None:
+                continue
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(ws.close(code=4001, reason="account deleted"))
+            except Exception:
+                pass
+        self._virtual = [
+            v for v in self._virtual
+            if getattr(v, "owner_user_id", None) != uid and getattr(v, "user_id", None) != uid
+        ]
+
     def drop_circle(self, circle_id: int, user_id: Optional[int] = None) -> None:
         """退出、被移出或解散圈子后，把上架到这个圈子的模型和智能体立刻下线。
 
