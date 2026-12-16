@@ -242,6 +242,9 @@ const AGENT_SCHEMA = `
     completed_at        INTEGER
   );
 
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_http_request ON agent_tasks(json_extract(context, '$.httpIdempotency.key'))
+    WHERE json_extract(context, '$.httpIdempotency.key') IS NOT NULL;
+
   CREATE TABLE IF NOT EXISTS agent_task_steps (
     id                  TEXT PRIMARY KEY,
     task_id             TEXT NOT NULL,

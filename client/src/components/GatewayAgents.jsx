@@ -9,14 +9,15 @@ import { resolveBrandIcon } from '../lib/brandIcons';
 import { buildInvokeText, copyText } from '../lib/resource-enable';
 import { useMeshDevices, devicesHaving, remoteOnly } from '../api/meshDevices';
 import DeviceChips from './DeviceChips';
+import { getAgentStatus } from '../api/agentControl';
 import { backendLocation } from '../platform/native';
 
 const agentApi = () => window.electronAPI?.agent || {};
 
 // 样式和「通用智能体」的应用表一致：表格卡片 tb-table-shell、表头 tb-table-head、行 tb-table-row、小边框按钮
-const BTN = 'max-md:min-h-[40px] text-[11px] px-2 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-blue-400 hover:text-blue-500 transition-colors disabled:opacity-40';
-const BTN_PRIMARY = 'max-md:min-h-[40px] text-[11px] px-2 py-1 rounded-lg border border-blue-500 bg-blue-500 hover:bg-blue-600 dark:bg-[#3f6699] dark:border-[#3f6699] text-white font-medium transition-colors disabled:opacity-40';
-const BTN_DANGER = 'max-md:min-h-[40px] text-[11px] px-2 py-1 rounded-lg border border-red-200 dark:border-red-900/60 text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors';
+const BTN = 'max-md:min-h-[40px] text-xs px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-blue-400 hover:text-blue-500 transition-colors disabled:opacity-40';
+const BTN_PRIMARY = 'max-md:min-h-[40px] text-xs px-2 py-1.5 rounded-lg border border-blue-500 bg-blue-500 hover:bg-blue-600 dark:bg-[#3f6699] dark:border-[#3f6699] text-white font-medium transition-colors disabled:opacity-40';
+const BTN_DANGER = 'max-md:min-h-[40px] text-xs px-2 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors';
 // 工具栏主按钮：同「新建应用」
 const BTN_MAIN = 'max-md:min-h-[40px] text-xs px-3 py-1.5 rounded-xl bg-blue-500 hover:bg-blue-600 dark:bg-[#3f6699] dark:hover:bg-[#4a73a8] active:bg-blue-700 text-white transition-colors font-medium shadow-sm shadow-blue-500/20';
 const SHELL = 'tb-table-shell rounded-xl overflow-hidden';
@@ -24,9 +25,9 @@ const SHELL = 'tb-table-shell rounded-xl overflow-hidden';
 const ROW = 'tb-table-row flex flex-col gap-1.5 px-3 py-3 md:grid md:items-center md:gap-x-2 md:px-2.5';
 const HEAD = 'tb-table-head hidden md:grid md:items-center md:gap-x-2 px-2.5 py-2.5';
 // 专业 / 外部同一套列：智能体 | 状态 | 今天 | 各自一列 | 操作。切换时表头不跳动
-const AGENT_GRID = 'md:grid-cols-[minmax(9rem,1.4fr)_6rem_11rem_minmax(8rem,1fr)_11rem]';
+const AGENT_GRID = 'md:grid-cols-[minmax(0,1.4fr)_5rem_minmax(5rem,1fr)_7rem_10rem]';
 // 我有多台设备时，「状态」后面多一列「所在设备」
-const AGENT_GRID_DEV = 'md:grid-cols-[minmax(9rem,1.4fr)_6rem_minmax(6.5rem,1fr)_11rem_minmax(8rem,1fr)_11rem]';
+const AGENT_GRID_DEV = 'md:grid-cols-[minmax(0,1.4fr)_4rem_minmax(4rem,.8fr)_minmax(4rem,.8fr)_8rem_9rem]';
 
 /** 本机的「所在设备」标签（外部智能体接在本机网关上） */
 function useDeviceColumn() {
@@ -147,9 +148,13 @@ function useAgentData(refreshKey) {
   const [blocked, setBlocked] = useState({});
   const [stats, setStats] = useState({});
   const [rentIds, setRentIds] = useState(new Set());
+  const [accepting, setAccepting] = useState(null);
+  const [error, setError] = useState('');
   useEffect(() => {
     const api = agentApi();
-    Promise.resolve(api.listAgents?.()).then(r => { if (r?.success) setAgents(r.agents || []); }).catch(() => {});
+    setError('');
+    Promise.resolve(api.listAgents?.()).then(r => { if (r?.success) setAgents(r.agents || []); else if (r?.error) setError(r.error); }).catch(e => setError(e.message));
+    getAgentStatus().then(s => setAccepting(typeof s?.running === 'boolean' ? s.running : null)).catch(() => setAccepting(null));
     Promise.resolve(api.listBlocked?.()).then(r => {
       if (r?.success) setBlocked(Object.fromEntries((r.agents || []).map(a => [a.id, a])));
     }).catch(() => {});
@@ -158,7 +163,7 @@ function useAgentData(refreshKey) {
       setRentIds(new Set((cfg?.contribute_assistants || []).map(x => (typeof x === 'string' ? x : x?.id)).filter(Boolean)));
     }).catch(() => {});
   }, [refreshKey]);
-  return { agents, blocked, stats, rentIds };
+  return { agents, blocked, stats, rentIds, accepting, error };
 }
 
 function gatewayBase() {
@@ -655,7 +660,7 @@ export function ProfessionalAgents() {
   const navigate = useNavigate();
   const location = useLocation();
   const [reload, setReload] = useState(0);
-  const { agents, blocked, stats, rentIds } = useAgentData(reload);
+  const { agents, blocked, stats, rentIds, accepting, error: loadError } = useAgentData(reload);
   const onGateway = location.pathname === '/gateway';
   const wasOnGateway = useRef(onGateway);
   // 去资产里改完技能清单再回来：重拉「跑不起来」，不用重启
@@ -766,7 +771,8 @@ export function ProfessionalAgents() {
         <div className="py-6 text-center text-xs text-zinc-400">{t('gw2.pro.empty')}</div>
       ) : (
         <div className="space-y-3">
-          {runtimeErr && <p className="m-0 px-1 text-xs text-red-600 dark:text-red-400">{runtimeErr}</p>}
+          {loadError && <div role="alert" className="text-sm text-amber-700 dark:text-amber-300 mb-3">{t('reliability.partialFailure')}: {loadError} <button onClick={() => setReload(v => v + 1)}>{t('reliability.retry')}</button></div>}
+      {runtimeErr && <p className="m-0 px-1 text-xs text-red-600 dark:text-red-400">{runtimeErr}</p>}
           <div className={SHELL}>
           <div className={`${HEAD} ${GRID}`}>
             <span>{t('gw2.col.agent')}</span><span>{t('gw2.col.state')}</span>{showDev && <span>{t('mesh.colDevice')}</span>}<span>{t('gw2.col.today')}</span><span>{t('gw2.col.rent')}</span><span className="text-right">{t('gw2.col.actions')}</span>
@@ -825,8 +831,8 @@ export function ProfessionalAgents() {
                       <span className="min-w-0" onClick={e => e.stopPropagation()}>
                         <TodayCell st={st} onOpen={() => setTasksFor({ id: a.id, name: a.name })} t={t} />
                       </span>
-                      <span className={`text-xs ${renting ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-zinc-500 dark:text-zinc-400'}`}>
-                        {renting ? t('gw2.pro.renting') : t('gw2.pro.selfOnly')}
+                      <span className={`text-xs ${renting && accepting === true ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-zinc-500 dark:text-zinc-400'}`}>
+                        {renting ? t(accepting === true ? 'gw2.pro.renting' : accepting === false ? 'reliability.rentPaused' : 'reliability.rentUnknown') : t('gw2.pro.selfOnly')}
                       </span>
                       <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
                         {b ? (
@@ -886,9 +892,10 @@ export function ProfessionalAgents() {
           style={{ top: tryMenu.top, right: tryMenu.right }}
         >
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
-            onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id } }); }}>
-            {t('gw2.pro.tryPlay')}
+            onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id, newSession: true } }); }}>
+            {t('reliability.newTask')}
           </button>
+          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id, resumeSession: true } }); }}>{t('reliability.continueTask')}</button>
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
             onClick={() => { setApiFor(tryMenu.id); setTryMenu(null); }}>
             {t('gw2.pro.tryApi')}

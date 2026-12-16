@@ -4,6 +4,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
+import { useDisplayPolling } from '../hooks/usePageActivity';
 import { getGateway } from '../api/adapter';
 import { getBackendUrl } from '../platform/native';
 import { useMeshDevices, deviceLabel } from '../api/meshDevices';
@@ -30,22 +31,26 @@ function GatewayCard() {
   const { t } = useLang();
   const navigate = useNavigate();
   const [status, setStatus] = useState(null);
-  useEffect(() => {
-    let alive = true;
-    const load = () => getGateway().status().then((s) => { if (alive) setStatus(s || {}); }).catch(() => { if (alive) setStatus({}); });
-    load();
-    const timer = setInterval(load, 15000);
-    return () => { alive = false; clearInterval(timer); };
-  }, []);
+  const [error, setError] = useState('');
+  const [updated, setUpdated] = useState(null);
+  const load = async () => {
+    try {
+      const s = await getGateway().status();
+      if (!s || typeof s.running !== 'boolean') throw new Error(t('reliability.statusUnknown'));
+      setStatus(s); setError(''); setUpdated(Date.now());
+    } catch (e) { setError(e.message || t('reliability.statusUnknown')); }
+  };
+  useDisplayPolling(load, 15000);
   const running = !!status?.running;
   return (
     <button type="button" onClick={() => navigate('/gateway')}
       className="tb-press w-full text-left rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 p-4 flex items-center gap-3">
-      <span className={`w-3 h-3 rounded-full shrink-0 ${status == null ? 'bg-zinc-300 animate-pulse' : running ? 'bg-green-500' : 'bg-zinc-400'}`} aria-hidden />
+      <span className={`w-3 h-3 rounded-full shrink-0 ${error ? 'bg-amber-500' : status == null ? 'bg-zinc-300 animate-pulse' : running ? 'bg-green-500' : 'bg-zinc-400'}`} aria-hidden />
       <div className="min-w-0 flex-1">
         <div className="text-[16px] font-semibold text-zinc-900 dark:text-zinc-100">
-          {status == null ? t('common.loading') : running ? t('mobile.work.gatewayOn') : t('mobile.work.gatewayOff')}
+          {error ? t('reliability.statusUnknown') : status == null ? t('common.loading') : running ? t('mobile.work.gatewayOn') : t('mobile.work.gatewayOff')}
         </div>
+        {error ? <div className="text-[13px] text-amber-700 dark:text-amber-300">{error}{updated ? ` · ${t('reliability.lastUpdated')} ${new Date(updated).toLocaleTimeString()}` : ''}</div> : null}
         {status?.port ? <div className="text-[13px] text-zinc-500 dark:text-zinc-400">{t('mobile.work.port', { port: status.port })}</div> : null}
       </div>
       <span className="text-zinc-300 dark:text-zinc-600 text-[20px]" aria-hidden>›</span>

@@ -137,6 +137,7 @@ export default function AgentTabBar({
   const narrow = useWebNarrow();
   // 手机上列表盖在对话上面：默认收起，选完一个就收起
   const [listCollapsed, setListCollapsed] = useState(true);
+  const [query, setQuery] = useState('');
   const pick = (fn) => (...args) => { fn?.(...args); if (narrow) setListCollapsed(true); };
   const [width, setWidth] = useState(readSidebarWidth);
   const [dragging, setDragging] = useState(false);
@@ -234,8 +235,9 @@ export default function AgentTabBar({
   const GROUP_ORDER = { general: 0, projected: 1, external: 2, hired: 3 };
   // 没装、也没法在这里一键装的应用：收进「未安装」折叠，不占列表
   const notInstalled = (a) => groupOf(a) === 'general' && a.installed === false && !(a.id === 'cursor' && a.canInstallCli);
-  const hiddenApps = agents.filter(notInstalled);
-  const orderedAgents = agents.filter(a => !notInstalled(a)).map((a, i) => [a, i])
+  const matches = a => !query.trim() || `${a.name || ''} ${a.mesh?.device?.label || ''} ${a.id || ''}`.toLowerCase().includes(query.trim().toLowerCase());
+  const hiddenApps = agents.filter(a => notInstalled(a) && matches(a));
+  const orderedAgents = agents.filter(a => !notInstalled(a) && matches(a)).map((a, i) => [a, i])
     .sort((x, y) => (GROUP_ORDER[groupOf(x[0])] - GROUP_ORDER[groupOf(y[0])]) || (x[1] - y[1]))
     .map(([a]) => a);
   const groupHead = (g) => (
@@ -282,6 +284,7 @@ export default function AgentTabBar({
         ? 'absolute left-0 right-0 top-full z-20 max-h-[min(22rem,calc(100dvh-14rem))] overflow-y-auto overscroll-contain px-2 py-2 space-y-0.5 rounded-b-2xl border border-zinc-200/90 bg-white shadow-[0_16px_40px_rgb(15_23_42/0.14)] dark:border-zinc-700 dark:bg-zinc-950'
         : 'flex-1 overflow-y-auto px-2 pb-2 space-y-0.5 tb-scroll-layer'
       }>
+        <input type="search" aria-label={t('reliability.searchAgents')} placeholder={t('reliability.searchAgents')} value={query} onChange={e => setQuery(e.target.value)} className="w-full min-w-0 mb-2 px-2.5 py-2 text-xs rounded-lg bg-white/60 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100" />
         {modelChat && (
           <>
             <p className="px-2.5 pt-1 pb-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">{t('debug.tabs.group.model')}</p>
@@ -323,6 +326,15 @@ export default function AgentTabBar({
         {/* 分隔用留白+细线，弱化硬分割 */}
         <div className="mx-1.5 my-2.5 border-t border-zinc-200/90 dark:border-zinc-800" />
 
+        {(() => {
+          let recent = [];
+          try { recent = JSON.parse(localStorage.getItem('tokenbank.recentAgents') || '[]'); } catch {}
+          const list = recent.map(id => agents.find(a => a.id === id)).filter(a => a && !notInstalled(a) && matches(a)).slice(0, 4);
+          return list.length ? <div className="pb-2 mb-2 border-b border-zinc-200 dark:border-zinc-700">
+            <p className="px-2.5 pt-1 pb-1 text-xs font-semibold text-zinc-600 dark:text-zinc-300">{t('reliability.recentAgents')}</p>
+            {list.map(a => <button type="button" key={'recent-' + a.id} onClick={pick(() => onSelect(a))} className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[13px] truncate" title={a.name}>{a.name}{a.mesh?.device?.label ? ` · ${a.mesh.device.label}` : ''}</button>)}
+          </div> : null;
+        })()}
         {orderedAgents.map((agent, idx) => {
           const g = groupOf(agent);
           const head = (idx === 0 || groupOf(orderedAgents[idx - 1]) !== g) ? groupHead(g) : null;

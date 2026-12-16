@@ -523,35 +523,44 @@ async function registerSelfInBook() {
 
 /** 大约每 30 分钟：续证书、拉地址簿、再报地址。报地址要等云端回拨，不挡「已同步」 */
 async function cloudSync() {
-  if (!node || !cloud?.ready || cloudSyncing) return;
-  cloudSyncing = true;
+  if (!node || !cloud?.ready) return;
+  if (cloudSyncing && cloudSyncing.node === node && cloudSyncing.cloud === cloud) return;
+  // 每轮绑定发起时的节点和登录连接。异步等待期间可能已退出、换号或重建节点。
+  const sync = { node, cloud };
+  const isCurrent = () => node === sync.node && cloud === sync.cloud;
+  cloudSyncing = sync;
   try {
     await ensureCloudCert();
-    if (!node) return;
+    if (!isCurrent()) return;
     const a = node.addrInfo();
     const errors = [];
     // 按密钥吊销：同一台设备重装后换了密钥，旧密钥作废，新的照常
     try {
-      const { revoked, issuerKeys } = await cloud.revocationsAndKeys();
+      const { revoked, issuerKeys } = await sync.cloud.revocationsAndKeys();
+      if (!isCurrent()) return;
       node.setRevoked(revoked.map((r) => r.endpoint_id));
       // 服务端换了签发钥匙：本机证书不是现在这几把签的，马上重领、重连（不然中继和别的设备都不认）
       if (issuerKeys && issuerKeys.length && !issuerKeys.some((k) => k.kid === certKid(node.opts.cert))) {
         logLine('[mesh] 云端换了签发钥匙，重新领设备证书');
         await ensureCloudCert({ force: true });
-        cloudSyncing = false;
+        if (!isCurrent()) return;
+        if (cloudSyncing === sync) cloudSyncing = false;
         await stop();
         await startFromConfig({});
         return;
       }
-    } catch (e) { errors.push(`吊销列表：${e.message}`); }
+    } catch (e) { if (!isCurrent()) return; errors.push(`吊销列表：${e.message}`); }
+    if (!isCurrent()) return;
     // 地址簿和在线设备一起拉。拉完就标已同步，界面不用等后面的回拨
-    const peersP = cloud.peers().then((list) => list || []).catch((e) => { errors.push(`在线设备：${e.message}`); return []; });
+    const peersP = sync.cloud.peers().then((list) => list || []).catch((e) => { errors.push(`在线设备：${e.message}`); return []; });
     const [peers, pulled] = await Promise.all([peersP, syncAddressBook()]);
+    if (!isCurrent()) return;
     adoptPeers(peers, null, a.endpoint_id, { book: false });
     // 地址簿以云端登记为准。老服务端没有这个接口时，才用账号设备在本地拼一份
     if (!pulled) {
       let account = null;
-      try { account = await cloud.accountDevices(); } catch (e) { errors.push(`设备列表：${e.message}`); }
+      try { account = await sync.cloud.accountDevices(); } catch (e) { errors.push(`设备列表：${e.message}`); }
+      if (!isCurrent()) return;
       adoptPeers(peers, account, a.endpoint_id);
     }
     Object.assign(cloudState, { lastSync: Date.now(), error: errors.join('；') });
@@ -559,24 +568,26 @@ async function cloudSync() {
     try { require('../agent-worker').refreshMeshHireCap(); } catch { /* 没开出租 */ }
     // 云端回拨验证：从外面真的连得到的地址，才能自动当中继。慢也不改上面的已同步
     try {
-      let pub = await cloud.publishAddress({ endpointId: a.endpoint_id, relayUrl: a.relay_url, directAddrs: a.direct_addrs });
-      if (!node) return;
+      let pub = await sync.cloud.publishAddress({ endpointId: a.endpoint_id, relayUrl: a.relay_url, directAddrs: a.direct_addrs });
+      if (!isCurrent()) return;
       node.setVerified(pub?.verified || [], pub?.observed_ip || '');
       // 容器网卡上没有公网地址：云端看到的出口 IP 补进地址簿后再报一次，这一轮就能回拨验证、当中继
       const again = node.addrInfo();
       const known = new Set(a.direct_addrs || []);
       if ((again.direct_addrs || []).some((x) => !known.has(x))) {
-        pub = await cloud.publishAddress({ endpointId: again.endpoint_id, relayUrl: again.relay_url, directAddrs: again.direct_addrs });
+        pub = await sync.cloud.publishAddress({ endpointId: again.endpoint_id, relayUrl: again.relay_url, directAddrs: again.direct_addrs });
+        if (!isCurrent()) return;
         node.setVerified(pub?.verified || [], pub?.observed_ip || '');
       }
       const reached = reachedPublicIp && node.port ? [`${reachedPublicIp}:${node.port}`] : [];
       rememberAddrs([node.deviceId, a.endpoint_id], [...reached, node.observedIp, ...(node.verifiedAddrs || []), ...(node.addrInfo().direct_addrs || [])]);
-    } catch (e) { logLine(`[mesh] 报地址：${e.message}`); }
+    } catch (e) { if (isCurrent()) logLine(`[mesh] 报地址：${e.message}`); }
   } catch (e) {
+    if (!isCurrent()) return;
     cloudState.error = e.message;
     logLine(`[mesh] 和云端同步失败：${e.message}`);
   } finally {
-    cloudSyncing = false;
+    if (cloudSyncing === sync) cloudSyncing = false;
   }
 }
 
@@ -842,14 +853,11 @@ function sleep(ms) {
   });
 }
 
-/**
- * 刷新按钮：清空云端地址簿，本机重新登记，再等别的设备登记回来才拨。
- * 长时间连不上时只重拨，不清空。已经连上的不拆。
- */
+/** 普通刷新只重新登记和拉取地址，保留已连接设备及云端地址簿。 */
 async function reconnectNow(why = '手动刷新') {
   if (!node) return { ok: false, error: '设备网络没开' };
   if (reconnecting) return reconnecting;
-  const manual = why === '手动刷新';
+  const manual = why === '重置地址簿';
   reconnecting = (async () => {
     let cloudBook = false;
     if (manual) {

@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 async def init_db() -> None:
     await init_pool()
     async with connect() as db:
+        await db.execute("""CREATE TABLE IF NOT EXISTS contribution_batches (
+            id SERIAL PRIMARY KEY, batch_key TEXT UNIQUE NOT NULL,
+            payload TEXT NOT NULL, settled INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ DEFAULT NOW())""")
         # users（须先于引用它的表创建）
         await db.execute("""
             CREATE TABLE IF NOT EXISTS users (
@@ -2176,6 +2180,62 @@ async def log_settlement(worker_id: str, user_id: int, period_start: str, period
              avg_latency, success_rate, multiplier, credits_awarded, res_json),
         )
         await db.commit()
+
+
+async def enqueue_contribution_batch(batch_key: str, payload: dict) -> None:
+    """先持久化，再确认内存统计；同一快照重试不会重复入账。"""
+    async with connect() as conn:
+        await conn.execute(
+            "INSERT INTO contribution_batches(batch_key,payload) VALUES(?,?) ON CONFLICT(batch_key) DO NOTHING",
+            (batch_key, json.dumps(payload)),
+        )
+        await conn.commit()
+
+
+async def pending_contribution_batches() -> list[dict]:
+    async with connect() as conn:
+        async with conn.execute("SELECT batch_key,payload FROM contribution_batches WHERE settled=0 ORDER BY id LIMIT 100") as cur:
+            return [{"batch_key": r[0], **json.loads(r[1])} for r in await cur.fetchall()]
+
+
+async def settle_contribution_batch(batch: dict, awards: list[dict]) -> bool:
+    """余额、流水、结算记录和批次确认在同一事务中提交。"""
+    async with connect() as conn:
+        await conn.execute("BEGIN IMMEDIATE")
+        async with conn.execute("SELECT settled FROM contribution_batches WHERE batch_key=? FOR UPDATE", (batch["batch_key"],)) as cur:
+            row = await cur.fetchone()
+        if not row or row[0]:
+            return False
+        async with conn.execute("SELECT credits_balance FROM users WHERE id=? FOR UPDATE", (batch["user_id"],)) as cur:
+            user = await cur.fetchone()
+        if not user:
+            raise ValueError("contribution user not found")
+        balance = user[0]
+        total = 0.0
+        for award in awards:
+            balance += award["credits"]
+            total += award["credits"]
+            await conn.execute("""INSERT INTO transactions
+                (user_id,type,model_name,tokens,base_credits,multiplier,delta,balance,note)
+                VALUES(?,?,?,?,?,?,?,?,?)""", (
+                batch["user_id"], "contribute", award["model"], award["tokens"],
+                award["base"], batch["multiplier"], award["credits"], balance,
+                f'worker={batch["worker_id"]} batch={batch["batch_key"]}',
+            ))
+        if total:
+            await conn.execute("UPDATE users SET credits_balance=?, credits_earned=credits_earned+? WHERE id=?", (balance, total, batch["user_id"]))
+            await conn.execute("""INSERT INTO settlement_logs
+                (worker_id,user_id,period_start,period_end,online_mins,output_tokens,
+                avg_latency_ms,success_rate,multiplier,credits_awarded,resources)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (
+                batch["worker_id"], batch["user_id"], batch["period_start"], batch["period_end"],
+                batch["online_mins"], batch["output_tokens"], batch["avg_latency"],
+                batch["success_rate"], batch["multiplier"], total,
+                json.dumps([a["model"] for a in awards], ensure_ascii=False),
+            ))
+        await conn.execute("UPDATE contribution_batches SET settled=1 WHERE batch_key=?", (batch["batch_key"],))
+        await conn.commit()
+        return True
 
 
 async def get_settlements(user_id: int, limit: int = 30) -> list[dict]:

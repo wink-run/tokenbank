@@ -1,3 +1,4 @@
+import { useDisplayPolling } from '../hooks/usePageActivity';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
@@ -67,10 +68,7 @@ export default function GuardianChat() {
 
   // 有回答在路上时跟得紧一点，正文才能一段段长出来；平时慢一点看有没有新推送
   const waiting = messages.some(m => m.pending);
-  useEffect(() => {
-    const timer = setInterval(refresh, waiting ? 200 : 15000);
-    return () => clearInterval(timer);
-  }, [refresh, waiting]);
+  useDisplayPolling(refresh, waiting ? 1000 : 15000);
 
   const lastLen = messages.length ? String(messages[messages.length - 1]?.text || '').length : 0;
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [messages.length, waiting, lastLen]);

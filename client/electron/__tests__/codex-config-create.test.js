@@ -57,6 +57,33 @@ test('applyCodexProvider allowCreate 可新建并写入 provider', () => {
   assert.ok(!fs.existsSync(cfg + '.tokenbank-bak'));
 });
 
+test('再次纳管后还原，不把目录引用写回去', () => {
+  // state 文件名只取路径前缀，清掉前面用例留下的记录，避免串到这次
+  fs.rmSync(path.join(tmpHome, '.tokenbank', 'applied'), { recursive: true, force: true });
+  const dir = path.join(tmpHome, '.codex-reapply');
+  const cfg = path.join(dir, 'config.toml');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(cfg, 'model = "gpt-5.4"\nmodel_reasoning_effort = "low"\n\n[features]\nmulti_agent = true\n', 'utf8');
+  const opts = {
+    baseUrl: 'http://127.0.0.1:11430/v1', model: 'deepseek-v4-flash', bearerToken: 'k',
+    allowCreate: true,
+  };
+  assert.equal(codexCfg.applyCodexProvider(cfg, opts).ok, true);
+  assert.equal(codexCfg.applyCodexProvider(cfg, opts).ok, true);
+  codexCfg.writeCodexCatalog(dir, ['deepseek-v4-flash']);
+  assert.equal(codexCfg.revertCodexProvider(cfg).ok, true);
+  codexCfg.removeCodexCatalog(dir);
+  codexCfg.dropOurCatalogRef(cfg);
+  const txt = fs.readFileSync(cfg, 'utf8');
+  assert.match(txt, /model = "gpt-5\.4"/);
+  assert.match(txt, /\[features\]/);
+  assert.doesNotMatch(txt, /model_catalog_json/);
+  assert.doesNotMatch(txt, /model_provider/);
+  assert.doesNotMatch(txt, /\[model_providers\.tokenbank\]/);
+  assert.doesNotMatch(txt, /deepseek-v4-flash/);
+  assert.ok(!fs.existsSync(path.join(dir, 'tokenbank-codex-catalog.json')));
+});
+
 test('revertCodexProvider 删除自建 config.toml', () => {
   const dir = path.join(tmpHome, '.codex-c');
   const cfg = path.join(dir, 'config.toml');

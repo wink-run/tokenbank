@@ -3,6 +3,8 @@
 import asyncio
 import logging
 import time
+import copy
+import uuid
 from datetime import datetime
 
 import database as db
@@ -31,104 +33,68 @@ def _quality_multiplier(online_mins: float, period_mins: float,
     return round(max(0.5, min(1.5, m)), 4)
 
 
+_settle_lock = asyncio.Lock()
+
+
 async def settle_once() -> None:
-    period_end = datetime.now().isoformat(timespec="seconds")
-
-    for worker in pool.all_workers():
-        online_mins = worker.period_online_mins()
-        stats = worker.take_period()  # 取走并重置
-
-        if not worker.user_id or not stats:
-            continue
-
-        total_req = sum(s["requests"] for s in stats.values())
-        if total_req == 0:
-            continue
-
-        total_success = sum(s["success"] for s in stats.values())
-        total_ttft = sum(s.get("ttft_sum", 0) for s in stats.values())
-        total_ttft_count = sum(s.get("ttft_count", 0) for s in stats.values())
-        total_tokens = sum(s["output_tokens"] for s in stats.values())
-
-        # 本周期内「成功请求」的首 Token 平均延迟（ms）；无样本时 0，延迟因子取中性
-        avg_ttft_ms = total_ttft / total_ttft_count if total_ttft_count > 0 else 0.0
-        success_rate = total_success / total_req
-        multiplier = _quality_multiplier(
-            online_mins, INTERVAL / 60, avg_ttft_ms, success_rate
-        )
-
-        total_credits = 0.0
-        resource_names: list[str] = []
-        period_start = datetime.fromtimestamp(
-            time.time() - online_mins * 60
-        ).isoformat(timespec="seconds")
-
-        for model_name, s in stats.items():
-            image_count = s.get("image_count", 0)
-            output_tokens = s["output_tokens"]
-
-            if image_count > 0:
-                rate = await db.get_contribute_rate(model_name)
-                if rate is None:
+    async with _settle_lock:
+        # 记录持久化成功前不清零。提交响应丢失时，沿用同一批次键重试。
+        for worker in pool.all_workers():
+            if not worker.user_id:
+                continue
+            pending = getattr(worker, "_settlement_pending", None)
+            if pending is None:
+                stats = copy.deepcopy(worker.period_stats)
+                requests = sum(s["requests"] for s in stats.values())
+                if not requests:
                     continue
-                credits = image_count * rate * multiplier
-                total_credits += credits
-                resource_names.append(model_name)
-                await db.award_credits(
-                    user_id=worker.user_id,
-                    delta=credits,
-                    type_="contribute",
-                    model_name=model_name,
-                    tokens=0,
-                    base_credits=image_count * rate,
-                    multiplier=multiplier,
-                    note=f"worker={worker.worker_id} images={image_count}",
-                )
-            elif output_tokens > 0:
-                rate = await db.get_contribute_rate(model_name)
-                if rate is None:
-                    continue
-                credits = (output_tokens / 1000) * rate * multiplier
-                total_credits += credits
-                resource_names.append(model_name)
-                await db.award_credits(
-                    user_id=worker.user_id,
-                    delta=credits,
-                    type_="contribute",
-                    model_name=model_name,
-                    tokens=output_tokens,
-                    base_credits=(output_tokens / 1000) * rate,
-                    multiplier=multiplier,
-                    note=f"worker={worker.worker_id}",
-                )
+                end = time.time()
+                mins = worker.period_online_mins()
+                successes = sum(s["success"] for s in stats.values())
+                ttft_count = sum(s.get("ttft_count", 0) for s in stats.values())
+                avg = sum(s.get("ttft_sum", 0) for s in stats.values()) / ttft_count if ttft_count else 0
+                pending = {
+                    "batch_key": uuid.uuid4().hex, "worker_id": worker.worker_id,
+                    "user_id": worker.user_id, "stats": stats, "end_epoch": end,
+                    "period_start": datetime.fromtimestamp(worker.period_start).isoformat(timespec="seconds"),
+                    "period_end": datetime.fromtimestamp(end).isoformat(timespec="seconds"),
+                    "online_mins": mins, "output_tokens": sum(s["output_tokens"] for s in stats.values()),
+                    "avg_latency": avg, "success_rate": successes / requests,
+                    "multiplier": _quality_multiplier(mins, INTERVAL / 60, avg, successes / requests),
+                }
+                worker._settlement_pending = pending
+            try:
+                await db.enqueue_contribution_batch(pending["batch_key"], pending)
+            except Exception:
+                logger.exception("[settle] persist failed; retaining worker statistics")
+                continue
+            # 数据库写入期间可能又来了新请求，只扣掉快照中的累计量。
+            for model, values in pending["stats"].items():
+                current = worker.period_stats.get(model, {})
+                for key, value in values.items():
+                    if key != "last_ttft_ms" and isinstance(value, (int, float)):
+                        current[key] = max(0, current.get(key, 0) - value)
+                if not current.get("requests", 0):
+                    worker.period_stats.pop(model, None)
+            worker.period_start = pending["end_epoch"]
+            worker._settlement_pending = None
 
-        if total_credits > 0:
-            # 去重保序
-            seen = set()
-            uniq_resources = []
-            for name in resource_names:
-                if name in seen:
-                    continue
-                seen.add(name)
-                uniq_resources.append(name)
-            await db.log_settlement(
-                worker_id=worker.worker_id,
-                user_id=worker.user_id,
-                period_start=period_start,
-                period_end=period_end,
-                online_mins=online_mins,
-                output_tokens=total_tokens,
-                avg_latency=avg_ttft_ms,
-                success_rate=success_rate,
-                multiplier=multiplier,
-                credits_awarded=total_credits,
-                resources=uniq_resources,
-            )
-            logger.info(
-                f"[settle] worker={worker.worker_id} user={worker.user_id} "
-                f"tokens={total_tokens} multiplier={multiplier} credits=+{total_credits:.2f} "
-                f"resources={uniq_resources}"
-            )
+        # 脱离在线 worker 的持久化批次也继续处理，服务重启后同样能恢复。
+        for batch in await db.pending_contribution_batches():
+            try:
+                awards = []
+                for model, stats in batch["stats"].items():
+                    quantity = stats.get("image_count", 0) or stats.get("output_tokens", 0) / 1000
+                    if quantity <= 0:
+                        continue
+                    rate = await db.get_contribute_rate(model)
+                    if rate is None:
+                        continue
+                    base = quantity * rate
+                    awards.append({"model": model, "tokens": 0 if stats.get("image_count", 0) else stats["output_tokens"], "base": base, "credits": base * batch["multiplier"]})
+                await db.settle_contribution_batch(batch, awards)
+            except Exception:
+                logger.exception("[settle] batch failed; will retry %s", batch["batch_key"])
 
 
 _SWEEP_INTERVAL = 60  # 秒

@@ -8,6 +8,22 @@ const path = require('path');
 const WAIT_MS = 10 * 60 * 1000;
 const idempotency = new Map();
 
+// 凭调用方与设备隔离重试键，不把不同设备共用的 mesh Key 当成同一个调用方。
+function requestKey(req) {
+  const key = String(req.headers['idempotency-key'] || '').trim();
+  if (!key) return '';
+  if (key.length > 512) throw Object.assign(new Error('idempotency key too long'), { status: 400 });
+  return crypto.createHash('sha256').update(`${callerKey(req)}|${req.headers['x-tb-mesh-from'] || ''}|${key}`).digest('hex');
+}
+function previousRequest(executor, key) {
+  if (!key) return null;
+  const cached = idempotency.get(key);
+  if (cached) return cached;
+  const stored = executor.findHttpRequest?.(key);
+  if (stored) idempotency.set(key, stored);
+  return stored || null;
+}
+
 function callerKey(req) {
   const raw = req.headers['authorization'] || req.headers['x-api-key'] || '';
   const text = Array.isArray(raw) ? raw[0] : String(raw);
@@ -330,8 +346,8 @@ function rememberIdempotency(key, raw, response, taskId) {
     taskId: taskId || prev?.taskId || '',
   });
   if (idempotency.size > 200) {
-    const oldest = idempotency.keys().next().value;
-    idempotency.delete(oldest);
+    const oldest = [...idempotency].find(([, value]) => value.taskId || value.response)?.[0];
+    if (oldest) idempotency.delete(oldest);
   }
 }
 
@@ -684,7 +700,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
     const fromMesh = meshGlue.isMeshRequest(req.headers);
     if (fromMesh) callContext = 'owner';
     // 其他设备派来的：本机已经满了就直说，让对方换一台（续上一轮的不算新活）
-    const replay = idempotency.has(String(req.headers['idempotency-key'] || '').trim());
+    const replay = !!previousRequest(executor, requestKey(req));
     if (fromMesh && !body.previous_response_id && !replay) {
       const load = meshGlue.selfLoad();
       if (load.running >= load.max) {
@@ -763,9 +779,9 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
         harnessId: harnessId || task?.agent_id || '',
       });
     };
-    const idem = String(req.headers['idempotency-key'] || '').trim();
-    if (idem && idempotency.has(idem)) {
-      const prev = idempotency.get(idem);
+    const idem = requestKey(req);
+    const prev = previousRequest(executor, idem);
+    if (prev) {
       const digest = crypto.createHash('sha256').update(raw).digest('hex');
       if (prev.digest !== digest) {
         report({ ok: false, error: 'idempotency key reused with a different body', prompt, harnessId });
@@ -794,6 +810,10 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
         sendJson(res, 200, response);
         return true;
       }
+      if (!prev.response) {
+        sendJson(res, 409, { error: { message: '任务正在提交，请用同一请求键稍后查询，勿重新派发', type: 'request_pending' } });
+        return true;
+      }
       reportTask({ status: prev.response?.status, error: prev.response?.error, agent_id: harnessId });
       if (body.stream) {
         writeSse(res, prev.response);
@@ -809,6 +829,8 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
       return true;
     }
 
+    const httpIdempotency = idem ? { key: idem, digest: crypto.createHash('sha256').update(raw).digest('hex') } : null;
+    if (httpIdempotency) idempotency.set(idem, { digest: httpIdempotency.digest, taskId: '', response: null });
     let continueSession = false;
     let cliSessionId = '';
     let prevContext = null;
@@ -833,6 +855,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
     try {
       resolved = await resolveHarness(executor, harnessId, String(body.metadata?.main_agent_id || '').trim());
     } catch (e) {
+      if (idem) idempotency.delete(idem);
       report({ ok: false, error: e.message, prompt, harnessId });
       sendJson(res, e.status || 400, { error: { message: e.message, type: 'invalid_request_error' } });
       return true;
@@ -845,6 +868,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
         const p = meshGlue.resolveWorkspace(workspaceName);
         if (p) workingDir = p;
       } catch (e) {
+        if (idem) idempotency.delete(idem);
         report({ ok: false, error: e.message, prompt, harnessId });
         sendJson(res, e.status || 400, { error: { message: e.message, type: 'invalid_request_error' } });
         return true;
@@ -862,6 +886,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
           if (got.images.length) meshImages = got.images;
           if (got.note) prompt = `${prompt}${got.note}`;
         } catch (e) {
+          if (idem) idempotency.delete(idem);
           report({ ok: false, error: e.message, prompt, harnessId });
           sendJson(res, 409, { error: { message: `附件没拉过来：${e.message}`, type: 'mesh_input_failed' } });
           return true;
@@ -872,6 +897,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
     }
     const { taskId } = await executor.execute(resolved.agentId, prompt, {
       ...resolved.options,
+      httpIdempotency,
       ...(meshImages ? { images: [...(resolved.options.images || []), ...meshImages] } : {}),
       continueSession,
       cliSessionId: cliSessionId || undefined,
@@ -958,6 +984,9 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
     sendJson(res, 200, response);
     return true;
   } catch (e) {
+    let failedKey = '';
+    try { failedKey = requestKey(req); } catch {}
+    if (failedKey && !idempotency.get(failedKey)?.taskId) idempotency.delete(failedKey);
     const message = e.message || 'agent_error';
     report({ ok: false, error: message, prompt, harnessId });
     if (res.headersSent) {
@@ -1097,10 +1126,14 @@ function pipeTaskStream(executor, taskId, res) {
     prev = next.prev;
     if (next.event) writeEvent(res, next.event, next.data);
   };
+  const heartbeat = setInterval(() => {
+    if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write(': keepalive\n\n');
+  }, 15000);
+  heartbeat.unref?.();
+  const detach = () => { clearInterval(heartbeat); executor.off('task:step', onStep); res.off?.('close', detach); };
   executor.on('task:step', onStep);
-  return () => {
-    try { executor.off('task:step', onStep); } catch { /* ignore */ }
-  };
+  res.once?.('close', detach);
+  return detach;
 }
 
 function writeSse(res, response) {

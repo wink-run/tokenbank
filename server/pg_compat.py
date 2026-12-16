@@ -297,4 +297,5 @@ class PgConnection:
 async def connect() -> AsyncIterator[PgConnection]:
     pool = get_pool()
     async with pool.acquire() as conn:
-        yield PgConnection(conn)
+        async with PgConnection(conn) as compat:
+            yield compat

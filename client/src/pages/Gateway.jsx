@@ -1,3 +1,4 @@
+import { useDisplayPolling } from '../hooks/usePageActivity';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -4932,6 +4933,8 @@ export default function Gateway() {
   const { t } = useLang();
   const { user } = useAuth();
   const [status, setStatus]     = useState(null);
+  const [statusError, setStatusError] = useState('');
+  const [statusUpdated, setStatusUpdated] = useState(null);
   const [agentStats, setAgentStats] = useState(null);
   const [stats, setStats]       = useState(null);
   const [logEntries, setLog]    = useState([]);
@@ -5026,14 +5029,14 @@ export default function Gateway() {
   }, [user]);
 
   const refresh = useCallback(async ({ models = true } = {}) => {
-    const [s, st, lg] = await Promise.all([
-      getGateway().status(),
-      getGateway().getDailyStats(),
-      getGateway().getLog(),
+    const [s, st, lg] = await Promise.allSettled([
+      getGateway().status(), getGateway().getDailyStats(), getGateway().getLog(),
     ]);
-    setStatus(s);
-    setStats(st);
-    setLog(lg.slice(0, 50));
+    if (s.status === 'fulfilled' && typeof s.value?.running === 'boolean') {
+      setStatus(s.value); setStatusError(''); setStatusUpdated(Date.now());
+    } else setStatusError(s.reason?.message || '状态查询失败');
+    if (st.status === 'fulfilled') setStats(st.value);
+    if (lg.status === 'fulfilled') setLog((lg.value || []).slice(0, 50));
     try {
       const agent = await window.electronAPI?.agent?.taskStats?.();
       if (agent?.success) setAgentStats(agent.stats);
@@ -5066,22 +5069,10 @@ export default function Gateway() {
     catch { /* 离线/未登录：日志侧回退成截断 worker_id */ }
   }, [user]);
 
-  useEffect(() => {
-    // 页面被缓存，离开网关后不再打状态和模型接口
-    if (gwLocation.pathname !== '/gateway') return undefined;
-    refresh();
-    loadSceneData();
-    const statsId = setInterval(() => { refresh({ models: false }); }, 15000);
-    const modelsId = setInterval(loadAvailableModels, 60000);
-    return () => { clearInterval(statsId); clearInterval(modelsId); };
-  }, [gwLocation.pathname, refresh, loadSceneData, loadAvailableModels]);
-
-  useEffect(() => {
-    if (gwLocation.pathname !== '/gateway') return undefined;
-    loadNetwork();
-    const netId = setInterval(loadNetwork, 60000);
-    return () => { clearInterval(netId); };
-  }, [gwLocation.pathname, loadNetwork]);
+  useDisplayPolling(() => refresh({ models: false }), 15000, gwLocation.pathname === '/gateway');
+  useDisplayPolling(loadAvailableModels, 60000, gwLocation.pathname === '/gateway');
+  useDisplayPolling(loadSceneData, 60000, gwLocation.pathname === '/gateway');
+  useDisplayPolling(loadNetwork, 60000, gwLocation.pathname === '/gateway');
 
   // ── Computed stats ──────────────────────────────────────────────────────────
 
@@ -5240,7 +5231,8 @@ export default function Gateway() {
       {/* 应用列表 / 场景路由 Tab — 大面板用更透的 soft-panel */}
       <div className="tb-soft-panel rounded-2xl overflow-hidden min-w-0">
         {/* Tab0: 应用列表 & 托管 */}
-        <AgentsSubTabs tab={gwTab} onTab={setGwTab} renderApps={() => (
+        {statusError && <div role="alert" className="mb-3 text-sm text-amber-700 dark:text-amber-300">{t('reliability.statusUnknown')}: {statusError}{statusUpdated ? ` · ${t('reliability.lastUpdated')} ${new Date(statusUpdated).toLocaleTimeString()}` : ''} <button type="button" className="underline" onClick={() => refresh({ models: false })}>{t('reliability.retry')}</button></div>}
+          <AgentsSubTabs tab={gwTab} onTab={setGwTab} renderApps={() => (
             <AppManager externalRoutes={routes} availableModels={availableModels} onActivity={refresh} />
           )} renderRoutes={() => (
         <div>

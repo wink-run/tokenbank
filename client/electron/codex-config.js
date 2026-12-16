@@ -28,6 +28,32 @@ function statePath(configPath) {
 
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const q = (v) => '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+const tomlScalar = (raw) => String(raw || '').trim().replace(/^["']|["']$/g, '');
+
+function isOurCatalogValue(raw) {
+  const v = tomlScalar(raw);
+  return v === CATALOG_FILE || v.endsWith('/' + CATALOG_FILE) || v.endsWith('\\' + CATALOG_FILE);
+}
+
+/** 再次纳管时，文件里已是我们上次写的值。沿用第一次记下的用户原值。 */
+function carryPriorOwnership(state, prev) {
+  if (!prev) return;
+  if (prev.top && state.top) {
+    for (const key of Object.keys(state.top)) {
+      const before = prev.top[key];
+      if (!before) continue;
+      if (prev.appliedTop && state.top[key].oldValue !== prev.appliedTop[key]) continue;
+      state.top[key] = before.existed
+        ? { existed: true, oldValue: before.oldValue }
+        : { existed: false };
+    }
+  }
+  if (prev.section && state.section && (!prev.appliedSection || state.section.oldText?.trim() === prev.appliedSection.trim())) {
+    state.section = prev.section.existed
+      ? { existed: true, oldText: prev.section.oldText }
+      : { existed: false };
+  }
+}
 
 // ── 外科手术编辑：删掉我们旧的痕迹(记录旧值供还原) → 顶层 key 插到最前、段追加到末尾 ──
 function editCodexToml(original, topKeys, providerId, sectionLines) {
@@ -108,13 +134,27 @@ function applyCodexProvider(configPath, opts = {}) {
   ];
 
   const { text, state } = editCodexToml(original, topKeys, providerId, sectionLines);
-  fs.writeFileSync(configPath, text, 'utf8');
-
+  // 不把上次写下的 model_catalog_json / provider 当成用户原配置。
+  // 否则切回官方时会把目录引用写回去，紧接着删掉文件，Codex 以 os error 2 起不来。
+  let prev = null;
+  try { prev = JSON.parse(fs.readFileSync(statePath(configPath), 'utf8')); } catch {}
+  carryPriorOwnership(state, prev);
   ensureStateDir();
-  fs.writeFileSync(statePath(configPath), JSON.stringify({
-    configPath, existed, backup: existed ? bak : null, providerId,
-    top: state.top, section: state.section,
-  }, null, 2), 'utf8');
+  const sp = statePath(configPath);
+  let priorState = null;
+  try { priorState = fs.readFileSync(sp, 'utf8'); } catch {}
+  const nextState = JSON.stringify({
+    configPath, existed: prev ? prev.existed : existed, backup: existed ? bak : null, providerId,
+    top: state.top, section: state.section, appliedTop: topKeys, appliedSection: sectionLines.join('\n'),
+  }, null, 2);
+  try {
+    // 先写归属记录，再原子替换配置；失败时保留原配置并恢复旧归属记录。
+    atomicWrite(sp, nextState);
+    atomicWrite(configPath, text);
+  } catch (e) {
+    try { if (priorState != null) atomicWrite(sp, priorState); else fs.unlinkSync(sp); } catch {}
+    return { ok: false, error: e.message };
+  }
   return { ok: true };
 }
 
@@ -138,7 +178,7 @@ function stripCodexProviderArtifacts(configPath, providerId = 'tokenbank') {
   const provRe = new RegExp('^\\s*model_provider\\s*=\\s*["\']' + escapeRe(providerId) + '["\']\\s*$');
   let changed = false;
   for (let i = 0; i < Math.min(topEnd, lines.length); i++) {
-    if (catRe.test(lines[i]) || provRe.test(lines[i])) { lines[i] = DEL; changed = true; }
+    if ((catRe.test(lines[i]) && isOurCatalogValue(lines[i].split('=').slice(1).join('='))) || provRe.test(lines[i])) { lines[i] = DEL; changed = true; }
   }
   lines = lines.filter((l) => l !== DEL);
   // 删 [model_providers.<providerId>] 段（到下一个表头或 EOF）
@@ -147,8 +187,7 @@ function stripCodexProviderArtifacts(configPath, providerId = 'tokenbank') {
   if (s >= 0) {
     let e = s + 1;
     while (e < lines.length && !/^\s*\[/.test(lines[e])) e++;
-    lines.splice(s, e - s);
-    changed = true;
+    if (sectionIsOurProvider(lines.slice(s, e).join('\n'), providerId)) { lines.splice(s, e - s); changed = true; }
   }
   if (!changed) return false;
   while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
@@ -156,55 +195,71 @@ function stripCodexProviderArtifacts(configPath, providerId = 'tokenbank') {
   return true;
 }
 
-/** 还原：按 state 精确删除我们的顶层 key + 段、恢复旧值；失败回退整文件备份。 */
+/** 临时文件与目标同目录；写失败时原文件保持完整。 */
+function atomicWrite(file, text) {
+  const temp = `${file}.${process.pid}.tmp`;
+  try { fs.writeFileSync(temp, text, { encoding: 'utf8', mode: 0o600 }); fs.renameSync(temp, file); }
+  finally { try { fs.unlinkSync(temp); } catch {} }
+}
+
+/** 只撤回仍与本应用写入值一致的字段；保留用户后来新增或修改的内容。 */
 function revertCodexProvider(configPath) {
   const sp = statePath(configPath);
   const bak = configPath + '.tokenbank-bak';
-  let st = null;
+  let st;
   try { st = JSON.parse(fs.readFileSync(sp, 'utf8')); } catch {}
   if (!st) {
-    if (fs.existsSync(bak)) { fs.copyFileSync(bak, configPath); fs.unlinkSync(bak); return { ok: true, note: 'backup' }; }
-    // state 与备份都丢了：仍按特征串清掉 model_catalog_json / tokenbank 段，
-    // 否则配套的 removeCodexCatalog 删文件后会留下悬空引用，codex 直接崩。
+    // 无归属记录时绝不整文件覆盖，以免旧备份吞掉用户的新内容。
     const stripped = stripCodexProviderArtifacts(configPath);
     return { ok: true, note: stripped ? 'stripped' : 'no-state' };
   }
   try {
-    if (!st.existed) {
-      if (fs.existsSync(configPath)) fs.unlinkSync(configPath);
-    } else {
-      let lines = fs.readFileSync(configPath, 'utf8').split(/\r?\n/);
-      const DEL = '\0DEL\0';
-      const firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
-      const topEnd = firstTable < 0 ? lines.length : firstTable;
-      // 删我们加的顶层 key(顶层区域内)
-      for (const key of Object.keys(st.top || {})) {
-        const re = new RegExp('^\\s*' + escapeRe(key) + '\\s*=');
-        for (let i = 0; i < Math.min(topEnd, lines.length); i++) if (lines[i] != null && re.test(lines[i])) lines[i] = DEL;
+    let lines = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8').split(/\r?\n/) : [];
+    const firstTable = lines.findIndex(l => /^\s*\[/.test(l));
+    const topEnd = firstTable < 0 ? lines.length : firstTable;
+    const restore = [];
+    const providerId = st.providerId || 'tokenbank';
+    for (const [key, rec] of Object.entries(st.top || {})) {
+      const re = new RegExp('^\\s*' + escapeRe(key) + '\\s*=\\s*(.*)$');
+      let owned = false;
+      for (let i = 0; i < topEnd; i++) {
+        const m = lines[i]?.match(re);
+        if (!m) continue;
+        const value = m[1].trim();
+        const matches = st.appliedTop && key in st.appliedTop
+          ? value === st.appliedTop[key]
+          : key === 'model_provider' ? tomlScalar(value) === providerId
+            : key === 'model_catalog_json' && isOurCatalogValue(value);
+        if (matches) { lines[i] = null; owned = true; }
       }
-      lines = lines.filter((l) => l !== DEL);
-      // 删我们的段
-      const secHeadRe = new RegExp('^\\s*\\[model_providers\\.' + escapeRe(st.providerId) + '\\]\\s*$');
-      const s = lines.findIndex((l) => secHeadRe.test(l));
-      if (s >= 0) { let e = s + 1; while (e < lines.length && !/^\s*\[/.test(lines[e])) e++; lines.splice(s, e - s); }
-      // 恢复旧的顶层 key / 旧段(纳管前若本就存在)
-      const restore = [];
-      for (const [key, rec] of Object.entries(st.top || {})) if (rec.existed) restore.push(`${key} = ${rec.oldValue}`);
-      let tail = [];
-      if (st.section && st.section.existed) tail = ['', ...st.section.oldText.split('\n')];
-      while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
-      const out = [...restore, ...lines, ...tail].join('\n') + '\n';
-      fs.writeFileSync(configPath, out, 'utf8');
+      if (owned && rec.existed && !(key === 'model_catalog_json' && isOurCatalogValue(rec.oldValue))
+        && !(key === 'model_provider' && tomlScalar(rec.oldValue) === providerId)) restore.push(`${key} = ${rec.oldValue}`);
     }
+    lines = lines.filter(l => l != null);
+    const secRe = new RegExp('^\\s*\\[model_providers\\.' + escapeRe(providerId) + '\\]\\s*$');
+    const start = lines.findIndex(l => secRe.test(l));
+    let restoreSection = [];
+    if (start >= 0) {
+      let end = start + 1;
+      while (end < lines.length && !/^\s*\[/.test(lines[end])) end++;
+      const current = lines.slice(start, end).join('\n').trim();
+      const ours = st.appliedSection ? current === st.appliedSection.trim() : sectionIsOurProvider(current, providerId);
+      if (ours) {
+        lines.splice(start, end - start);
+        if (st.section?.existed && !sectionIsOurProvider(st.section.oldText, providerId)) restoreSection = ['', st.section.oldText];
+      }
+    }
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    const text = [...restore, ...lines, ...restoreSection].join('\n').trim();
+    // 自建文件也只有在清理后确实为空时才删除。
+    if (!st.existed && !text) { if (fs.existsSync(configPath)) fs.unlinkSync(configPath); }
+    else atomicWrite(configPath, text + '\n');
     if (fs.existsSync(bak)) fs.unlinkSync(bak);
     fs.unlinkSync(sp);
     return { ok: true };
   } catch (e) {
-    try {
-      if (fs.existsSync(bak)) { fs.copyFileSync(bak, configPath); fs.unlinkSync(bak); }
-      if (fs.existsSync(sp)) fs.unlinkSync(sp);
-      return { ok: true, note: 'fallback-backup' };
-    } catch (e2) { return { ok: false, error: e2.message }; }
+    // 保留备份和归属记录，供重试；不以旧备份覆盖用户的当前内容。
+    return { ok: false, error: e.message };
   }
 }
 
@@ -283,6 +338,37 @@ function writeCodexCatalog(codexHome, models, fileName = CATALOG_FILE, providers
 
 function removeCodexCatalog(codexHome, fileName = CATALOG_FILE) {
   try { const f = path.join(codexHome, fileName); if (fs.existsSync(f)) fs.unlinkSync(f); } catch {}
+}
+
+/** 我们的 provider 段（base_url 指向本机网关）。用户自己的同名段没有这组标记，还原时保留。 */
+function sectionIsOurProvider(oldText, providerId) {
+  const text = String(oldText || '');
+  const head = (text.split('\n')[0] || '');
+  const headRe = new RegExp('^\\s*\\[model_providers\\.' + escapeRe(providerId) + '\\]\\s*$');
+  if (!headRe.test(head)) return false;
+  return /experimental_bearer_token\s*=/.test(text) || /127\.0\.0\.1:11430/.test(text);
+}
+
+/**
+ * 删掉指向本模块目录文件的 model_catalog_json。
+ * 必须在 removeCodexCatalog 之后再调一次：还原若把引用写回去，文件已经不在，Codex 重载配置会 os error 2。
+ */
+function dropOurCatalogRef(configPath) {
+  let text;
+  try { text = fs.readFileSync(configPath, 'utf8'); } catch { return false; }
+  const lines = text.split(/\r?\n/);
+  const firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
+  const topEnd = firstTable < 0 ? lines.length : firstTable;
+  let changed = false;
+  for (let i = 0; i < Math.min(topEnd, lines.length); i++) {
+    const m = lines[i] != null && lines[i].match(/^\s*model_catalog_json\s*=\s*(.*)$/);
+    if (m && isOurCatalogValue(m[1])) { lines[i] = null; changed = true; }
+  }
+  if (!changed) return false;
+  const out = lines.filter((l) => l != null);
+  while (out.length && out[out.length - 1].trim() === '') out.pop();
+  fs.writeFileSync(configPath, out.join('\n') + '\n', 'utf8');
+  return true;
 }
 
 // ── 会话 provider 归一（让纳管态/直连态都看到全部会话）──
@@ -399,6 +485,7 @@ module.exports = {
   revertCodexProvider,
   writeCodexCatalog,
   removeCodexCatalog,
+  dropOurCatalogRef,
   retagSessionsProvider,
   retagThreadsProvider,
   syncCodexSessionProvider,

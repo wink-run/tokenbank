@@ -937,6 +937,10 @@ export default function Debug() {
   const [promptList,     setPromptList]    = useState([]);
 
   // Agent 模式状态
+  const [restoredNotice, setRestoredNotice] = useState(false);
+  const pendingAgentEntry = useRef(null);
+  const [agentsError, setAgentsError] = useState('');
+  const agentLoadGeneration = useRef(0);
   const [agents, setAgents] = useState(() => getCachedAgentsList() || []);
   const [selectedAgent, setSelectedAgent] = useState(null);
   // 聚合入口用哪条智能体路由（网关页「路由」里配）；记在本机
@@ -1020,7 +1024,13 @@ export default function Debug() {
     if (onlyAgent) {
       const wantId = location.state.agentId;
       const hit = (agentsRef.current || []).find(a => a.id === wantId);
-      if (hit) switchAgent(hit); else setStoreSelectedAgentId(wantId);
+      if (hit) {
+        pendingAgentEntry.current = null;
+        switchAgent(hit, { newSession: !!location.state.newSession, resumeSession: !!location.state.resumeSession });
+      } else {
+        pendingAgentEntry.current = { id: wantId, newSession: !!location.state.newSession, resumeSession: !!location.state.resumeSession };
+        setStoreSelectedAgentId(wantId);
+      }
       setMode('agent');
       navigate(location.pathname, { replace: true, state: null });
       return;
@@ -1587,7 +1597,7 @@ export default function Debug() {
     const sess = getStoreSession(syncKey);
     if (sess.currentUserPrompt || sess.taskSteps?.length || sess.executing || sess.conversationTurns?.length) return;
     // 「新会话」后切换窗口/标签，不回填任何历史（含旧派发）
-    if (sess.skipHistoryRecover && Date.now() - sess.skipHistoryRecover < 120_000) return;
+    if (sess.skipHistoryRecover) return;
 
     try {
       const local = findAgentSessionForContinue(syncKey, {
@@ -1618,6 +1628,7 @@ export default function Debug() {
           delegations: {},
         });
         syncSessionToStateRef.current?.(syncKey);
+        setRestoredNotice(true);
         return;
       }
 
@@ -1631,8 +1642,11 @@ export default function Debug() {
       // 列表只有摘要，步骤得再取这一条
       const full = await window.electronAPI.agent.getTaskStatus(recent.id);
       if (!full?.success || !full.status) return;
+      const current = getStoreSession(syncKey);
+      if (current.sessionInstanceId !== sess.sessionInstanceId || current.skipHistoryRecover) return;
       mergeTaskIntoStore(full.status);
       syncSessionToStateRef.current?.(syncKey);
+      setRestoredNotice(true);
     } catch (err) {
       console.warn('[Debug] recoverSessionHistory failed:', err);
     }
@@ -1649,6 +1663,13 @@ export default function Debug() {
         setMainAgentId(fallback);
         saveMainAgentId(fallback);
       }
+    }
+    const pendingEntry = pendingAgentEntry.current;
+    const pendingAgent = pendingEntry && allAgents.find(a => a.id === pendingEntry.id);
+    if (pendingAgent) {
+      pendingAgentEntry.current = null;
+      switchAgent(pendingAgent, pendingEntry);
+      return;
     }
     const savedId = getStoreSelectedAgentId();
     if (savedId && allAgents.some(a => a.id === savedId)) {
@@ -1927,7 +1948,7 @@ export default function Debug() {
   }, [agents, executing, runningRev]);
 
   // 切换 Agent 标签时保存/恢复会话状态
-  function switchAgent(agent) {
+  function switchAgent(agent, { newSession = false, resumeSession = false } = {}) {
     const prevKey = agentSessionKey(selectedAgent);
     persistCurrentSessionHistory(prevKey);
     patchStoreSession(prevKey, {
@@ -1943,6 +1964,19 @@ export default function Debug() {
     });
 
     const key = agentSessionKey(agent);
+    const snapshot = getStoreSession(key);
+    if (newSession && !snapshot.executing) {
+      persistCurrentSessionHistory(key);
+      const keepDir = snapshot.sessionWorkingDir;
+      clearSessionTaskState(key);
+      if (keepDir) patchStoreSession(key, { sessionWorkingDir: keepDir });
+    }
+    if (resumeSession && !snapshot.executing) patchStoreSession(key, { skipHistoryRecover: 0 });
+    setRestoredNotice((!newSession || snapshot.executing) && !!(snapshot.conversationTurns?.length || snapshot.currentUserPrompt || snapshot.taskResult));
+    try {
+      const recent = JSON.parse(localStorage.getItem('tokenbank.recentAgents') || '[]');
+      if (agent?.id) localStorage.setItem('tokenbank.recentAgents', JSON.stringify([agent.id, ...recent.filter(id => id !== agent.id)].slice(0, 5)));
+    } catch {}
     setStoreSelectedAgentId(agent?.id ?? null);
     selectedAgentRef.current = agent;
     setSelectedAgent(agent);
@@ -2411,8 +2445,16 @@ export default function Debug() {
       setLoadingAgents(true);
     }
 
+    const generation = ++agentLoadGeneration.current;
+    let timeout;
     try {
-      const result = await window.electronAPI.agent.list({ force });
+      const result = await Promise.race([
+        window.electronAPI.agent.list({ force }),
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error(t('reliability.agentTimeout'))), 15000); }),
+      ]);
+      if (generation !== agentLoadGeneration.current) return;
+      if (!result.success) throw new Error(result.error || t('reliability.partialFailure'));
+      setAgentsError('');
       if (result.success) {
         const list = result.agents || [];
         setCachedAgentsList(list);
@@ -2425,9 +2467,11 @@ export default function Debug() {
         });
       }
     } catch (error) {
+      if (generation === agentLoadGeneration.current) setAgentsError(error.message);
       console.error('Failed to load agents:', error);
     } finally {
-      setLoadingAgents(false);
+      clearTimeout(timeout);
+      if (generation === agentLoadGeneration.current) setLoadingAgents(false);
     }
   }
 
@@ -2999,6 +3043,7 @@ export default function Debug() {
 
   /** 清空当前标签页对话，便于开启新任务（目录继承当前会话，类似 Cursor 同工程开新 chat） */
   function startNewAgentSession() {
+    setRestoredNotice(false);
     const execKey = agentSessionKey(selectedAgent);
     const keepDir = normalizeWorkingDir(
       getStoreSession(execKey).sessionWorkingDir || agentWorkingDir || loadAgentWorkingDir(),
@@ -3553,7 +3598,7 @@ export default function Debug() {
                       </select>
                     </label>
                   )}
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate" title={dir || undefined}>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate" title={`${selectedAgent?.name || ''} · ${selectedAgent?.mesh?.device?.label || t('reliability.local')} · ${dir || ''}`}>
                     {isCommunityPlaygroundAgent(selectedAgent) ? t('debug.header.remote')
                       : isRemotePlaygroundAgent(selectedAgent) ? t('debug.header.external')
                       : selectedAgent?.mesh ? t('mesh.runsOnDevice', { name: selectedAgent.mesh.device.label })
@@ -3663,6 +3708,8 @@ export default function Debug() {
 
       </div>
 
+      {mode === 'agent' && restoredNotice && <div role="status" className="px-4 py-2 text-sm bg-blue-50 text-blue-900 dark:bg-blue-950 dark:text-blue-100 flex flex-wrap items-center gap-3">{t('reliability.restored')}<button type="button" className="underline" onClick={startNewAgentSession}>{t('reliability.newTask')}</button><button type="button" className="ml-auto" onClick={() => setRestoredNotice(false)} aria-label={t('gateway.common.close')}>×</button></div>}
+      {agentsError && <div role="alert" className="px-4 py-2 text-sm text-amber-700 dark:text-amber-300">{t('reliability.partialFailure')}: {agentsError} <button className="underline" onClick={() => loadAgents({ force: true })}>{t('reliability.retry')}</button></div>}
       {/* ── 主体：Agent 模式下左侧智能体列表 + 右侧对话 ── */}
       <div className="tb-debug-body flex flex-nowrap flex-1 min-h-0 min-w-0">
         {(
@@ -3814,7 +3861,7 @@ export default function Debug() {
                   <div className="flex-1" />
                 ) : (
                   <div className="flex-1 flex items-center justify-center text-center text-zinc-400 dark:text-zinc-500">
-                    <p className="text-[14px] leading-normal">{t('debug.agent.noAgents')}</p>
+                    <p className="text-[14px] leading-normal">{t(loadingAgents ? 'reliability.sourceLoading' : 'debug.agent.noAgents')}</p>
                   </div>
                 )
               ) : !conversationTurns.length && !currentUserPrompt && !currentUserImages.length && !taskSteps.length && !executing ? (

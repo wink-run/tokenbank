@@ -213,3 +213,12 @@ test('workingDirBasename 取路径末段', () => {
   assert.equal(S.workingDirBasename('C:\\proj\\foo\\'), 'foo');
   assert.equal(S.workingDirBasename(''), '');
 });
+
+ test('空白新会话不会在两分钟后自动接回已完成派发', () => {
+  const key = 'assistant:blank-after-idle';
+  S.clearSessionTaskState(key);
+  S.patchStoreSession(key, { skipHistoryRecover: Date.now() - 600_000 });
+  assert.equal(S.isFreshAgentSession(S.getStoreSession(key)), true);
+  S.patchStoreSession(key, { skipHistoryRecover: 0 });
+  assert.equal(S.isFreshAgentSession(S.getStoreSession(key)), false);
+});

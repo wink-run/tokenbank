@@ -627,8 +627,9 @@ export default function Dashboard() {
   const p2pCalls   = v?.tiers?.p2p   ?? 0;
   const paidCalls  = v?.tiers?.paid  ?? 0;
   const tierSum    = freeCalls + p2pCalls + paidCalls;
-  const hasTiers   = tierSum > 0;   // 云端某台没给分层时不要显示成 0%
-  const freeRatio  = hasTiers ? Math.round(freeCalls / tierSum * 100) : 0;
+  const unknownCalls = Math.max(0, totalCalls - tierSum);
+  const hasTiers   = tierSum > 0 || unknownCalls > 0;   // 云端某台没给分层时不要显示成 0%
+  const freeRatio  = hasTiers ? Math.round(freeCalls / Math.max(totalCalls, tierSum, 1) * 100) : 0;
 
   const trendMode = range === 'today' ? 'hourly' : 'daily';
   const trendDays = RANGE_DAYS[range];
@@ -787,7 +788,7 @@ export default function Dashboard() {
             label: t('dashboard.freeHitRate'),
             value: hasTiers ? `${freeRatio}%` : '—',
             valueCls: hasTiers ? 'text-green-600 dark:text-green-400' : 'text-zinc-400',
-            hint: hasTiers ? t('dashboard.freeHitHint', { free: freeCalls, p2p: p2pCalls, paid: paidCalls }) : t('dashboard.noTiers'),
+            hint: hasTiers ? t('dashboard.freeHitHint', { free: freeCalls, p2p: p2pCalls, paid: paidCalls }) + (unknownCalls ? ` · ${t('reliability.unknownTier')} ${unknownCalls}` : '') : t('dashboard.noTiers'),
           },
           ...(comp?.count > 0 ? [{
             label: t('profile.compression.saved'),
@@ -815,25 +816,26 @@ export default function Dashboard() {
         </button>
       )}
 
+      <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">{t('reliability.costCoverage')}{tierSum > totalCalls ? ` ${t('reliability.tierMismatch')}` : ''}</p>
       {/* 请求去向 + 趋势：没有分层数据就不画去向；趋势只有这台电脑的数据时放到下面「这台电脑的明细」 */}
       {(hasTiers || !trendFromLocal) && (
       <div className={`grid grid-cols-1 gap-4 [&>*]:min-w-0 ${hasTiers && !trendFromLocal ? 'md:grid-cols-5' : ''}`}>
         {hasTiers && <div className={`${!trendFromLocal ? 'md:col-span-2' : ''} tb-soft-card rounded-2xl p-5 flex flex-col gap-4`}>
           <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('dashboard.requestMix')}</div>
           {(() => {
-            const parts = [['free', freeCalls, 'bg-sky-300'], ['p2p', p2pCalls, 'bg-amber-500'], ['paid', paidCalls, 'bg-blue-900 dark:bg-blue-700']];
+            const parts = [['free', freeCalls, 'bg-sky-300'], ['p2p', p2pCalls, 'bg-amber-500'], ['paid', paidCalls, 'bg-blue-900 dark:bg-blue-700'], ['unknown', unknownCalls, 'bg-zinc-400']];
             const sum = parts.reduce((n, [, v]) => n + v, 0);
             return (
               <div className="space-y-2.5">
                 <div className="flex h-5 w-full overflow-hidden rounded-md bg-zinc-100 dark:bg-zinc-800" role="img"
-                  aria-label={parts.map(([k, v]) => `${t(`dashboard.tier.${k}`)} ${sum ? Math.round(v / sum * 100) : 0}%`).join('，')}>
+                  aria-label={parts.map(([k, v]) => `${(k === 'unknown' ? t('reliability.unknownTier') : t(`dashboard.tier.${k}`))} ${sum ? Math.round(v / sum * 100) : 0}%`).join('，')}>
                   {sum > 0 && parts.map(([k, v, c]) => v > 0 && <span key={k} className={c} style={{ width: `${(v / sum) * 100}%` }} />)}
                 </div>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-600 dark:text-zinc-300">
                   {parts.map(([k, v, c]) => (
                     <span key={k} className="inline-flex items-center gap-1.5">
                       <span className={`w-2.5 h-2.5 rounded-sm ${c}`} aria-hidden />
-                      {t(`dashboard.tier.${k}`)} {sum ? Math.round(v / sum * 100) : 0}%
+                      {(k === 'unknown' ? t('reliability.unknownTier') : t(`dashboard.tier.${k}`))} {sum ? Math.round(v / sum * 100) : 0}%
                       <span className="text-zinc-400 tabular-nums">{v.toLocaleString()}</span>
                     </span>
                   ))}

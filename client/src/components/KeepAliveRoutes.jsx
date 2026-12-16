@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { matchPath, Navigate, useLocation } from 'react-router-dom';
+import { PageActivity } from '../hooks/usePageActivity';
 import GuestPreview from './GuestPreview';
 
 /** 按路由配置校验登录/游客权限（仅当前激活页可触发 Navigate，避免缓存页连环重定向） */
@@ -47,6 +48,7 @@ function matchRouteParams(cfg, pathname) {
  */
 export default function KeepAliveRoutes({ configs, user, guest }) {
   const location = useLocation();
+  const parentActive = useContext(PageActivity);
   const [visitedKeys, setVisitedKeys] = useState([]);
 
   const activeConfig = useMemo(
@@ -96,7 +98,7 @@ export default function KeepAliveRoutes({ configs, user, guest }) {
             aria-hidden={!isActive}
           >
             <PageGate config={cfg} user={user} guest={guest} active={isActive}>
-              <Component routePath={key} routeParams={routeParams} />
+              <PageActivity.Provider value={parentActive && isActive}><Component routePath={key} routeParams={routeParams} /></PageActivity.Provider>
             </PageGate>
           </div>
         );

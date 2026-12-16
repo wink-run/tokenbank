@@ -66,65 +66,106 @@ async function readAll(resp) {
 }
 
 /** 原样（或经 transform 逐块改写）写回给本机调用方 */
+function waitDrain(res) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => { clearTimeout(timer); res.off('drain', done); res.off('close', closed); res.off('error', failed); };
+    const done = () => { cleanup(); resolve(); };
+    const closed = () => failed(new Error('调用方已断开'));
+    const failed = (e) => { cleanup(); reject(e); };
+    const timer = setTimeout(() => failed(new Error('调用方读取超时')), 120000);
+    timer.unref?.();
+    res.once('drain', done); res.once('close', closed); res.once('error', failed);
+    if (res.destroyed) closed();
+  });
+}
+
 async function pipeTo(resp, res, transform) {
   const headers = responseHeaders(resp.headers);
   if (transform) delete headers['content-length'];
-  if (!res.headersSent) res.writeHead(resp.status, headers);
+  const closed = () => { if (!res.writableEnded) resp.cancel?.(); };
+  res.once?.('close', closed);
   try {
+    if (!res.headersSent) res.writeHead(resp.status, headers);
     for await (const c of resp.chunks) {
+      if (res.destroyed) throw new Error('调用方已断开');
       const out = transform ? transform(c) : c;
-      if (out && out.length) res.write(out);
+      if (out?.length && res.write(out) === false) await waitDrain(res);
     }
-    if (transform && transform.flush) {
+    if (transform?.flush) {
       const tail = transform.flush();
-      if (tail && tail.length) res.write(tail);
+      if (tail?.length && res.write(tail) === false) await waitDrain(res);
     }
-  } finally {
     res.end();
+  } catch (e) {
+    resp.cancel?.();
+    // 已发出响应头的残缺流不能以正常结束伪装成成功。
+    if (res.headersSent) res.destroy?.();
+    throw e;
+  } finally {
+    res.off?.('close', closed);
   }
 }
 
-/**
- * 经设备通道发一次 HTTP 请求，等对端回 http_head，响应体逐块到达。
- * 本人设备之间（node.proxy）和雇佣（hire.proxy）用的是同一套：区别只在消息怎么封装、发给谁。
- * @param {Map} pending req_id → 等响应的条目（收到响应消息时交给 deliverResponse）
- * @param {{ peer: string, reqId: string, send: (obj) => Promise, req: { method, path, headers, body }, timeoutMs: number, label: string }} p
- * @returns {Promise<{ status, headers, chunks: AsyncIterable<Buffer> }>}
- */
-function openRequest(pending, { peer, reqId, send, req, timeoutMs, label }) {
+/** HTTP 首包与响应体分别计时；取消只终止传输，不重新派发任务。 */
+function openRequest(pending, { peer, reqId, send, req, timeoutMs, label, idleTimeoutMs = 120000, maxBufferedBytes = 16 * 1024 * 1024 }) {
   const queue = [];
+  let bufferedBytes = 0;
   let wake = null;
   let ended = false;
   let failure = null;
+  let headed = false;
+  let timer;
   const notify = () => { const w = wake; wake = null; w?.(); };
+  const cancelRemote = () => { Promise.resolve().then(() => send({ type: 'cancel', req_id: reqId })).catch(() => {}); };
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { pending.delete(reqId); reject(Object.assign(new Error(`${label} 没有响应`), { status: 504 })); }, timeoutMs);
-    timer.unref?.();
+    const cleanup = () => { clearTimeout(timer); pending.delete(reqId); };
+    const fail = (e) => {
+      if (ended || failure) return;
+      failure = e; queue.length = 0; bufferedBytes = 0;
+      cleanup(); reject(e); notify(); cancelRemote();
+    };
+    const arm = (ms) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fail(Object.assign(new Error(`${label} ${headed ? '响应中断' : '没有响应'}`), { status: 504 })), ms);
+      timer.unref?.();
+    };
     const entry = {
       device: peer,
       head: (status, headers) => {
-        clearTimeout(timer);
-        resolve({
-          status, headers,
+        if (headed || ended || failure) return;
+        headed = true; arm(idleTimeoutMs);
+        resolve({ status, headers,
+          cancel: () => fail(Object.assign(new Error('设备请求已取消'), { status: 499 })),
           chunks: (async function* gen() {
-            for (;;) {
-              if (queue.length) { yield queue.shift(); continue; }
-              if (failure) throw failure;
-              if (ended) return;
-              await new Promise((r) => { wake = r; });
+            try {
+              for (;;) {
+                if (failure) throw failure;
+                if (queue.length) { const c = queue.shift(); bufferedBytes -= c.length; yield c; continue; }
+                if (ended) return;
+                await new Promise((r) => { wake = r; });
+              }
+            } finally {
+              if (!ended && !failure) fail(new Error('调用方停止读取设备响应'));
             }
           }()),
         });
       },
-      push: (buf) => { queue.push(buf); notify(); },
-      end: () => { ended = true; pending.delete(reqId); notify(); },
-      fail: (e) => { failure = e; pending.delete(reqId); clearTimeout(timer); reject(e); notify(); },
+      push: (buf) => {
+        if (ended || failure) return;
+        if (!headed) return fail(new Error('设备响应缺少响应头'));
+        bufferedBytes += buf.length;
+        if (bufferedBytes > maxBufferedBytes) return fail(Object.assign(new Error('设备响应积压过多，请重试查询结果'), { status: 502 }));
+        queue.push(buf); arm(idleTimeoutMs); notify();
+      },
+      end: () => { if (ended || failure) return; ended = true; cleanup(); notify(); if (!headed) reject(new Error('设备响应提前结束')); },
+      fail,
     };
     pending.set(reqId, entry);
+    arm(timeoutMs || 120000);
     const body = req.body ? Buffer.from(req.body) : Buffer.alloc(0);
-    Promise.resolve(send({
+    Promise.resolve().then(() => send({
       type: 'http_request', req_id: reqId, method: req.method, path: req.path, headers: req.headers || {}, body: body.toString('base64url'),
-    })).catch((e) => entry.fail(e));
+    })).catch(fail);
   });
 }
 
@@ -151,13 +192,18 @@ function deliverResponse(pending, peer, m) {
 function serveRequest(serving, { peer, m, send, ctx }) {
   const key = `${peer}:${m.req_id}`;
   const reply = (obj) => send({ ...obj, req_id: m.req_id });
-  const handle = serveLocal({ method: m.method, path: m.path, headers: m.headers, body: Buffer.from(String(m.body || ''), 'base64url') }, ctx, {
-    head: (status, headers) => { reply({ type: 'http_head', status, headers }).catch(() => handle.cancel()); },
+  // 同一传输包重复到达时不再次提交本地任务。
+  if (serving.has(key)) return serving.get(key);
+  let finished = false;
+  const finish = () => { finished = true; serving.delete(key); };
+  let handle;
+  handle = serveLocal({ method: m.method, path: m.path, headers: m.headers, body: Buffer.from(String(m.body || ''), 'base64url') }, ctx, {
+    head: (status, headers) => { reply({ type: 'http_head', status, headers }).catch(() => { finish(); handle?.cancel(); }); },
     chunk: (buf) => reply({ type: 'chunk', d: Buffer.from(buf).toString('base64url') }),
-    done: () => { serving.delete(key); reply({ type: 'done' }).catch(() => {}); },
-    error: (message) => { serving.delete(key); reply({ type: 'error', message }).catch(() => {}); },
+    done: () => { finish(); reply({ type: 'done' }).catch(() => {}); },
+    error: (message) => { finish(); reply({ type: 'error', message }).catch(() => {}); },
   });
-  serving.set(key, handle);
+  if (!finished) serving.set(key, { cancel() { finish(); handle.cancel(); } });
   return handle;
 }
 
@@ -193,6 +239,8 @@ function serveLocal(req, ctx, out) {
   }
   const headers = inboundHeaders(req.headers, ctx);
   headers['content-length'] = String(body.length);
+  let completed = false;
+  const finish = (error) => { if (completed) return; completed = true; error ? out.error(error) : out.done(); };
   const r = http.request({ host: '127.0.0.1', port: ctx.gatewayPort, method: req.method, path: req.path, headers }, (res) => {
     if (agentPost) ctx.log?.(`[mesh] 本机网关应答 HTTP ${res.statusCode}（来自 ${ctx.fromDeviceId} 的智能体任务）`);
     out.head(res.statusCode, responseHeaders(res.headers));
@@ -201,15 +249,18 @@ function serveLocal(req, ctx, out) {
       res.pause();
       chain = chain.then(() => out.chunk(c)).then(() => res.resume(), () => res.destroy());
     });
-    res.on('end', () => { chain.then(() => out.done(), () => {}); });
-    res.on('error', (e) => { chain.then(() => out.error(e.message), () => {}); });
+    res.on('end', () => { chain.then(() => finish(), (e) => finish(e.message)); });
+    res.on('error', (e) => finish(e.message));
+    res.on('aborted', () => finish('本机网关响应中断'));
+    res.on('close', () => { if (!res.complete) finish('本机网关响应未完成'); });
   });
   r.on('error', (e) => {
     if (agentPost) ctx.log?.(`[mesh] 转给本机网关失败（来自 ${ctx.fromDeviceId}）：${e.message}`);
-    out.error(`本机网关不可用：${e.message}`);
+    finish(`本机网关不可用：${e.message}`);
   });
+  r.setTimeout(ctx.idleTimeoutMs || 120000, () => r.destroy(new Error('本机网关响应超时')));
   r.end(body);
-  return { cancel() { try { r.destroy(); } catch { /* 已结束 */ } } };
+  return { cancel() { completed = true; try { r.destroy(); } catch { /* 已结束 */ } } };
 }
 
 module.exports = { readAll, pipeTo, serveLocal, openRequest, deliverResponse, serveRequest, isAllowed, inboundHeaders, responseHeaders, ALLOWED, MAX_REQUEST_BODY };

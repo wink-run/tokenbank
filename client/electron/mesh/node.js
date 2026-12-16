@@ -1293,9 +1293,13 @@ class MeshNode extends EventEmitter {
     const route = this._route(id);
     if (!route) throw Object.assign(new Error(`${this._label(id)} 离线`), { status: 404 });
     s.n += 1;
-    route.send({ t: 'box', sid: s.sid, ...keys.seal(s.send, s.n, obj) });
+    if (route.send({ t: 'box', sid: s.sid, ...keys.seal(s.send, s.n, obj) }) === false) throw new Error('设备连接已断开');
     // 对方读得慢：等缓冲降下来再发，免得内存堆积
-    while (route.buffered() > HIGH_WATER) await new Promise((r) => setTimeout(r, 20));
+    const deadline = Date.now() + 30000;
+    while (route.buffered() > HIGH_WATER) {
+      if (this.stopped || route.link?.closed || Date.now() > deadline) throw new Error('设备传输阻塞，请查询任务状态');
+      await new Promise((r) => setTimeout(r, 20));
+    }
   }
 
   async _dispatch(from, m) {
@@ -1517,6 +1521,7 @@ class MeshNode extends EventEmitter {
       if (!d.online) { d.online = true; d.lastSeen = Date.now(); }
       this.directory.setPath(id, path);
     } else if (d.online) {
+      for (const p of this.pending.values()) if (p.device === id) p.fail(Object.assign(new Error(`${this._label(id)} 连接已断开，请确认远端任务状态`), { status: 502 }));
       this.directory.markOffline(id);
       this.log(`[mesh] ${deviceLabel(d)} 断开`);
       this.emit('peer-offline', { device_id: id });
@@ -1572,6 +1577,7 @@ class MeshNode extends EventEmitter {
         this.sessions.delete(id);
         this.links.get(id)?.close();
         try { this.inbound.get(id)?.ws.close(4003, 'revoked'); } catch { /* 已断 */ }
+        for (const p of this.pending.values()) if (p.device === id) p.fail(Object.assign(new Error(`${this._label(id)} 连接已断开，请确认远端任务状态`), { status: 502 }));
         this.directory.markOffline(id);
       }
     }

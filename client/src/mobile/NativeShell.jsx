@@ -6,6 +6,7 @@ import { LangProvider, useLang } from '../store/lang';
 import TabBarView, { TAB_ICONS } from './TabBarView';
 import BackendSettings, { useAccountToken } from './BackendSettings';
 import { getBackendUrl, probeBackend, reloadApp } from '../platform/native';
+import { PageActivity } from '../hooks/usePageActivity';
 import { initAppLinks } from './appLinks';
 
 const MarketApp = lazy(() => import('./MarketApp'));
@@ -173,11 +174,11 @@ export default function NativeShell({ App = null }) {
     <div className="h-full flex flex-col">
       <div className="tb-native-market flex-1 min-h-0" style={hide(tab !== 'work')}>
         <Suspense fallback={null}>
-          <MarketApp tab={tab === 'work' ? null : tab} onPushed={setPushed} />
+          <PageActivity.Provider value={tab !== 'work'}><MarketApp tab={tab === 'work' ? null : tab} onPushed={setPushed} /></PageActivity.Provider>
         </Suspense>
       </div>
       <div className="tb-native-work flex-1 min-h-0" style={hide(tab === 'work')}>
-        {App ? <App /> : <LangProvider><WorkGuide /></LangProvider>}
+        <PageActivity.Provider value={tab === 'work'}>{App ? <App /> : <LangProvider><WorkGuide /></LangProvider>}</PageActivity.Provider>
       </div>
       {!hideBar && <LangProvider><Bar tab={tab} onSelect={setTab} /></LangProvider>}
       {App && (

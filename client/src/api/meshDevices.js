@@ -2,6 +2,7 @@
 // 设备网络：本人名下各台设备上有什么（应用、专业智能体、模型源），给各页的「所在设备」列用。
 // 数据来自本机网关 GET /v1/devices；本机设置（接活、开放模型、工作区）也经本机网关改。
 import { useCallback, useEffect, useState } from 'react';
+import { usePageActive } from '../hooks/usePageActivity';
 import { getGateway, getLocalConfig } from './adapter';
 import { resolveLocalGatewayBase } from './gatewayModels';
 
@@ -51,8 +52,8 @@ export async function fetchDevices() {
       addressBookReady: json?.address_book_ready !== false,
       unreached: Array.isArray(json?.unreached) ? json.unreached : [],
     };
-  } catch {
-    return { enabled: false, ready: false, error: '', devices: [], relay: null, official: null, addressBook: null, addressBookDevices: null, addressBookReady: true, unreached: [] };
+  } catch (e) {
+    throw new Error(e.message || '设备状态查询失败');
   }
 }
 
@@ -67,11 +68,16 @@ function load(force = false) {
   if (!force && Date.now() - loadedAt < 5000) return Promise.resolve(cache);
   if (inflight) return inflight;
   inflight = fetchDevices().then((v) => {
-    cache = { ...v, loaded: true };
+    cache = { ...v, loaded: true, lastUpdated: Date.now(), stale: false };
     loadedAt = Date.now();
+    return cache;
+  }).catch((e) => {
+    cache = { ...cache, loaded: true, stale: true, error: e.message };
+    loadedAt = Date.now();
+    return cache;
+  }).finally(() => {
     inflight = null;
     listeners.forEach((fn) => fn(cache));
-    return cache;
   });
   return inflight;
 }
@@ -80,22 +86,35 @@ function load(force = false) {
  * 我的设备。没开设备网络时 enabled=false，各页不显示「所在设备」。
  * @returns {{ enabled: boolean, devices: object[], self: object|null, others: object[], relay: object|null, refresh: () => Promise }}
  */
+const subscriptions = new Map();
+let refreshTimer;
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  if (!subscriptions.size) return;
+  refreshTimer = setTimeout(async () => { await load(true); scheduleRefresh(); }, Math.min(...subscriptions.values()));
+}
+
 export function useMeshDevices({ intervalMs = 10000 } = {}) {
+  const active = usePageActive();
   const [state, setState] = useState(cache);
   useEffect(() => {
+    if (!active) return undefined;
     let alive = true;
     const fn = (v) => { if (alive) setState(v); };
     listeners.add(fn);
     load().then(fn);
-    const timer = setInterval(() => load(true), intervalMs);
-    return () => { alive = false; listeners.delete(fn); clearInterval(timer); };
-  }, [intervalMs]);
+    subscriptions.set(fn, Math.max(1000, intervalMs));
+    scheduleRefresh();
+    return () => { alive = false; listeners.delete(fn); subscriptions.delete(fn); scheduleRefresh(); };
+  }, [intervalMs, active]);
   const refresh = useCallback(() => load(true), []);
   const devices = state.devices || [];
   return {
     enabled: !!state.enabled,
     ready: state.ready !== false,
     error: state.error || '',
+    stale: !!state.stale,
+    lastUpdated: state.lastUpdated || null,
     devices,
     self: devices.find((d) => d.self) || null,
     others: devices.filter((d) => !d.self),

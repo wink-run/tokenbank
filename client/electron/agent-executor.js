@@ -656,6 +656,15 @@ class AgentExecutor extends EventEmitter {
     return localStats.requireDb(STATS_DIR);
   }
 
+  /** 与任务记录同时落盘的重试标识：重启后回放同一任务，而非重新执行。 */
+  findHttpRequest(key) {
+    const row = this._getDb().prepare(`SELECT id, context FROM agent_tasks
+      WHERE json_extract(context, '$.httpIdempotency.key') = ? ORDER BY created_at DESC LIMIT 1`).get(key);
+    if (!row) return null;
+    const ctx = safeJson(row.context, {});
+    return { digest: ctx.httpIdempotency.digest, taskId: row.id, response: null };
+  }
+
   /**
    * 解析 Agent 启动命令（executable + args 前缀），兼容 npx 安装的 Codex
    */
@@ -777,7 +786,8 @@ class AgentExecutor extends EventEmitter {
   async listAvailableAgents(options = {}) {
     const now = Date.now();
     // 社区智能体只列最近用过的（本机记住的 + 任务记录里的），没有「雇佣」这一步
-    const hiredEntries = () => this._recentCommunityEntries();
+    const safeList = (label, read) => { try { return read() || []; } catch (e) { console.warn(`[agents] ${label}: ${e.message}`); return []; } };
+    const hiredEntries = () => safeList('community', () => this._recentCommunityEntries());
     if (!options.force && AGENT_LIST_CACHE.agents
       && (now - AGENT_LIST_CACHE.at) < AGENT_LIST_CACHE.ttlMs) {
       // 旧缓存无 installed 字段 → 视为过期，重新探测
@@ -866,9 +876,9 @@ class AgentExecutor extends EventEmitter {
       ...cliAgents,
       // 智能管家：排在各应用（运行时）下面、自定义智能体前面
       ...(guardianEntry ? [guardianEntry] : []),
-      ...this._listCustomAssistants(launchableCliIds),
+      ...safeList('assistants', () => this._listCustomAssistants(launchableCliIds)),
       // 最近用过的社区智能体（远程执行，无正文）
-      ...this._recentCommunityEntries(),
+      ...hiredEntries(),
       // 外部智能体（Muse、GrokBot 等）：自己注册进来、用户允许过的，来网关取任务
       ...(() => { try { return require('./external-agents').listForAgents(); } catch { return []; } })(),
     ];
@@ -1088,6 +1098,8 @@ class AgentExecutor extends EventEmitter {
       prompt,
       JSON.stringify({
         workingDir,
+        httpIdempotency: options.httpIdempotency || null,
+        executorPid: process.pid,
         assistantId,
         mcpProfile,
         mode,
@@ -1362,6 +1374,7 @@ class AgentExecutor extends EventEmitter {
   /** 交给另一台设备；选到本机时返回 { local } */
   async _submitMeshTask(agentId, prompt, options = {}) {
     const glue = require('./mesh/glue');
+    if (!options.idempotencyKey) options.idempotencyKey = crypto.randomUUID();
     const metadata = {};
     if (options.workspace) metadata.workspace = options.workspace;
     // 带的图片、附件：登记成清单，那台设备开工前经设备通道拉过去（不走云存储）
@@ -3619,6 +3632,19 @@ class AgentExecutor extends EventEmitter {
     }
     if (!task) {
       throw new Error('Task not found');
+    }
+
+    const owner = safeJson(task.context, {}).executorPid;
+    if (['pending', 'running'].includes(task.status) && Number.isInteger(owner) && owner > 0
+      && !isMeshTaskId(taskId) && Object.prototype.hasOwnProperty.call(AGENT_CLI, task.agent_id)) {
+      let dead = false;
+      try { process.kill(owner, 0); } catch (e) { dead = e.code === 'ESRCH'; }
+      if (dead) {
+        const message = '执行进程已中断；已保留历史和结果，请检查后继续会话';
+        db.prepare("UPDATE agent_tasks SET status='failed', error=?, completed_at=? WHERE id=? AND status IN ('pending','running')")
+          .run(message, Date.now(), taskId);
+        task.status = 'failed'; task.error = message; task.completed_at = Date.now();
+      }
     }
 
     const steps = db.prepare(`

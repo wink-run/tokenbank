@@ -638,7 +638,6 @@ export function clearSessionTaskState(sessionKey) {
 /** 用户刚点击「新会话」后的空白会话（应忽略迟到的任务收尾/恢复） */
 export function isFreshAgentSession(sess) {
   if (!sess?.skipHistoryRecover) return false;
-  if (Date.now() - sess.skipHistoryRecover > 120_000) return false;
   return !sess.executing
     && !sess.currentUserPrompt
     && !sess.taskSteps?.length

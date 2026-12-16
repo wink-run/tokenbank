@@ -728,6 +728,7 @@ function DevicesSection() {
   const [renaming, setRenaming] = useState(null);   // { key, id, draft, error, saving }
   const [tick, setTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
   const mesh = useMeshDevices();
 
   useEffect(() => {
@@ -785,15 +786,14 @@ function DevicesSection() {
 
   async function refreshDevices() {
     setRefreshing(true);
-    // 先把图清空。地址簿清掉之后，等设备重新登记再画。
-    setDevices(null);
-    try { await cleanupMesh(); } catch { /* 没登录或云端还没这个接口时，继续刷新 */ }
+    setRefreshError('');
+    // 普通刷新保留当前拓扑，不清理云端设备或地址簿。
     try {
       await Promise.race([
         reconnectDevices(),
-        new Promise((resolve) => setTimeout(resolve, 75000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error(t('reliability.statusUnknown'))), 15000)),
       ]);
-    } catch { /* 重连失败时仍刷新画面 */ }
+    } catch (e) { setRefreshError(e.message); }
     try { await mesh.refresh(); } catch { /* 连接图下次轮询再补 */ }
     setTick((n) => n + 1);
     setRefreshing(false);
@@ -808,6 +808,7 @@ function DevicesSection() {
           {refreshing ? t('profile.devicesRefreshing') : t('profile.devicesRefresh')}
         </button>
       </div>
+      {(refreshError || mesh.error) && <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">{refreshError || mesh.error}{mesh.lastUpdated ? ` · ${t('reliability.lastUpdated')} ${new Date(mesh.lastUpdated).toLocaleTimeString()}` : ''}</p>}
       {/* 本机：设备网络、接活、开放模型、中转、工作区 */}
       <div className="tb-soft-tile rounded-xl px-3 py-3 space-y-2">
         <p className="m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t('profile.thisDeviceSettings')}</p>

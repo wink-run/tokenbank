@@ -22,18 +22,27 @@ import { useChats, isRunning, resumePending } from './chatStore';
 import { takePendingLink } from './appLinks';
 
 /** 登录时取「公开 + 圈子 + 在线」，再补上公开库里的名片，和交易页同口径 */
-async function loadAgents(loggedIn) {
-  let list = [];
-  if (loggedIn) {
-    try { list = (await listCommunityAgents()).data?.agents || []; } catch { list = []; }
+const agentSourceCache = new Map();
+async function loadAgents(user) {
+  const key = String(user?.id || 'guest');
+  const cached = agentSourceCache.get(key) || [[], []];
+  const results = await Promise.allSettled([
+    user ? listCommunityAgents() : Promise.resolve({ data: { agents: [] } }),
+    listPublicCommunityAgents(),
+  ]);
+  if (results.every(r => r.status === 'rejected')) throw results[0].reason;
+  const list = [];
+  const seen = new Set();
+  for (const [index, r] of results.entries()) {
+    if (r.status === 'fulfilled') cached[index] = r.value?.data?.agents || [];
+    for (const agent of cached[index]) {
+      if (agent?.id && !seen.has(agent.id)) { seen.add(agent.id); list.push({ ...agent, online: agent.online !== false }); }
+    }
   }
-  const pub = (await listPublicCommunityAgents()).data?.agents || [];
-  const seen = new Set(list.map((a) => a?.id).filter(Boolean));
-  for (const a of pub) {
-    if (a?.id && !seen.has(a.id)) { seen.add(a.id); list.push(a); }
-  }
-  // 在线名片不带 online 字段，只有存档的离线名片标 online:false（和网页市场同口径）
-  return list.map((a) => ({ ...a, online: a?.online !== false }));
+  agentSourceCache.set(key, cached);
+  if (agentSourceCache.size > 10) agentSourceCache.delete(agentSourceCache.keys().next().value);
+  list.partialFailure = results.some(r => r.status === 'rejected');
+  return list;
 }
 
 // ── 外壳 ──────────────────────────────────────────────────────────────────────
@@ -324,6 +333,7 @@ function Market() {
   const [agents, setAgents] = useState(() => cachedAgents || []);
   const [loading, setLoading] = useState(!cachedAgents);
   const [failed, setFailed] = useState(false);
+  const [partialFailure, setPartialFailure] = useState(false);
   const [query, setQuery] = useState('');
   const [onlineOnly, setOnlineOnly] = useState(false);
   const [scope, setScopeState] = useState(() => lastScope || 'all');
@@ -345,10 +355,12 @@ function Market() {
     if (!cachedAgents) setLoading(true);
     setFailed(false);
     try {
-      cachedAgents = await loadAgents(!!user);
+      cachedAgents = await loadAgents(user);
+      setPartialFailure(!!cachedAgents.partialFailure);
       setAgents(cachedAgents);
     } catch {
       if (!cachedAgents) setFailed(true);
+      else setPartialFailure(true);
     } finally {
       setLoading(false);
     }
@@ -436,6 +448,7 @@ function Market() {
 
   return (
     <TabScreen title={t('mobile.market.title')} onRefresh={onRefresh}>
+        {partialFailure && <p role="status" className="text-sm text-amber-700 dark:text-amber-300">{t('reliability.partialFailure')} <button className="underline" onClick={refresh}>{t('reliability.retry')}</button></p>}
         <input
           type="search"
           value={query}

@@ -270,6 +270,8 @@ function revertAppConfigFile(app_id, config_file) {
     const codexCfg = require('./codex-config');
     codexCfg.revertCodexProvider(file);
     codexCfg.removeCodexCatalog(path.dirname(file));
+    // 还原可能把目录引用写回；文件已删，必须再摘掉，否则 Codex 重载配置报 os error 2
+    codexCfg.dropOurCatalogRef(file);
     // 会话归一回 openai：threads(Desktop 列表) + rollout 一并归一，直连态也看到全部
     try { codexCfg.syncCodexSessionProvider(path.dirname(file), 'openai'); } catch {}
     return;
