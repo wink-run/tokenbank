@@ -780,6 +780,41 @@ async def set_item_enabled(catalog_id: str, enabled: bool) -> dict:
     return {"ok": True, "catalog_id": _item_catalog_id(item), "enabled": bool(enabled)}
 
 
+async def remove_user_recommendations(user_id: int) -> int:
+    """删掉这个人推荐到社区目录的条目。正文和推荐人邮箱都在目录里，要一起去掉。"""
+    uid = int(user_id)
+    doc = await load_community_catalog_doc()
+    removed = 0
+    for section in _SECTIONS:
+        before = list(doc.get(section) or [])
+        after = []
+        for item in before:
+            if not isinstance(item, dict):
+                after.append(item)
+                continue
+            meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+            try:
+                owner = int(meta.get("recommender_user_id") or 0)
+            except (TypeError, ValueError):
+                owner = 0
+            # catalog_id 形如 user-skill-12-name，第三段才是用户 id
+            parts = str(item.get("catalog_id") or "").split("-")
+            cid_owner = 0
+            if len(parts) >= 3 and parts[0] == "user":
+                try:
+                    cid_owner = int(parts[2])
+                except ValueError:
+                    cid_owner = 0
+            if owner == uid or cid_owner == uid:
+                removed += 1
+                continue
+            after.append(item)
+        doc[section] = after
+    if removed:
+        await save_catalog_doc(doc)
+    return removed
+
+
 async def remove_catalog_item(catalog_id: str) -> dict:
     """管理员删除社区目录条目。"""
     cid = str(catalog_id or "").strip()

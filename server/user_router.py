@@ -1,11 +1,15 @@
 """用户接口：注册、登录、个人看板、API Key 自助管理、购买申请"""
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr, field_validator
 
 import database as db
 from auth import create_token, get_current_user_id, hash_password, verify_password
 from worker_pool import pool as _pool
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -94,6 +98,34 @@ async def login(req: LoginRequest):
         raise HTTPException(401, "邮箱或密码错误")
     token = create_token(user["id"])
     return {"token": token, "user_id": user["id"], "email": user["email"]}
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str
+
+
+@router.post("/delete-account")
+async def delete_account(req: DeleteAccountRequest, uid: int = Depends(get_current_user_id)):
+    """校验密码后立刻删除账号。应用内要能完成，不能只让用户去发邮件。"""
+    password = req.password or ""
+    if not password:
+        raise HTTPException(400, "请输入密码")
+    user = await db.get_user_by_id(uid)
+    if not user or not verify_password(password, user["password_hash"]):
+        raise HTTPException(400, "密码不正确")
+
+    # 目录里有推荐正文和邮箱。先摘掉，失败就不要往下删，用户可以重试。
+    import community_catalog as cc
+    await cc.remove_user_recommendations(uid)
+
+    circle_ids = await db.delete_user_account(uid)
+    if circle_ids is None:
+        raise HTTPException(404, "账号不存在")
+    for cid in circle_ids:
+        _pool.drop_circle(cid)
+    _pool.drop_user(uid)
+    logger.info("deleted account user_id=%s circles=%s", uid, circle_ids)
+    return {"ok": True}
 
 
 # ── 忘记密码 ──────────────────────────────────────────────────────────────────

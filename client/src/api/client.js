@@ -81,6 +81,12 @@ export function resetPassword(email, code, new_password) {
   return authRequest('POST', '/user/reset-password', { body: { email, code, new_password } });
 }
 
+/** 校验密码后删除当前账号。成功后调用方再清本机登录态。 */
+export function deleteAccount(password) {
+  const token = localStorage.getItem('token');
+  return authRequest('POST', '/user/delete-account', { token, body: { password } });
+}
+
 export function getProfile() {
   const token = localStorage.getItem('token');
   return authRequest('GET', '/user/profile', { token });
