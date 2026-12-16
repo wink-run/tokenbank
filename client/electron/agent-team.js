@@ -180,7 +180,11 @@ const MAX_WAKES = 5;
 const ALL = new Set(['all', '全部', '所有人', 'everyone']);
 const DISPATCHER = new Set(['派活方', '路由', 'router', 'dispatcher', 'lead']);
 
-function baseName(id) { return String(id || '').toLowerCase().replace(/^mine:/, '').replace(/@.*$/, ''); }
+function baseName(id) {
+  const raw = String(id || '').trim();
+  const parsed = require('./mesh/scheduler').parseMineHarness(raw);
+  return (parsed ? parsed.id : raw).toLowerCase();
+}
 
 /** 这批里的成员：每个智能体最新的那个子任务；再加上当前这一轮的路由任务（派活方） */
 function members(teamId) {
@@ -198,8 +202,8 @@ function members(teamId) {
 function mentionsOf(to, text) {
   const out = new Set();
   for (const x of String(to || '').split(/[,，\s]+/)) if (x.trim()) out.add(x.trim().replace(/^@/, ''));
-  // @ 前面不能是字母数字汉字（排除邮箱这类）；名字里可以带 mine:codex@mini 这种设备后缀
-  const re = /(?:^|[^A-Za-z0-9_\u4e00-\u9fff])@([A-Za-z0-9_\u4e00-\u9fff:.\-]+(?:@[A-Za-z0-9_.\-]+)?)/g;
+  // @ 前面不能是字母数字汉字（排除邮箱这类）；名字里可以带 codex@mine/mini 这种设备后缀
+  const re = /(?:^|[^A-Za-z0-9_\u4e00-\u9fff])@([A-Za-z0-9_\u4e00-\u9fff:.\-]+(?:@[A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)?)?)/g;
   let m;
   while ((m = re.exec(String(text || '')))) out.add(m[1]);
   return [...out];

@@ -194,7 +194,7 @@ function filterAgents(route, agents = [], community = null) {
   return (agents || []).filter((a) => {
     if (!a || !a.id || a.guardian) return false;
     if (isCommunity(a)) return communityAllowed(route, a.id, sets);
-    // 我的其他设备上的（mine:x@设备）：勾了 x 就算在名单里
+    // 我的其他设备上的（x@mine/设备）：勾了 x 就算在名单里
     if (a.type === 'mine') return !pick || pick.has(a.id) || (!!a.base && pick.has(a.base));
     return !pick || pick.has(a.id);
   });

@@ -17,6 +17,8 @@ import ResourceVersions from '../components/ResourceVersions';
 import { projectWithGuard } from '../lib/project-guard';
 import { useAiReadiness } from '../lib/ai-readiness';
 import { isWebBridge } from '../api/webBridge';
+import { deviceLabel, useMeshDevices } from '../api/meshDevices';
+import { getConfig } from '../api/adapter';
 import {
   ASSET_BTN_GHOST,
   ASSET_BTN_MANAGED,
@@ -449,6 +451,12 @@ export default function Resources() {
   // keep-alive：切到其它页时本页仍挂载，全局快捷键只在本页可见时生效
   const pageActive = location.pathname === '/resources';
   const { t, lang } = useLang();
+  const mesh = useMeshDevices();
+  const [installTo, setInstallTo] = useState(null);
+  // 和设置页「同步账户密钥」同一个开关：开着这次才把技能 Key 装过去
+  const [installSecrets, setInstallSecrets] = useState(false);
+  const [installPick, setInstallPick] = useState(() => new Set());
+  const [installErr, setInstallErr] = useState('');
   const [viewTab, setViewTab] = useState(readViewTab);
   // 资产列表和发现页各记各的类型，互不影响
   const [typeFilter, setTypeFilter] = useState(() => (readViewTab() === 'recommend' ? readDiscoverType() : readTypeFilter()));
@@ -3358,7 +3366,37 @@ export default function Resources() {
     };
   }
 
-  /** 行 / 详情共用的次要操作（编辑、推荐、打开目录、卸载 / 删除） */
+  const toggleInstallPick = (id) => {
+    setInstallPick(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+  const installOnPeers = async () => {
+    if (!installTo || busy) return;
+    const chosen = mesh.others.filter(d => d.online && installPick.has(d.device_id));
+    if (!chosen.length) return;
+    setBusy(`peer-${installTo.resourceId}`);
+    setInstallErr('');
+    const ok = [];
+    const bad = [];
+    for (const d of chosen) {
+      try {
+        const r = await window.electronAPI?.resource?.installToDevice?.({ resourceId: installTo.resourceId, deviceId: d.device_id });
+        if (!r?.success) bad.push(`${deviceLabel(d)}：${r?.error || t('resources.installPeerFailed')}`);
+        else ok.push(r.device || deviceLabel(d));
+      } catch (e) {
+        bad.push(`${deviceLabel(d)}：${e.message || t('resources.installPeerFailed')}`);
+      }
+    }
+    if (ok.length) setMsg(t('resources.installPeerOk', { name: installTo.name, device: ok.join('、') }));
+    if (bad.length) setInstallErr(bad.join('\n'));
+    else setInstallTo(null);
+    setBusy('');
+  };
+
+  /** 行 / 详情共用的次要操作（编辑、推荐、打开目录、装到其他设备、卸载 / 删除） */
   function libraryMenuItems(li) {
     const { item, kind } = li;
     const disc = kind === 'discovered';
@@ -3386,6 +3424,20 @@ export default function Resources() {
         key: 'open',
         label: t('resources.openFolder'),
         onClick: () => handleOpenPath(li.path),
+      },
+      // 靠右，挨着卸载：装到自己的另一台设备
+      li.resourceId && ['skill', 'prompt', 'assistant'].includes(li.type) && !li.builtin && {
+        key: 'peer',
+        aside: true,
+        label: busy === `peer-${li.resourceId}` ? t('resources.busy') : t('resources.installPeer'),
+        title: t('resources.installPeerHint'),
+        disabled: !!busy && busy !== `peer-${li.resourceId}`,
+        onClick: () => {
+          getConfig().read().then(cfg => setInstallSecrets(!!cfg?.sync_account_secrets)).catch(() => setInstallSecrets(false));
+          setInstallPick(new Set(mesh.others.filter(d => d.online).map(d => d.device_id)));
+          setInstallErr('');
+          setInstallTo({ resourceId: li.resourceId, name: li.name });
+        },
       },
       disc && li.resourceId && {
         key: 'uninstall',
@@ -3678,12 +3730,15 @@ export default function Resources() {
         ]}
         footer={menu.length > 0 ? (
           <>
-            {menu.filter(m => !m.danger).map(m => (
+            {menu.filter(m => !m.danger && !m.aside).map(m => (
               <button key={m.key} type="button" disabled={m.disabled} title={m.title} onClick={m.onClick} className={ASSET_BTN_GHOST}>{m.label}</button>
+            ))}
+            {menu.filter(m => m.aside).map(m => (
+              <button key={m.key} type="button" disabled={m.disabled} title={m.title} onClick={m.onClick} className={`${ASSET_BTN_GHOST} ml-auto`}>{m.label}</button>
             ))}
             {menu.filter(m => m.danger).map(m => (
               <button key={m.key} type="button" disabled={m.disabled} title={m.title} onClick={m.onClick}
-                className="ml-auto text-xs px-3 py-1.5 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-45">{m.label}</button>
+                className={`${menu.some(x => x.aside) ? '' : 'ml-auto '}text-xs px-3 py-1.5 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-45`}>{m.label}</button>
             ))}
           </>
         ) : null}
@@ -4763,6 +4818,53 @@ export default function Resources() {
                 {busy === 'cleanup'
                   ? t('resources.cleanupRunning')
                   : t('resources.cleanupAction', { n: idleSelected.length })}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {installTo && createPortal(
+        <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-zinc-900/40 p-4" onClick={() => !busy && setInstallTo(null)}>
+          <div role="dialog" aria-labelledby="install-peer-title" className="w-full max-w-md rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-700 shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="px-5 pt-4 pb-3">
+              <h3 id="install-peer-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{t('resources.installPeer')}</h3>
+              <p className="mt-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 truncate">{installTo.name}</p>
+              <p className={`mt-2 text-[11px] leading-relaxed rounded-lg px-2.5 py-1.5 ${installSecrets ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200' : 'bg-zinc-50 text-zinc-500 dark:bg-white/[0.04] dark:text-zinc-400'}`}>
+                {t(installSecrets ? 'resources.installPeerHintOn' : 'resources.installPeerHintOff')}
+                {' '}
+                <button type="button" className="underline font-medium" onClick={() => { setInstallTo(null); navigate('/config', { state: { focus: 'sync-secrets' } }); }}>
+                  {t('resources.installPeerSettings')}
+                </button>
+              </p>
+            </div>
+            <div className="px-5 pb-2 max-h-64 overflow-y-auto space-y-1.5">
+              {!mesh.enabled ? (
+                <p className="text-xs text-amber-700 dark:text-amber-300 py-2">{t('resources.installPeerOff')}</p>
+              ) : mesh.others.length === 0 ? (
+                <p className="text-xs text-zinc-500 py-2">{t('resources.installPeerNone')}</p>
+              ) : mesh.others.map(d => {
+                const on = d.online && installPick.has(d.device_id);
+                return (
+                  <button key={d.device_id} type="button" role="checkbox" aria-checked={on} disabled={!d.online || !!busy}
+                    onClick={() => toggleInstallPick(d.device_id)}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left transition-colors disabled:opacity-45 ${on ? 'border-blue-400 bg-blue-50/80 dark:bg-blue-950/30 dark:border-blue-700' : 'border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-white/[0.04]'}`}>
+                    <span className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${on ? 'bg-blue-600 border-blue-600 text-white' : 'border-zinc-300 dark:border-zinc-600'}`} aria-hidden>
+                      {on && <svg viewBox="0 0 12 12" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="2"><path d="M2 6.2 4.6 9 10 3" /></svg>}
+                    </span>
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${d.online ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600'}`} aria-hidden />
+                    <span className="flex-1 min-w-0 text-sm text-zinc-800 dark:text-zinc-100 truncate">{deviceLabel(d)}</span>
+                    <span className="text-[11px] text-zinc-400 shrink-0">{d.online ? t('mesh.statusRemote') : t('mesh.statusOffline')}</span>
+                  </button>
+                );
+              })}
+              {installErr && <p role="alert" className="text-xs text-red-600 dark:text-red-400 whitespace-pre-wrap pt-1">{installErr}</p>}
+            </div>
+            <div className="flex justify-end gap-2 px-5 py-3 border-t border-zinc-100 dark:border-white/[0.06]">
+              <button type="button" className={ASSET_BTN_GHOST} disabled={!!busy} onClick={() => setInstallTo(null)}>{t('resources.cancel')}</button>
+              <button type="button" className={ASSET_BTN_PRIMARY} disabled={!!busy || !mesh.others.some(d => d.online && installPick.has(d.device_id))} onClick={installOnPeers}>
+                {busy && String(busy).startsWith('peer-') ? t('resources.busy') : t('resources.installPeerGo', { n: mesh.others.filter(d => d.online && installPick.has(d.device_id)).length })}
               </button>
             </div>
           </div>

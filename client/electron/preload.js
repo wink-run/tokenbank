@@ -209,6 +209,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     listAgentInstallations: (filters) => ipcRenderer.invoke('resource:listAgentInstallations', filters || {}),
     importFromAgent: (params) => ipcRenderer.invoke('resource:importFromAgent', params || {}),
     removeFromAgent: (params) => ipcRenderer.invoke('resource:removeFromAgent', params || {}),
+    installToDevice: (params) => ipcRenderer.invoke('resource:installToDevice', params || {}),
     openPath: (params) => ipcRenderer.invoke('resource:openPath', params || {}),
     previewFile: (params) => ipcRenderer.invoke('resource:previewFile', params || {}),
     packSkillFiles: (params) => ipcRenderer.invoke('resource:packSkillFiles', params || {}),

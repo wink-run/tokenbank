@@ -17,7 +17,7 @@ test('跨设备任务：列成会话行、Trace 按步骤拼出来', () => {
     const now = Date.now();
     db.prepare(`INSERT INTO agent_tasks (id, agent_id, prompt, context, result, status, created_at, started_at, completed_at)
       VALUES (?, ?, ?, ?, ?, 'completed', ?, ?, ?)`).run(
-      'mesh:dev-mini:t1', 'mine:claude-code@macmini', '把 README 翻成英文',
+      'mesh:dev-mini:t1', 'claude-code@mine/macmini', '把 README 翻成英文',
       JSON.stringify({ mesh: true, meshDevice: 'macmini' }),
       JSON.stringify({ device: 'macmini', remoteHarness: 'claude-code', output: 'done' }), now - 5000, now - 5000, now);
     db.prepare(`INSERT INTO agent_tasks (id, agent_id, prompt, context, status, created_at, started_at)

@@ -13,7 +13,7 @@ import { APP_ICONS, isAppIcon, appIconSvg } from '../lib/appIcons';
 import { useLang } from '../store/lang';
 import Loops from './Loops';
 import { isNativeApp } from '../platform/native';
-import { AgentsSubTabs, AgentRoutesPanel, SubTabBar, MAIN_BUTTON_CLASS, requestNewPro } from '../components/GatewayAgents';
+import { AgentsSubTabs, AgentRoutesPanel, SubTabBar, MAIN_BUTTON_CLASS, requestNewPro, useAgentRouteCount } from '../components/GatewayAgents';
 import { useAuth } from '../store/index';
 import RouteSelect, { tierOptgroups, usableSceneRoutes, formatModelDropdownLabel } from '../components/RouteSelect';
 import {
@@ -199,6 +199,7 @@ function AppApiInline({ app, routes, availableModels, localBase, t, onRegenKey, 
             <CallMethodBlock title={t('gateway.app.callAgent')} path="POST /v1/agent/responses" curl={agentCurl} t={t} badge="sync" />
             <CallMethodBlock title={t('gateway.app.callAgent')} path="POST /v1/agent/responses" curl={agentAsyncCurl(origin, keyPh, pickedHarness || harness)} t={t} badge="async" />
             <CallMethodBlock title={t('gateway.app.callAgentGet')} path="GET /v1/agent/responses/{id}" curl={agentGetCurl(origin, keyPh)} t={t} badge="async" />
+            <p className="m-0 text-zinc-500 dark:text-zinc-400">{t('gateway.app.agentHint')}</p>
           </>
         ) : <p className="m-0 text-xs text-zinc-400">{t('gateway.app.callAgentUnavailable')}</p>}
       </div>
@@ -3653,7 +3654,7 @@ function AppManager({ externalRoutes, availableModels = [], onActivity }) {
                 {remoteApps.map(ra => {
                   const brand = resolveBrandIcon(`${ra.id} ${ra.name}`);
                   const anyOnline = ra.devices.some(d => d.online);
-                  const target = ra.devices.length === 1 ? `mine:${ra.id}@${ra.devices[0].label}` : `mine:${ra.id}`;
+                  const target = ra.devices.length === 1 ? `${ra.id}@mine/${ra.devices[0].label}` : `${ra.id}@mine`;
                   return (
                     <div key={'mesh-' + ra.id} className={`${GRID} tb-table-row py-3`}>
                       {brand ? <img src={brand} alt="" className="w-[18px] h-[18px] mx-auto object-contain shrink-0" />
@@ -4945,6 +4946,7 @@ export default function Gateway() {
   const [selectedLog, setSelectedLog] = useState(null);
   const [restarting, setRestarting] = useState(false);
   const native = isNativeApp();
+  const agentRouteCount = useAgentRouteCount();
   const [gwTab, setGwTabRaw] = useState(() => { try { const saved = localStorage.getItem('tb.gw.agentsTab'); return saved === 'loops' && native ? 'apps' : saved || 'apps'; } catch { return 'apps'; } });
   const setGwTab = (v) => { setGwTabRaw(v); try { localStorage.setItem('tb.gw.agentsTab', v); } catch { /* 只在本次 */ } };
   const mainTab = gwTab === 'routes' ? 1 : 0;   // 0=智能体 1=路由
@@ -5239,13 +5241,13 @@ export default function Gateway() {
       <div className="tb-soft-panel rounded-2xl overflow-hidden min-w-0">
         {/* Tab0: 应用列表 & 托管 */}
         {statusError && <div role="alert" className="mb-3 text-sm text-amber-700 dark:text-amber-300">{t('reliability.statusUnknown')}: {statusError}{statusUpdated ? ` · ${t('reliability.lastUpdated')} ${new Date(statusUpdated).toLocaleTimeString()}` : ''} <button type="button" className="underline" onClick={() => refresh({ models: false })}>{t('reliability.retry')}</button></div>}
-          <AgentsSubTabs tab={gwTab} onTab={setGwTab} renderLoops={native ? null : () => <Loops embedded />} renderApps={() => (
+          <AgentsSubTabs tab={gwTab} onTab={setGwTab} modelRoutes={sceneRouteRows.length} renderLoops={native ? null : () => <Loops embedded />} renderApps={() => (
             <AppManager externalRoutes={routes} availableModels={availableModels} onActivity={refresh} />
           )} renderRoutes={() => (
         <div>
         <SubTabBar value={routesSub} onChange={setRoutesSub} items={[
-          { id: 'model', label: t('gw2.model.title') },
-          { id: 'agent', label: t('gw2.route.title') },
+          { id: 'model', label: t('gw2.model.count', { n: sceneRouteRows.length }) },
+          { id: 'agent', label: t('gw2.route.count', { n: agentRouteCount }) },
         ]} />
         {routesSub === 'agent' ? <AgentRoutesPanel /> : (
         <div className="px-2.5 py-3 min-w-0">
@@ -5460,7 +5462,7 @@ export default function Gateway() {
                     {/* Actual model used */}
                     {(isRouter || e.tried?.length > 0) && <span className="text-zinc-300 dark:text-zinc-600">→</span>}
                     <span className="font-mono text-zinc-700 dark:text-zinc-300 truncate">
-                      {(e.designated ? String(e.model || '').replace(/^mine:/, '').replace(/@.*$/, '') : e.model) || '—'}
+                      {(e.designated ? String(e.model || '').replace(/@mine(?:\/.*)?$/, '') : e.model) || '—'}
                       {e.tier && (
                         <span className={`ml-0.5 text-xs not-italic ${
                           e.tier === 'p2p'  ? 'text-blue-500 dark:text-blue-400' :

@@ -129,9 +129,11 @@ async function describeSelf() {
       if (a.type === 'cli' && a.installed) out.apps.push({ id: a.id, name: a.name || a.id });
       else if (a.type === 'assistant') {
         const b = blocked.get(a.id);
+        // app：它跑在哪个通用智能体上。别的设备按这个归进「跑在 Claude Code 上」，不另开「其他设备」一组
+        const app = a.runtimeAgentId || b?.runtimeAgentId || '';
         out.assistants.push(b
-          ? { id: a.id, name: a.name || a.id, ready: false, why: b.reason === 'skills' ? `缺技能：${(b.missing || []).join('、')}` : `运行它的应用不可用：${(b.missing || []).join('、')}` }
-          : { id: a.id, name: a.name || a.id });
+          ? { id: a.id, name: a.name || a.id, app, ready: false, why: b.reason === 'skills' ? `缺技能：${(b.missing || []).join('、')}` : `运行它的应用不可用：${(b.missing || []).join('、')}` }
+          : { id: a.id, name: a.name || a.id, app });
       }
       // 外部智能体接在这台设备的网关上：别的设备派给它也要经这台
       else if (a.type === 'external' || String(a.id || '').startsWith('external:')) {
@@ -1168,8 +1170,9 @@ function devicesView() {
   }
   const now = Date.now();
   // 连不上的原因：每台试过哪些直连地址、结果如何，官方中继的情况（借鉴 agentmesh 失败时说清楚每条路）
-  let diag = { official: null, peers: [] };
+  let diag;
   try { diag = node.diagnose(); } catch { /* 老节点没有诊断 */ }
+  if (!Array.isArray(diag?.peers)) diag = { official: null, peers: [] };
   const diagOf = (d) => diag.peers.find((p) => (p.device_id && p.device_id === d.device_id) || (p.endpoint_id && p.endpoint_id === d.endpoint_id)) || null;
   const book = cloudBookLive ? new Set((cloudState.addressBook || []).map((d) => String(d.device_id))) : null;
   const listed = node.directory.list().filter((d) => {
@@ -1191,7 +1194,7 @@ function devicesView() {
     // 地址簿里有、但从来没连上过的设备（还不在目录里）：给界面说明为什么没连上
     unreached: diag.peers
       .filter((p) => !(p.device_id && known.has(p.device_id)) && !(p.endpoint_id && knownEp.has(p.endpoint_id)))
-      .map((p) => ({ name: p.name, device_id: p.device_id, waiting: p.waiting, relay_wait: !!p.relay_wait, attempts: p.attempts, on_official: !!(p.device_id && diag.official?.peers.includes(p.device_id)) })),
+      .map((p) => ({ name: p.name, device_id: p.device_id, waiting: p.waiting, relay_wait: !!p.relay_wait, attempts: p.attempts, on_official: !!(p.device_id && diag.official?.peers?.includes(p.device_id)) })),
     devices: listed.map((d) => ({
       device_id: d.device_id,
       name: d.name,
@@ -1256,7 +1259,7 @@ function extraModels(existingIds) {
   return out;
 }
 
-/** /v1/agent/harnesses 追加：mine:<应用> 和 mine:<应用>@<设备> */
+/** /v1/agent/harnesses 追加：<应用>@mine 和 <应用>@mine/<设备> */
 function extraHarnesses() {
   if (!node) return [];
   const out = [];
@@ -1267,10 +1270,10 @@ function extraHarnesses() {
     for (const a of items) {
       if (!seen.has(a.id)) {
         seen.add(a.id);
-        out.push({ id: `mine:${a.id}`, name: `${a.name}（我的设备，自动选）`, kind: 'mine', base: a.id });
+        out.push({ id: scheduler.formatMineHarness(a.id), name: `${a.name}（我的设备，自动选）`, kind: 'mine', base: a.id });
       }
       const label = deviceLabel(d);
-      out.push({ id: `mine:${a.id}@${label}`, name: `${a.name} @ ${label}`, kind: 'mine', base: a.id, device: label, online: true });
+      out.push({ id: scheduler.formatMineHarness(a.id, label), name: `${a.name} @ ${label}`, kind: 'mine', base: a.id, device: label, online: true });
     }
   }
   return out;
@@ -1382,22 +1385,38 @@ async function checkIncoming({ harnessId, workspace } = {}) {
       if (e && e.status) return { ok: false, message: e.message };
     }
   }
-  if (!id || id.startsWith('session:') || id.startsWith('mine:')) return { ok: true };
+  // 还带着 @mine 时核对的是智能体本身，不是整串 id
+  const parsed = scheduler.parseMineHarness(id);
+  const checkId = parsed ? parsed.id : id;
+  if (!checkId || checkId.startsWith('session:')) return { ok: true };
   try {
     const self = await describeSelf();
     const all = [...self.apps, ...self.assistants, ...self.externals];
-    const hit = all.find((a) => a.id === id);
-    if (!hit) return { ok: false, message: `这台设备上没有 ${id}（没装或已经删了）` };
+    const hit = all.find((a) => a.id === checkId);
+    if (!hit) return { ok: false, message: `这台设备上没有 ${checkId}（没装或已经删了）` };
     if (hit.ready === false) return { ok: false, message: `${hit.name} 在这台设备上暂时跑不了：${hit.why}` };
   } catch { /* 查不了就不拦，照常执行 */ }
   return { ok: true };
 }
 
 /**
- * 智能体任务：harness 是 mine: 开头时调用。
+ * 智能体任务：harness 带 @mine 时调用。
  * 选到本机返回 { local: '<本机 harness>' }，由 agent-http 照常执行；否则转到那台设备并写好响应。
  */
-async function routeAgentCreate({ harnessId, body, req, res, extraMeta }) {
+function pickDispatchDevice(target, workspace, pinDevice) {
+  const devices = node.directory.list();
+  const picked = scheduler.pickDevice({ target, workspace, devices });
+  if (!pinDevice) return picked;
+  const id = pinDevice(picked.device?.device_id);
+  if (!id) return picked;
+  const device = devices.find(d => d.device_id === id);
+  if (!device || (!device.self && !device.online)) {
+    return { reason: '原执行设备离线，暂不转派。请在设备恢复后用原请求键重试' };
+  }
+  return { device };
+}
+
+async function routeAgentCreate({ harnessId, body, req, res, extraMeta, pinDevice }) {
   if (!node) {
     sendJson(res, 503, { error: { message: '设备网络没有启动', type: 'mesh_disabled' } });
     return { handled: true, ok: false, error: 'mesh disabled' };
@@ -1419,7 +1438,7 @@ async function routeAgentCreate({ harnessId, body, req, res, extraMeta }) {
     }
     if (d) target.device = d.name;
   }
-  const picked = scheduler.pickDevice({ target, workspace: meta.workspace, devices: node.directory.list() });
+  const picked = pickDispatchDevice(target, meta.workspace, pinDevice);
   if (!picked.device) {
     logLine(`[mesh] 调不到 ${harnessId}：${picked.reason}`);
     sendJson(res, 404, { error: { message: picked.reason, type: 'mesh_no_device' } });
@@ -1467,7 +1486,7 @@ async function routeAgentCreate({ harnessId, body, req, res, extraMeta }) {
 // ── 程序内派活（执行器、MCP、游乐场用） ─────────────────────────────────────
 
 /**
- * 把一个 mine: 任务交给某台设备，后台跑，马上返回任务号。
+ * 把一个 @mine 任务交给某台设备，后台跑，马上返回任务号。
  * 选到本机时返回 { local: '<本机 harness>' }，由调用方照常在本机执行。
  * @returns {Promise<{ id: string, device: string, deviceId: string, response: object } | { local: string }>}
  */
@@ -1497,7 +1516,7 @@ function prevOfflineError(target, prevDev, devices = node ? node.directory.list(
     const name = d.self ? null : deviceLabel(d);
     const ok = scheduler.pickDevice({ target: { ...target, device: d.self ? null : name }, devices: d.self ? [d] : devices });
     if (ok.device && ok.device.device_id === d.device_id) {
-      alternatives.push({ device: d.self ? '本机' : name, self: !!d.self, harnessId: d.self ? target.id : `mine:${target.id}@${name}` });
+      alternatives.push({ device: d.self ? '本机' : name, self: !!d.self, harnessId: d.self ? target.id : scheduler.formatMineHarness(target.id, name) });
     }
   }
   const tail = alternatives.length
@@ -1508,7 +1527,7 @@ function prevOfflineError(target, prevDev, devices = node ? node.directory.list(
   });
 }
 
-async function submitAgentTask({ harnessId, input, metadata = {}, previousResponseId, idempotencyKey, localDir } = {}) {
+async function submitAgentTask({ harnessId, input, metadata = {}, previousResponseId, idempotencyKey, pinDevice, localDir } = {}) {
   if (!node) throw Object.assign(new Error('设备网络没有启动'), { status: 503 });
   const target = scheduler.parseMineHarness(harnessId);
   if (!target) throw Object.assign(new Error(`不是设备网络的目标：${harnessId}`), { status: 400 });
@@ -1518,7 +1537,7 @@ async function submitAgentTask({ harnessId, input, metadata = {}, previousRespon
     if (d && !d.self && !d.online) throw prevOfflineError(target, d);
     if (d) target.device = d.name;
   }
-  const picked = scheduler.pickDevice({ target, workspace: metadata.workspace, devices: node.directory.list() });
+  const picked = pickDispatchDevice(target, metadata.workspace, pinDevice);
   if (!picked.device) {
     logLine(`[mesh] 调不到 ${harnessId}：${picked.reason}`);
     throw Object.assign(new Error(picked.reason), { status: 404 });
@@ -1698,6 +1717,39 @@ async function setName(deviceId, raw) {
   try { obj = JSON.parse(text); } catch { /* 非 JSON */ }
   if (resp.status >= 400) { const e = new Error(obj?.error?.message || `那台设备没改成：HTTP ${resp.status}`); e.status = resp.status; throw e; }
   return obj;
+}
+
+/** 把本机的一条资产装到另一台自己的设备上。对端收到后写入它自己的资产库。 */
+async function installResource(deviceId, resourceId) {
+  const id = String(deviceId || '');
+  if (!node) { const e = new Error('设备网络没有启动'); e.status = 503; throw e; }
+  const target = node.directory.list().find((d) => !d.self && (String(d.device_id) === id || deviceLabel(d) === id));
+  if (!target) { const e = new Error('没有这台设备'); e.status = 404; throw e; }
+  if (!target.online) { const e = new Error(`${deviceLabel(target)} 离线，等它上线再装`); e.status = 409; throw e; }
+  const rm = require('../resource-manager');
+  rm.init();
+  const payload = rm.packForPeer(resourceId);
+  const resp = await node.proxy(target.device_id, {
+    method: 'POST', path: '/v1/devices/self/resources',
+    headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify(payload)),
+  });
+  const text = (await tunnel.readAll(resp)).toString('utf8');
+  let obj = null;
+  try { obj = JSON.parse(text); } catch { /* 非 JSON */ }
+  if (resp.status >= 400) {
+    const e = new Error(obj?.error?.message || `${deviceLabel(target)} 没装上：HTTP ${resp.status}`);
+    e.status = resp.status;
+    throw e;
+  }
+  return { ...(obj || { success: true }), device: deviceLabel(target) };
+}
+
+/** 另一台设备经隧道送来的资产，装进本机资产库 */
+function installResourceHere(payload) {
+  const rm = require('../resource-manager');
+  rm.init();
+  return rm.installFromPeer(payload || {});
 }
 
 /** 隧道转来的任务：metadata.workspace → 本机路径；都没给时用默认工作区 */
@@ -2007,6 +2059,6 @@ module.exports = {
   startFromConfig, stop, getNode, logLine, handleHttp, handleUpgrade, noteReachedHost,
   isMeshKey, isMeshRequest, isHop, checkIncoming, mapWorkspace, prevOfflineError, pullFile, pullInputs, selfDeviceId,
   devicesView, extraModels, extraHarnesses, reconnectNow, resetMesh, cleanupDevices,
-  routeChat, routeAgentCreate, routeAgentById, resolveWorkspace, setName, setSelfName,
+  routeChat, routeAgentCreate, routeAgentById, resolveWorkspace, setName, setSelfName, installResource, installResourceHere,
   _internal: { sseRewriter, rewriteResponse, parseMeshTaskId, describeSelf, buildAddressBook, displayAddressBook, isDesktopApp },
 };

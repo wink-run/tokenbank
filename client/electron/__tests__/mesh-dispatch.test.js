@@ -39,7 +39,7 @@ test('GET /v1/agent/responses 是列任务（按 parent_id）', () => {
 
 test('任务响应带 parent_id、执行设备和进展', () => {
   const r = http.taskToResponse({
-    id: 'mesh:dev-b:t1', agent_id: 'mine:codex@mini', status: 'running',
+    id: 'mesh:dev-b:t1', agent_id: 'codex@mine/mini', status: 'running',
     context: { parentTaskId: 'task_p', meshDevice: 'mini' },
     result: { output: '做到一半', remoteSteps: 4 },
     steps: [],
@@ -56,18 +56,18 @@ test('任务响应带 parent_id、执行设备和进展', () => {
 test('路由名单里勾了 codex，其他设备上的 codex 也算', () => {
   const agents = [
     { id: 'codex', type: 'cli' },
-    { id: 'mine:codex@mini', type: 'mine', base: 'codex' },
-    { id: 'mine:cursor@mini', type: 'mine', base: 'cursor' },
+    { id: 'codex@mine/mini', type: 'mine', base: 'codex' },
+    { id: 'cursor@mine/mini', type: 'mine', base: 'cursor' },
   ];
   const route = { candidates: ['codex'] };
-  assert.deepStrictEqual(routes.filterAgents(route, agents).map((a) => a.id), ['codex', 'mine:codex@mini']);
-  assert.ok(routes.canDispatchTo(route, 'mine:codex@mini', agents));
-  assert.ok(!routes.canDispatchTo(route, 'mine:cursor@mini', agents));
+  assert.deepStrictEqual(routes.filterAgents(route, agents).map((a) => a.id), ['codex', 'codex@mine/mini']);
+  assert.ok(routes.canDispatchTo(route, 'codex@mine/mini', agents));
+  assert.ok(!routes.canDispatchTo(route, 'cursor@mine/mini', agents));
   assert.strictEqual(routes.filterAgents({}, agents).length, 3);
 });
 
-test('执行器认得 mine: 目标和 mesh: 任务号', () => {
-  assert.ok(executor.isMeshTarget('mine:codex@mini'));
+test('执行器认得 @mine 目标和 mesh: 任务号', () => {
+  assert.ok(executor.isMeshTarget('codex@mine/mini'));
   assert.ok(!executor.isMeshTarget('codex'));
   assert.ok(executor.isMeshTaskId('mesh:dev-b:t1'));
   assert.ok(!executor.isMeshTaskId('task_1'));
@@ -102,7 +102,7 @@ test('远端任务的本机镜像：跟着远端更新，到终态后不再变�
   executor._pollMeshTask = () => {};   // 不真的去连设备
   try {
     executor.trackMeshTask('mesh:dev-b:t1', {
-      agentId: 'mine:codex@mini', device: 'mini', prompt: '修登录页', parentTaskId: 'task_parent',
+      agentId: 'codex@mine/mini', device: 'mini', prompt: '修登录页', parentTaskId: 'task_parent',
       response: { id: 'mesh:dev-b:t1', status: 'in_progress', metadata: { mesh_device: 'mini' }, output: [], step_count: 2 },
     });
     let row = await executor.getTaskStatus('mesh:dev-b:t1');
@@ -125,8 +125,8 @@ test('远端任务的本机镜像：跟着远端更新，到终态后不再变�
     executor._applyMeshResponse('mesh:dev-b:t1', { status: 'failed', output: [] });
     assert.strictEqual((await executor.getTaskStatus('mesh:dev-b:t1')).status, 'completed');
 
-    executor.trackMeshTask('mesh:dev-b:t2', { agentId: 'mine:codex@mini', prompt: '写测试', parentTaskId: 'task_parent' });
-    executor.trackMeshTask('mesh:dev-b:t3', { agentId: 'mine:codex@mini', prompt: '别的', parentTaskId: 'task_other' });
+    executor.trackMeshTask('mesh:dev-b:t2', { agentId: 'codex@mine/mini', prompt: '写测试', parentTaskId: 'task_parent' });
+    executor.trackMeshTask('mesh:dev-b:t3', { agentId: 'codex@mine/mini', prompt: '别的', parentTaskId: 'task_other' });
     const kids = executor.listChildTasks('task_parent');
     assert.deepStrictEqual(kids.map((k) => k.id), ['mesh:dev-b:t1', 'mesh:dev-b:t2']);
     assert.strictEqual(kids[0].result.output, '改好了');
@@ -141,8 +141,8 @@ test('远端任务的本机镜像：跟着远端更新，到终态后不再变�
   }
 }));
 
-test('设备网络没启动时派 mine: 目标给出明确原因', async () => {
-  await assert.rejects(() => executor.execute('mine:codex@mini', 'x'), /设备网络没有启动/);
+test('设备网络没启动时派 @mine 目标给出明确原因', async () => {
+  await assert.rejects(() => executor.execute('codex@mine/mini', 'x'), /设备网络没有启动/);
 });
 
 // ── 云端：领证书、吊销（E1-1 / E1-2） ───────────────────────────────────────
@@ -208,8 +208,8 @@ test('远端任务失联：标失联并写原因；那台设备回来后用真�
   const polled = [];
   executor._pollMeshTask = (id) => { polled.push(id); };
   try {
-    executor.trackMeshTask('mesh:dev-c:t1', { agentId: 'mine:codex@pc', device: 'pc', prompt: '跑测试' });
-    executor.trackMeshTask('mesh:dev-d:t2', { agentId: 'mine:codex@nas', device: 'nas', prompt: '备份' });
+    executor.trackMeshTask('mesh:dev-c:t1', { agentId: 'codex@mine/pc', device: 'pc', prompt: '跑测试' });
+    executor.trackMeshTask('mesh:dev-d:t2', { agentId: 'codex@mine/nas', device: 'nas', prompt: '备份' });
     assert.strictEqual(executor._markMeshLost('mesh:dev-c:t1', '失联：31 分钟连不上执行它的设备'), true, '第一次标记要通知');
     assert.strictEqual(executor._markMeshLost('mesh:dev-c:t1', '失联：又一次'), false, '重复标记不再通知');
     let row = await executor.getTaskStatus('mesh:dev-c:t1');
@@ -247,7 +247,7 @@ test('跑在其他设备上的任务做完：小文件自动拉回、大文件�
   const pulled = [];
   glue.pullFile = async ({ entry, destDir }) => { pulled.push(entry.name); return { path: `${destDir}/${entry.name}`, size: entry.size }; };
   try {
-    executor.trackMeshTask('mesh:dev-e:t1', { agentId: 'mine:claude-code@mini', device: 'mini', prompt: '出图' });
+    executor.trackMeshTask('mesh:dev-e:t1', { agentId: 'claude-code@mine/mini', device: 'mini', prompt: '出图' });
     executor._applyMeshResponse('mesh:dev-e:t1', {
       status: 'completed', metadata: { mesh_device: 'mini', mesh_files: [
         { token: 'aaaaaaaaaa', name: 'cover.png', size: 1024, sha256: 'x' },
@@ -291,7 +291,7 @@ test('拉回的图写进本机项目，正文里的临时路径换成这台电�
   };
   try {
     executor.trackMeshTask('mesh:dev-e:t9', {
-      agentId: 'mine:claude-code@mini', device: 'mini', prompt: '出图', workingDir: project,
+      agentId: 'claude-code@mine/mini', device: 'mini', prompt: '出图', workingDir: project,
     });
     const held = executor._applyMeshResponse('mesh:dev-e:t9', {
       status: 'completed', metadata: { mesh_device: 'mini', mesh_files: [
@@ -322,8 +322,8 @@ test('今天的任务数：派到其他设备上跑的算回它自己，另记�
   const pollerOrig = executor._pollMeshTask;
   executor._pollMeshTask = () => {};
   try {
-    executor.trackMeshTask('mesh:dev-f:t1', { agentId: 'mine:assistant:r1@mini', device: 'mini', prompt: 'a' });
-    executor.trackMeshTask('mesh:dev-f:t2', { agentId: 'mine:assistant:r1@nas', device: 'nas', prompt: 'b' });
+    executor.trackMeshTask('mesh:dev-f:t1', { agentId: 'assistant:r1@mine/mini', device: 'mini', prompt: 'a' });
+    executor.trackMeshTask('mesh:dev-f:t2', { agentId: 'assistant:r1@mine/nas', device: 'nas', prompt: 'b' });
     const st = executor.todayTaskStats().by_agent['assistant:r1'];
     assert.strictEqual(st.tasks, 2);
     assert.strictEqual(st.remote, 2);
@@ -331,4 +331,21 @@ test('今天的任务数：派到其他设备上跑的算回它自己，另记�
   } finally {
     executor._pollMeshTask = pollerOrig;
   }
+}));
+
+test('远端取消必须得到明确确认，失联和错误不能改写镜像', t=>withDb(async ()=>{
+  const mesh=require('../mesh/glue');
+  t.mock.method(executor,'_pollMeshTask',()=>{});
+  const id='mesh:dev-c:stop';
+  executor.trackMeshTask(id,{agentId:'codex@mine',loopId:'loop1'});
+  let response={status:'unreachable'};
+  t.mock.method(mesh,'fetchAgentTask',async()=>response);
+  assert.strictEqual((await executor.cancel(id)).success,false);
+  assert.strictEqual((await executor.getTaskStatus(id)).status,'running');
+  response={status:'failed',httpStatus:503};
+  assert.strictEqual((await executor.cancel(id)).success,false);
+  assert.strictEqual((await executor.getTaskStatus(id)).status,'running');
+  response={status:'cancelled'};
+  assert.strictEqual((await executor.cancel(id)).success,true);
+  assert.strictEqual((await executor.getTaskStatus(id)).status,'cancelled');
 }));

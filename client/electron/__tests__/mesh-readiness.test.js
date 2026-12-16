@@ -8,7 +8,7 @@ const { MeshNode, friendlyDialError, reachableHere } = require('../mesh/node');
 const dev = (id, assistants, extra = {}) => ({ device_id: id, name: id, online: true, descriptor: { assistants, apps: [], externals: [] }, path: { kind: 'direct', rttMs: 5 }, ...extra });
 
 test('设备描述里列着、但跑不了的智能体不派过去，原因说清楚', () => {
-  const target = scheduler.parseMineHarness('mine:assistant:r1');
+  const target = scheduler.parseMineHarness('assistant:r1@mine');
   const broken = dev('macmini', [{ id: 'assistant:r1', name: '视频导演', ready: false, why: '缺技能：seedance' }]);
   const r = scheduler.pickDevice({ target, devices: [broken] });
   assert.equal(r.device, null);
@@ -66,7 +66,7 @@ test('续聊时上一轮的设备离线：说清楚，列出还能接着做的�
   const e = prevOfflineError({ kind: 'app', id: 'codex', device: null }, devices[1], devices);
   assert.equal(e.code, 'mesh_prev_offline');
   assert.equal(e.device, 'mini');
-  assert.deepEqual(e.alternatives.map((a) => a.harnessId), ['codex', 'mine:codex@nas'], '本机和 nas 能做，pi 没装');
+  assert.deepEqual(e.alternatives.map((a) => a.harnessId), ['codex', 'codex@mine/nas'], '本机和 nas 能做，pi 没装');
   assert.match(e.message, /mini 现在离线/);
   assert.match(e.message, /上下文带不过去/);
   const none = prevOfflineError({ kind: 'app', id: 'codex', device: null }, devices[1], [devices[1], devices[3]]);

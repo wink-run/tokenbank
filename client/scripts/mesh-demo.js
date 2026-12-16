@@ -315,11 +315,11 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   const auth = { authorization: `Bearer ${keyA}` };
   const harnesses = await req(gwA, 'GET', '/v1/agent/harnesses', { headers: auth });
   const hIds = (harnesses.json?.data || []).map((h) => h.id);
-  check('A 的 /v1/agent/harnesses 列出 mine:claude-code@mini', hIds.includes('mine:claude-code@mini'), hIds.filter((x) => x.startsWith('mine:')).join(', '));
+  check('A 的 /v1/agent/harnesses 列出 claude-code@mine/mini', hIds.includes('claude-code@mine/mini'), hIds.filter((x) => x.includes('@mine')).join(', '));
 
   const created = await req(gwA, 'POST', '/v1/agent/responses', {
     headers: { ...auth, 'idempotency-key': 'demo-1' },
-    body: { input: '看看仓库里有什么，并留下证明文件', background: true, metadata: { harness_id: 'mine:claude-code@mini', workspace: 'demo' } },
+    body: { input: '看看仓库里有什么，并留下证明文件', background: true, metadata: { harness_id: 'claude-code@mine/mini', workspace: 'demo' } },
   });
   const taskId = created.json?.id || '';
   check('异步提交拿到 mesh:<设备>:<任务号>', created.status === 200 && taskId.startsWith('mesh:dev-b:'), `任务号：${taskId}  状态：${created.json?.status}`);
@@ -333,13 +333,13 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   check('结果标注了执行设备', done?.metadata?.mesh_device === 'mini');
   const replay = await req(gwA, 'POST', '/v1/agent/responses', {
     headers: { ...auth, 'idempotency-key': 'demo-1' },
-    body: { input: '看看仓库里有什么，并留下证明文件', background: true, metadata: { harness_id: 'mine:claude-code@mini', workspace: 'demo' } },
+    body: { input: '看看仓库里有什么，并留下证明文件', background: true, metadata: { harness_id: 'claude-code@mine/mini', workspace: 'demo' } },
   });
   check('同一个幂等键重放，返回同一个任务', replay.json?.id === taskId);
 
   const streamed2 = await req(gwA, 'POST', '/v1/agent/responses', {
     headers: auth,
-    body: { input: '再看一次', stream: true, metadata: { harness_id: 'mine:claude-code@mini', workspace: 'demo' } },
+    body: { input: '再看一次', stream: true, metadata: { harness_id: 'claude-code@mine/mini', workspace: 'demo' } },
   });
   const lastEvent = streamed2.text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => { try { return JSON.parse(l.slice(6)); } catch { return null; } }).filter(Boolean).pop();
   check('流式调用：SSE 穿过隧道，任务号同样改写', String(streamed2.headers['content-type'] || '').includes('event-stream') && String(lastEvent?.id || '').startsWith('mesh:dev-b:'), `最后一个事件：${lastEvent?.status} ${lastEvent?.id}`);
@@ -359,7 +359,7 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   check('路由明细记下点名、路由和执行设备', !!logged && logged.route_id === 'agent-router-default' && logged.device === 'mini',
     logged ? `route_id=${logged.route_id} designated=${logged.designated} device=${logged.device}` : `admin log HTTP ${log.status}`);
 
-  const noWs = await req(gwA, 'POST', '/v1/agent/responses', { headers: auth, body: { input: 'x', metadata: { harness_id: 'mine:claude-code', workspace: 'nope' } } });
+  const noWs = await req(gwA, 'POST', '/v1/agent/responses', { headers: auth, body: { input: 'x', metadata: { harness_id: 'claude-code@mine', workspace: 'nope' } } });
   check('没有这个工作区时给出明确原因', noWs.status === 404 && /工作区 nope/.test(noWs.json?.error?.message || ''), noWs.json?.error?.message);
 
   // 3b. 设备名称（和交易页「设备名称」同一个字段）
@@ -375,16 +375,16 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   }, 15000);
   check('A 的设备目录里 B 显示为 studio', !!seenAlias, seenAlias ? `name=${seenAlias.name} aliases=${seenAlias.aliases.join(',')}` : '');
   const hs = await req(gwA, 'GET', '/v1/agent/harnesses', { headers: auth });
-  check('智能体列表里出现 mine:claude-code@studio', (hs.json?.data || []).some((h) => h.id === 'mine:claude-code@studio'));
+  check('智能体列表里出现 claude-code@mine/studio', (hs.json?.data || []).some((h) => h.id === 'claude-code@mine/studio'));
   const byAlias = await req(gwA, 'POST', '/v1/agent/responses', {
     headers: auth,
     body: { input: '/claude-code@studio 用别名派一次', metadata: { harness_id: 'agent-router-default', workspace: 'demo' } },
   });
   check('/claude-code@studio 用新名称点名，在 B 上执行', byAlias.status === 200 && String(byAlias.json?.id || '').startsWith('mesh:dev-b:') && byAlias.json?.metadata?.mesh_device === 'studio',
     `任务号=${byAlias.json?.id} 执行设备=${byAlias.json?.metadata?.mesh_device}`);
-  const byAliasHarness = await req(gwA, 'POST', '/v1/agent/responses', { headers: auth, body: { input: '再来一次', metadata: { harness_id: 'mine:claude-code@studio', workspace: 'demo' } } });
-  check('mine:claude-code@studio 同样可用', byAliasHarness.status === 200 && String(byAliasHarness.json?.id || '').startsWith('mesh:dev-b:'));
-  const oldName = await req(gwA, 'POST', '/v1/agent/responses', { headers: auth, body: { input: '用电脑名', metadata: { harness_id: 'mine:claude-code@mini', workspace: 'demo' } } });
+  const byAliasHarness = await req(gwA, 'POST', '/v1/agent/responses', { headers: auth, body: { input: '再来一次', metadata: { harness_id: 'claude-code@mine/studio', workspace: 'demo' } } });
+  check('claude-code@mine/studio 同样可用', byAliasHarness.status === 200 && String(byAliasHarness.json?.id || '').startsWith('mesh:dev-b:'));
+  const oldName = await req(gwA, 'POST', '/v1/agent/responses', { headers: auth, body: { input: '用电脑名', metadata: { harness_id: 'claude-code@mine/mini', workspace: 'demo' } } });
   check('原来的电脑名 mini 照样能用', oldName.status === 200 && String(oldName.json?.id || '').startsWith('mesh:dev-b:'));
   const clash = await req(gwA, 'PUT', '/v1/devices/self/name', { headers: auth, body: { name: 'studio' } });
   check('名称和别的设备重复时拒绝', clash.status === 409, clash.json?.error?.message);
@@ -404,15 +404,15 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   check('MCP 有 tb_task_status，tb_dispatch_agent 有 background / previous_task_id',
     toolNames.includes('tb_task_status') && !!dispatchSchema.background && !!dispatchSchema.previous_task_id, toolNames.join(', '));
   const listed = await mcp.call('tb_list_agents');
-  check('tb_list_agents 列出我的其他设备上的智能体', /mine:claude-code@studio: .*\[我的设备\]/.test(listed.text),
-    (listed.text.split('\n').find((l) => l.includes('mine:claude-code@studio')) || '').trim());
+  check('tb_list_agents 列出我的其他设备上的智能体', /claude-code@mine/studio: .*\[我的设备\]/.test(listed.text),
+    (listed.text.split('\n').find((l) => l.includes('claude-code@mine/studio')) || '').trim());
 
-  const syncRun = await mcp.call('tb_dispatch_agent', { agent_id: 'mine:claude-code@studio', prompt: 'MCP 同步派活' });
+  const syncRun = await mcp.call('tb_dispatch_agent', { agent_id: 'claude-code@mine/studio', prompt: 'MCP 同步派活' });
   check('tb_dispatch_agent 派到 studio 并等到结果（执行器认识 mine:）', !syncRun.isError && /已在设备 B/.test(syncRun.text), syncRun.text.slice(0, 120));
 
   const t0 = Date.now();
-  const bg1 = await mcp.call('tb_dispatch_agent', { agent_id: 'mine:claude-code@studio', prompt: 'SLOW 子任务一', background: true });
-  const bg2 = await mcp.call('tb_dispatch_agent', { agent_id: 'mine:claude-code@studio', prompt: 'SLOW 子任务二', background: true });
+  const bg1 = await mcp.call('tb_dispatch_agent', { agent_id: 'claude-code@mine/studio', prompt: 'SLOW 子任务一', background: true });
+  const bg2 = await mcp.call('tb_dispatch_agent', { agent_id: 'claude-code@mine/studio', prompt: 'SLOW 子任务二', background: true });
   const idOf = (t) => (t.match(/任务号：(mesh:\S+)/) || [])[1] || '';
   const id1 = idOf(bg1.text);
   const id2 = idOf(bg2.text);
@@ -424,13 +424,13 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   const took = Date.now() - t0;
   check('两个各要 3 秒的子任务并行跑完（总用时不到 6 秒）', both && took < 5800, `总用时 ${took}ms`);
 
-  const again = await mcp.call('tb_dispatch_agent', { agent_id: 'mine:claude-code@studio', prompt: '按反馈再改一版', previous_task_id: id1 });
+  const again = await mcp.call('tb_dispatch_agent', { agent_id: 'claude-code@mine/studio', prompt: '按反馈再改一版', previous_task_id: id1 });
   check('previous_task_id：在同一台设备上续上原来的会话', !again.isError && /续上会话/.test(again.text), again.text.slice(0, 120));
   mcp.stop();
 
   const viaHttp = await req(gwA, 'POST', '/v1/agent/responses', {
     headers: auth,
-    body: { input: 'HTTP 派的子任务', metadata: { harness_id: 'mine:claude-code@studio', parent_id: parentId } },
+    body: { input: 'HTTP 派的子任务', metadata: { harness_id: 'claude-code@mine/studio', parent_id: parentId } },
   });
   check('HTTP 接口带 metadata.parent_id 派子任务', viaHttp.status === 200 && viaHttp.json?.status === 'completed');
   // 子任务的产出文件拉回本机之前，本机这一行还算进行中：等一会儿
@@ -470,7 +470,7 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
 
   // 4. 防回环与边界
   console.log('\n[4] 安全边界');
-  const loop = await req(gwB, 'POST', '/v1/agent/responses', { headers: { authorization: `Bearer ${agentKey(B)}`, 'x-tb-mesh-hop': '1' }, body: { input: 'x', metadata: { harness_id: 'mine:claude-code' } } });
+  const loop = await req(gwB, 'POST', '/v1/agent/responses', { headers: { authorization: `Bearer ${agentKey(B)}`, 'x-tb-mesh-hop': '1' }, body: { input: 'x', metadata: { harness_id: 'claude-code@mine' } } });
   check('经隧道转来的请求不能再转进设备网络', loop.status === 409);
   const spoof = await req(gwB, 'GET', '/v1/agent/harnesses', { headers: { authorization: 'Bearer tbm_guess', 'x-tb-mesh-from': 'dev-a' } });
   check('外部伪造设备网络头没有用', spoof.status === 401);
@@ -555,7 +555,7 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
     return b && !b.online ? b : null;
   }, 30000);
   check('B 关掉后 A 显示它离线，并保留最后一次描述', !!off && off.apps.length > 0, off ? `离线 ${off.last_seen_sec_ago}s，仍记得 ${off.apps.map((a) => a.id).join(',')}` : '');
-  const offlineCall = await req(gwA, 'POST', '/v1/agent/responses', { headers: auth, body: { input: 'x', metadata: { harness_id: 'mine:claude-code@mini' } } });
+  const offlineCall = await req(gwA, 'POST', '/v1/agent/responses', { headers: auth, body: { input: 'x', metadata: { harness_id: 'claude-code@mine/mini' } } });
   check('B 离线时派活返回明确原因', offlineCall.status === 404 && /离线/.test(offlineCall.json?.error?.message || ''), offlineCall.json?.error?.message);
   const fallback = await until(async () => { const d = await cOnA(); return d?.online && d.via?.kind === 'official' ? d : null; }, 45000);
   check('中继设备 B 掉线后，A 和 C 回落到官方中继', !!fallback, JSON.stringify((await cOnA())?.via));

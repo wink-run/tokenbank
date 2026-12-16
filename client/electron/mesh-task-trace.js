@@ -17,11 +17,12 @@ function parseJson(raw, fallback) {
   try { return JSON.parse(raw); } catch { return fallback; }
 }
 
-/** 这个任务在那台设备上用哪个应用跑的：远端报的 harness，没有就从 mine:<应用>@<设备> 里取 */
+/** 这个任务在那台设备上用哪个应用跑的：远端报的 harness，没有就从 <应用>@mine/<设备> 里取 */
 function harnessOf(row) {
   const result = parseJson(row.result, {});
   const raw = String(result.remoteHarness || row.agent_id || '');
-  return raw.replace(/^mine:/, '').replace(/@.*$/, '');
+  const parsed = require('./mesh/scheduler').parseMineHarness(raw);
+  return parsed ? parsed.id : raw.replace(/@mine(?:\/.*)?$/, '');
 }
 
 function deviceOf(row) {

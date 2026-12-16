@@ -105,6 +105,7 @@ const resource = {
   listAgentInstallations: call('resource:listAgentInstallations', {}),
   importFromAgent: call('resource:importFromAgent', {}),
   removeFromAgent: call('resource:removeFromAgent', {}),
+  installToDevice: call('resource:installToDevice', {}),
   openPath: call('resource:openPath', {}),
   previewFile: call('resource:previewFile', {}),
   packSkillFiles: call('resource:packSkillFiles', {}),

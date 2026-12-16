@@ -86,12 +86,12 @@ A 和 B 不写对端地址，靠局域网广播找到对方后直连；C 经 B �
 |---|---|
 | 设备列表 | `GET /v1/devices`：每台带 `connection`（`self` / `direct` / `relay` / `offline`）、`addr_kind`（`lan` / `tailscale` / `ipv6` / `public`）、`via`（经哪个中继）、`relay`（这台在替哪些设备转发）；顶层 `relay` 是本机在用哪个中继 |
 | 模型 | `model: "demo-model"`：本机除社区以外的供给源都没有时，交给有它的设备。`model: "mine:mini/demo-model"`：钉设备 |
-| 智能体 | `metadata.harness_id: "mine:claude-code"`（自动选）/ `"mine:claude-code@mini"`（指定）；`metadata.workspace: "demo"` |
+| 智能体 | `metadata.harness_id: "claude-code@mine"`（本机优先，接不了再选其他设备）/ `"claude-code@mine/mini"`（只在这一台）；`metadata.workspace: "demo"` |
 | 设备名称 | 和交易页「设备名称」是同一个。`PUT /v1/devices/{设备}/name` `{"name":"studio"}`，或盘点页「改名」 |
 | 点名执行 | 调智能体路由时输入以 `/codex 修一下` 或 `/codex@mini 修一下` 开头：跳过主智能体，直接交给点名的智能体 |
 | 远端任务 | 任务号是 `mesh:<device_id>:<远端任务号>`，查询、取消自动转到那台设备；本机另记一行镜像，重启后接着跟 |
 | 子任务 / 任务树 | 请求带 `metadata.parent_id`；`GET /v1/agent/responses/{id}` 带 `children`，`?tree=1` 展开整棵树 |
-| 主智能体派活（MCP） | `tb_dispatch_agent` 的 `agent_id` 可以是 `mine:codex@studio`；`background: true` 马上返回任务号；`tb_task_status(ids, wait)` 收结果 |
+| 主智能体派活（MCP） | `tb_dispatch_agent` 的 `agent_id` 可以是 `codex@mine/studio`；`background: true` 马上返回任务号；`tb_task_status(ids, wait)` 收结果 |
 | 本机设置 | `GET/PUT /v1/devices/self/settings`：`accept_agent_tasks`、`accept_model_requests`、`max_tasks`、`default_workspace`、`relay_mode`（`auto` / `on` / `off`）、`relay_pref`（`auto` / `official` / 某台的 device_id）；工作区 `POST/DELETE /v1/devices/self/workspaces` |
 | 新设备批准 | `GET /v1/devices/pending`；`POST /v1/devices/pending/{device_id}` `{"approve": true}` |
 | 路由明细 | 交给别的设备的请求记 `device` 和 `mesh_path`（直连 / 经哪个中继） |

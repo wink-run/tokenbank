@@ -139,7 +139,7 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
   console.log('\n[3] 派活');
   const run = await req(`http://127.0.0.1:${A.port}/v1/agent/responses`, 'POST', {
     headers: { authorization: `Bearer ${agentKey(A)}` },
-    body: { input: '云端模式派活', metadata: { harness_id: 'mine:claude-code@studio' } },
+    body: { input: '云端模式派活', metadata: { harness_id: 'claude-code@mine/studio' } },
   });
   const text = run.json?.output?.[0]?.content?.[0]?.text || '';
   check('A 派给 studio 的任务在 B 上完成', run.status === 200 && text.includes('设备 B 收到'), text || JSON.stringify(run.json));

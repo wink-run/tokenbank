@@ -36,48 +36,77 @@ def _quality_multiplier(online_mins: float, period_mins: float,
 _settle_lock = asyncio.Lock()
 
 
+_disconnected = {}
+
+
+async def _persist(worker):
+    if not worker.user_id:
+        return True
+    pending = getattr(worker, "_settlement_pending", None)
+    if pending is None:
+        stats = copy.deepcopy(worker.period_stats)
+        requests = sum(s["requests"] for s in stats.values())
+        if not requests:
+            return True
+        end = time.time()
+        mins = worker.period_online_mins()
+        successes = sum(s["success"] for s in stats.values())
+        ttft_count = sum(s.get("ttft_count", 0) for s in stats.values())
+        avg = sum(s.get("ttft_sum", 0) for s in stats.values()) / ttft_count if ttft_count else 0
+        pending = {
+            "batch_key": uuid.uuid4().hex, "worker_id": worker.worker_id,
+            "user_id": worker.user_id, "stats": stats, "end_epoch": end,
+            "period_start": datetime.fromtimestamp(worker.period_start).isoformat(timespec="seconds"),
+            "period_end": datetime.fromtimestamp(end).isoformat(timespec="seconds"),
+            "online_mins": mins, "output_tokens": sum(s["output_tokens"] for s in stats.values()),
+            "avg_latency": avg, "success_rate": successes / requests,
+            "multiplier": _quality_multiplier(mins, INTERVAL / 60, avg, successes / requests),
+        }
+        worker._settlement_pending = pending
+    try:
+        await db.enqueue_contribution_batch(pending["batch_key"], pending)
+    except Exception:
+        logger.exception("[settle] persist failed; retaining worker statistics")
+        return False
+    # 数据库写入期间可能又来了新请求，只扣掉快照中的累计量。
+    for model, values in pending["stats"].items():
+        current = worker.period_stats.get(model, {})
+        for key, value in values.items():
+            if key != "last_ttft_ms" and isinstance(value, (int, float)):
+                current[key] = max(0, current.get(key, 0) - value)
+        if not current.get("requests", 0):
+            worker.period_stats.pop(model, None)
+    worker.period_start = pending["end_epoch"]
+    worker._settlement_pending = None
+
+    return True
+
+
+async def flush_disconnected(worker):
+    # 连接替换和旧 websocket 的 finally 都可能调用，按同一对象串行扣减快照。
+    if not worker.user_id or not worker.period_stats:
+        return
+    _disconnected[id(worker)] = worker
+    async with _settle_lock:
+        await _drain_worker(worker)
+
+
+async def _drain_worker(worker):
+    # 上次写入结果未知时必须先重放旧键，再保存写入期间新增的贡献。
+    for _ in range(2):
+        if not await _persist(worker):
+            return
+        if not any(v.get("requests") for v in worker.period_stats.values()):
+            _disconnected.pop(id(worker), None)
+            return
+
+
 async def settle_once() -> None:
     async with _settle_lock:
-        # 记录持久化成功前不清零。提交响应丢失时，沿用同一批次键重试。
+        for worker in list(_disconnected.values()):
+            await _drain_worker(worker)
         for worker in pool.all_workers():
-            if not worker.user_id:
-                continue
-            pending = getattr(worker, "_settlement_pending", None)
-            if pending is None:
-                stats = copy.deepcopy(worker.period_stats)
-                requests = sum(s["requests"] for s in stats.values())
-                if not requests:
-                    continue
-                end = time.time()
-                mins = worker.period_online_mins()
-                successes = sum(s["success"] for s in stats.values())
-                ttft_count = sum(s.get("ttft_count", 0) for s in stats.values())
-                avg = sum(s.get("ttft_sum", 0) for s in stats.values()) / ttft_count if ttft_count else 0
-                pending = {
-                    "batch_key": uuid.uuid4().hex, "worker_id": worker.worker_id,
-                    "user_id": worker.user_id, "stats": stats, "end_epoch": end,
-                    "period_start": datetime.fromtimestamp(worker.period_start).isoformat(timespec="seconds"),
-                    "period_end": datetime.fromtimestamp(end).isoformat(timespec="seconds"),
-                    "online_mins": mins, "output_tokens": sum(s["output_tokens"] for s in stats.values()),
-                    "avg_latency": avg, "success_rate": successes / requests,
-                    "multiplier": _quality_multiplier(mins, INTERVAL / 60, avg, successes / requests),
-                }
-                worker._settlement_pending = pending
-            try:
-                await db.enqueue_contribution_batch(pending["batch_key"], pending)
-            except Exception:
-                logger.exception("[settle] persist failed; retaining worker statistics")
-                continue
-            # 数据库写入期间可能又来了新请求，只扣掉快照中的累计量。
-            for model, values in pending["stats"].items():
-                current = worker.period_stats.get(model, {})
-                for key, value in values.items():
-                    if key != "last_ttft_ms" and isinstance(value, (int, float)):
-                        current[key] = max(0, current.get(key, 0) - value)
-                if not current.get("requests", 0):
-                    worker.period_stats.pop(model, None)
-            worker.period_start = pending["end_epoch"]
-            worker._settlement_pending = None
+            await _persist(worker)
 
         # 脱离在线 worker 的持久化批次也继续处理，服务重启后同样能恢复。
         for batch in await db.pending_contribution_batches():

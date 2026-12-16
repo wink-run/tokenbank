@@ -83,7 +83,7 @@ import {
 } from '../lib/debug-image-store';
 import { presentRemoteAgentResult, presentRemoteAgentSteps } from '../../shared/remote-artifact-paths.js';
 import { useResolvedImageSrc } from '../components/ResolvedDebugImage';
-import { useMeshDevices, withMeshAgents } from '../api/meshDevices';
+import { mergeMeshAgents, useMeshDevices, withMeshAgents } from '../api/meshDevices';
 
 /** 下拉 value：同 id 跨层时用 tier:id，避免 HTML option 重复 value 选中错位 */
 function modelSelectValue(m) {
@@ -959,13 +959,19 @@ export default function Debug() {
   }, [mode]);
   // 智能管家有自己的对话页，不在游乐场里出现
   const isGuardianEntry = (a) => !!a && (a.guardian || a.id === 'assistant:tb-guardian');
-  // 我的其他设备上的智能体也列出来（mine:<id>@<设备>），点了就派到那台设备
+  // 其他设备上的智能体先摊平，再按智能体并成一行（设备在对话框里选）
   const mesh = useMeshDevices();
   const showDev = mesh.enabled && mesh.devices.length > 1;
   const allAgents = useMemo(() => (showDev ? withMeshAgents(agents, mesh.devices) : (agents || [])), [agents, showDev, mesh.devices]);
   // 其他设备上的智能体：在那台设备的哪个工作区里做（空 = 它的默认工作区）
   const [meshWorkspace, setMeshWorkspace] = useState('');
-  const playAgents = useMemo(() => (allAgents || []).filter(a => a && !isGuardianEntry(a)), [allAgents]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 对话框里选的设备。空 = 用这一行的默认设备（本机优先）
+  const [playDeviceId, setPlayDeviceId] = useState('');
+  // 侧栏一个智能体一行；同一智能体的各台设备收在 variants 里
+  const playAgents = useMemo(
+    () => mergeMeshAgents((allAgents || []).filter(a => a && !isGuardianEntry(a))),
+    [allAgents], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   // 之前选中过智能管家：回到聚合入口
   useEffect(() => {
     if (isGuardianEntry(selectedAgent)) switchAgent(null);
@@ -1120,6 +1126,13 @@ export default function Debug() {
   }, [pushTaskIdsKey, pushAgentId, pushSince]);
   const isHubMode = !selectedAgent;
   const activeAgent = isHubMode ? mainAgent : selectedAgent;
+  // 选中智能体之后，在对话框里换设备：对话还是这一行，真正执行用选中的那一台
+  const deviceVariants = (!isHubMode && selectedAgent?.variants?.length > 1) ? selectedAgent.variants : null;
+  const execAgent = deviceVariants
+    ? (deviceVariants.find((v) => v.id === playDeviceId)
+      || deviceVariants.find((v) => v.id === selectedAgent.preferredId)
+      || deviceVariants[0])
+    : activeAgent;
 
   // 聚合入口看主 Agent；直调看选中的 Agent。网关路由优先于 CLI 自带模型。
   const activeAgentModelLabel = useMemo(() => {
@@ -1666,24 +1679,48 @@ export default function Debug() {
       }
     }
     const pendingEntry = pendingAgentEntry.current;
-    const pendingAgent = pendingEntry && allAgents.find(a => a.id === pendingEntry.id);
+    const pendingAgent = pendingEntry && (
+      playAgents.find((a) => a.id === pendingEntry.id)
+      || playAgents.find((a) => (a.variants || []).some((v) => v.id === pendingEntry.id))
+    );
     if (pendingAgent) {
       pendingAgentEntry.current = null;
       switchAgent(pendingAgent, pendingEntry);
+      // switchAgent 会清掉设备；指定了某一台时再选回去
+      if (pendingEntry.id !== pendingAgent.id) setPlayDeviceId(pendingEntry.id);
       return;
     }
     const savedId = getStoreSelectedAgentId();
-    if (savedId && allAgents.some(a => a.id === savedId)) {
-      const agent = allAgents.find(a => a.id === savedId);
-      if (agent && selectedAgent?.id !== savedId) {
-        setSelectedAgent(agent);
-        selectedAgentRef.current = agent;
-        seedEmptySessionWorkingDir(savedId);
-        syncSessionToState(savedId);
-        recoverSessionHistory(savedId);
-      }
+    // 侧栏是合并后的一行；以前选中过某台设备（…@mine/设备）时，回到这一行并选中那台
+    const savedRow = playAgents.find((a) => a.id === savedId)
+      || playAgents.find((a) => (a.variants || []).some((v) => v.id === savedId));
+    if (savedRow && selectedAgent?.id !== savedRow.id) {
+      if (savedId !== savedRow.id) setPlayDeviceId(savedId);
+      setSelectedAgent(savedRow);
+      selectedAgentRef.current = savedRow;
+      seedEmptySessionWorkingDir(savedRow.id);
+      syncSessionToState(savedRow.id);
+      recoverSessionHistory(savedRow.id);
     }
-  }, [allAgents, mainAgentId]);
+  }, [allAgents, playAgents, mainAgentId]);
+
+  // 设备列表刷新后，选中行换成合并后的那一条（带着最新的各台设备）。
+  // 内容没变就不动，避免每次轮询都把当前对话的恢复逻辑再跑一遍。
+  useEffect(() => {
+    const prev = selectedAgentRef.current;
+    if (!prev?.id || !playAgents.length) return;
+    const row = playAgents.find((a) => a.id === prev.id)
+      || playAgents.find((a) => (a.variants || []).some((v) => v.id === prev.id));
+    if (!row || row === prev) return;
+    const sig = (a) => (a.variants || [a]).map((v) => [
+      v.id, v.installed, v.version || '', v.needsCliLogin, v.canInstallCli,
+      v.mesh?.device?.online, v.mesh?.why || '',
+    ].join(':')).join('|');
+    if (prev.id === row.id && sig(prev) === sig(row)) return;
+    if (prev.id !== row.id) setPlayDeviceId(prev.id);
+    selectedAgentRef.current = row;
+    setSelectedAgent(row);
+  }, [playAgents]);
 
   function setMainAgent(agent) {
     if (!agent?.id || agent.custom || agent.type === 'assistant') return;
@@ -1944,9 +1981,13 @@ export default function Debug() {
     for (const a of agents || []) {
       if (a?.id && getStoreSession(a.id).executing) keys.add(a.id);
     }
+    // 并成一行之后，侧栏看的是合并后的 id（只有远程的那行不在本机列表里）
+    for (const a of playAgents || []) {
+      if (a?.id && getStoreSession(a.id).executing) keys.add(a.id);
+    }
     return keys;
     // executing / runningRev：覆盖当前页与后台标签的启停
-  }, [agents, executing, runningRev]);
+  }, [agents, playAgents, executing, runningRev]);
 
   // 切换 Agent 标签时保存/恢复会话状态
   function switchAgent(agent, { newSession = false, resumeSession = false } = {}) {
@@ -1974,10 +2015,11 @@ export default function Debug() {
     }
     if (resumeSession && !snapshot.executing) patchStoreSession(key, { skipHistoryRecover: 0 });
     setRestoredNotice((!newSession || snapshot.executing) && !!(snapshot.conversationTurns?.length || snapshot.currentUserPrompt || snapshot.taskResult));
-    try {
-      const recent = JSON.parse(localStorage.getItem('tokenbank.recentAgents') || '[]');
-      if (agent?.id) localStorage.setItem('tokenbank.recentAgents', JSON.stringify([agent.id, ...recent.filter(id => id !== agent.id)].slice(0, 5)));
-    } catch {}
+    // 换了智能体才重置设备；同一行里换设备不走这里
+    if ((agent?.id ?? null) !== (selectedAgent?.id ?? null)) {
+      setPlayDeviceId('');
+      setMeshWorkspace('');
+    }
     setStoreSelectedAgentId(agent?.id ?? null);
     selectedAgentRef.current = agent;
     setSelectedAgent(agent);
@@ -2463,6 +2505,8 @@ export default function Debug() {
         // 若当前选中 Cursor 且已装好 CLI，同步刷新 selectedAgent
         setSelectedAgent((prev) => {
           if (!prev?.id) return prev;
+          // 合并后的一行带着各台设备，别被本机列表盖掉
+          if (prev.variants?.length) return prev;
           const next = list.find((a) => a.id === prev.id);
           return next || prev;
         });
@@ -2677,32 +2721,33 @@ export default function Debug() {
       return;
     }
     // 未安装的 CLI 不可执行；Cursor 引导一键安装官方 Agent CLI
-    if (activeAgent.type === 'cli' && activeAgent.installed === false) {
-      if (activeAgent.id === 'cursor' && activeAgent.canInstallCli) {
+    // 用对话框里选中的那一台，不看侧栏那一行（一行里可能本机没装、别的设备有）
+    const runAgent = execAgent || activeAgent;
+    if (runAgent.type === 'cli' && runAgent.installed === false) {
+      if (runAgent.id === 'cursor' && runAgent.canInstallCli) {
         await installCursorCli({ confirm: true });
       } else {
-        alert(t('debug.agent.notInstalled', { name: activeAgent.name }));
+        alert(t('debug.agent.notInstalled', { name: runAgent.name }));
       }
       return;
     }
     // 其他设备上的：派之前先说清能不能跑
-    if (activeAgent.mesh?.device && !activeAgent.mesh.device.online) {
+    if (runAgent.mesh?.device && !runAgent.mesh.device.online) {
       // 同一个智能体在别的在线设备（或本机）上有：问要不要换过去接着做
-      const base = activeAgent.mesh.base;
-      const alt = playAgents.find((x) => x.id === base && !x.mesh && x.installed !== false)
-        || playAgents.find((x) => x.mesh?.base === base && x.mesh.device?.online && !x.mesh.why);
-      const label = activeAgent.mesh.device.label;
+      const variants = selectedAgent?.variants || [];
+      const alt = variants.find((v) => v.id !== runAgent.id && !v.mesh && v.installed !== false)
+        || variants.find((v) => v.id !== runAgent.id && v.mesh?.device?.online && !v.mesh?.why);
+      const label = runAgent.mesh.device.label;
       if (alt && window.confirm(t('debug.mesh.switchAsk', { device: label, alt: alt.mesh?.device?.label || t('debug.mesh.self') }))) {
-        patchStoreSession(agentSessionKey(alt), { agentPrompt: prompt });
-        switchAgent(alt);
-        setAgentPrompt(prompt);
+        setPlayDeviceId(alt.id);
+        setMeshWorkspace('');
         return;
       }
       if (!alt) alert(t('debug.mesh.offline', { device: label }));
       return;
     }
-    if (activeAgent.mesh?.why) {
-      alert(t('debug.tabs.meshBlocked', { device: activeAgent.mesh.device?.label || '', why: activeAgent.mesh.why }));
+    if (runAgent.mesh?.why) {
+      alert(t('debug.tabs.meshBlocked', { device: runAgent.mesh.device?.label || '', why: runAgent.mesh.why }));
       return;
     }
     const execKey = agentSessionKey(selectedAgent);
@@ -2744,7 +2789,10 @@ export default function Debug() {
     const lastTurn = sess.conversationTurns?.length
       ? sess.conversationTurns[sess.conversationTurns.length - 1]
       : null;
-    const continueSession = shouldContinueTurn(activeAgent, execKey, workDir);
+    // 换了设备就不续上一台的命令行会话（上下文还在这条对话里，执行是新的一轮）
+    const runDevice = runAgent?.mesh?.device?.device_id || 'self';
+    const knownDevice = sess.playDeviceId || (runAgent?.mesh ? '' : 'self');
+    const continueSession = knownDevice === runDevice && shouldContinueTurn(runAgent, execKey, workDir);
     const resumeCliSessionId = continueSession
       ? (sess.cliSessionId || lastTurn?.cliSessionId || lastTurn?.result?.cliSessionId || undefined)
       : undefined;
@@ -2784,6 +2832,7 @@ export default function Debug() {
       delegations: {},
       sessionWorkingDir: workDir,
       sessionInstanceId: instanceId,
+      playDeviceId: runDevice,
       // 续接时保留 id，避免新一轮开始前被清空
       cliSessionId: resumeCliSessionId || sess.cliSessionId || null,
       historyThreadId: stickyThread,
@@ -2801,10 +2850,10 @@ export default function Debug() {
 
     try {
       const result = await window.electronAPI.agent.execute({
-        agentId: activeAgent.id,
+        agentId: runAgent.id,
         prompt: execPrompt,
         options: {
-          workingDir: execWorkingDirFor(activeAgent, workDir),
+          workingDir: execWorkingDirFor(runAgent, workDir),
           mode: execMode,
           mainAgentId: isHubMode ? activeAgent.id : mainAgentId,
           mcpProfile: isHubMode ? MCP_PROFILE_DEVELOPMENT : undefined,
@@ -2825,7 +2874,7 @@ export default function Debug() {
             : undefined,
           // 游乐场要边执行边显示过程，等价于接口里的 stream: true
           stream: communityAgent ? true : undefined,
-          workspace: activeAgent?.mesh && meshWorkspace ? meshWorkspace : undefined,
+          workspace: runAgent?.mesh && meshWorkspace ? meshWorkspace : undefined,
         },
       });
 
@@ -2848,11 +2897,12 @@ export default function Debug() {
         patchSession(execKey, { executing: false });
         setExecuting(false);
         // 续聊时上一轮的设备离线：问要不要换一台接着做（新会话，之前的上下文带不过去）
+        // alternatives.harnessId 是某一台设备上的 id（本机或 …@mine/设备）
         const alt = result.code === 'mesh_prev_offline' && (result.alternatives || [])
-          .map((a) => playAgents.find((x) => x.id === a.harnessId)).find(Boolean);
+          .map((a) => (selectedAgent?.variants || []).find((v) => v.id === a.harnessId)).find(Boolean);
         if (alt && window.confirm(t('debug.mesh.switchAsk', { device: result.device, alt: alt.mesh?.device?.label || t('debug.mesh.self') }))) {
-          patchStoreSession(agentSessionKey(alt), { agentPrompt: prompt });
-          switchAgent(alt);
+          setPlayDeviceId(alt.id);
+          setMeshWorkspace('');
           setAgentPrompt(prompt);
           return;
         }
@@ -2866,12 +2916,10 @@ export default function Debug() {
   }
   executeAgentRef.current = executeAgent;
 
-  /** 看护：对上一轮不满意时「重做」或「改派」（算一次纠正，用于场景路由修正和汇总复盘） */
+  /** 看护：对上一轮不满意时「重做」（算一次纠正，用于场景路由修正和汇总复盘） */
   const finishedTurn = !executing && !taskCanStop && conversationTurns.length
     ? conversationTurns[conversationTurns.length - 1]
     : null;
-  const reassignTargets = playAgents.filter((a) => a && a.id !== activeAgent?.id
-    && !(a.type === 'cli' && a.installed === false) && a.type !== 'community');
   function redoLastTurn() {
     if (!finishedTurn?.user) return;
     try {
@@ -2881,19 +2929,6 @@ export default function Debug() {
     } catch { /* ignore */ }
     executeAgent(t('debug.guardian.redoPrompt', { prompt: finishedTurn.user }));
   }
-  function reassignLastTurn(targetId) {
-    const target = (agents || []).find((a) => a.id === targetId);
-    if (!target || !finishedTurn?.user) return;
-    try {
-      window.electronAPI?.guardian?.dispatchFeedback?.({
-        type: 'reassign', from: activeAgent?.id, to: target.id, prompt: finishedTurn.user, taskId: finishedTurn.taskId,
-      });
-    } catch { /* ignore */ }
-    const text = finishedTurn.user;
-    switchAgent(target);
-    // 切过去后把原需求放进输入框，用户确认后发送
-    setTimeout(() => setAgentPrompt(text), 0);
-  }
   const turnFooter = finishedTurn?.user ? (
     <div className="flex flex-wrap items-center gap-2 pl-1 text-[11px] text-zinc-400">
       <span>{t('debug.guardian.unhappy')}</span>
@@ -2901,14 +2936,6 @@ export default function Debug() {
         className="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-800">
         {t('debug.guardian.redo')}
       </button>
-      {!isHubMode && reassignTargets.length > 0 && (
-        <select value="" onChange={(e) => { if (e.target.value) reassignLastTurn(e.target.value); }}
-          aria-label={t('debug.guardian.reassign')}
-          className="px-1.5 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300">
-          <option value="">{t('debug.guardian.reassign')}</option>
-          {reassignTargets.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-        </select>
-      )}
     </div>
   ) : null;
 
@@ -3599,10 +3626,10 @@ export default function Debug() {
                       </select>
                     </label>
                   )}
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate" title={`${selectedAgent?.name || ''} · ${selectedAgent?.mesh?.device?.label || t('reliability.local')} · ${dir || ''}`}>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate" title={`${selectedAgent?.name || ''} · ${execAgent?.mesh?.device?.label || t('reliability.local')} · ${dir || ''}`}>
                     {isCommunityPlaygroundAgent(selectedAgent) ? t('debug.header.remote')
                       : isRemotePlaygroundAgent(selectedAgent) ? t('debug.header.external')
-                      : selectedAgent?.mesh ? t('mesh.runsOnDevice', { name: selectedAgent.mesh.device.label })
+                      : execAgent?.mesh ? t('mesh.runsOnDevice', { name: execAgent.mesh.device.label })
                       : dir ? t('debug.header.inDir', { dir }) : t('debug.header.noDir')}
                   </span>
                 </span>
@@ -4141,13 +4168,32 @@ export default function Debug() {
           <div className="space-y-2">
             {/* 工作目录 + 历史 / 新会话：始终可见 */}
             <div className="flex items-center gap-2 flex-wrap min-w-0">
+              {/* 同一个智能体有多台设备：在这里换，不在左侧列表里各占一行 */}
+              {deviceVariants && (
+                <label className="shrink-0 inline-flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400" title={t('mobile.chat.device')}>
+                  <span className="shrink-0">{t('debug.agent.device')}</span>
+                  <select
+                    value={execAgent?.id || ''}
+                    onChange={(e) => { setPlayDeviceId(e.target.value); setMeshWorkspace(''); }}
+                    disabled={executing || taskCanStop}
+                    className="tb-soft-field text-xs px-2 py-1 rounded-lg max-w-[10rem]"
+                    aria-label={t('mobile.chat.device')}
+                  >
+                    {deviceVariants.map((v) => {
+                      const name = v.mesh?.device?.label || t('debug.mesh.self');
+                      const off = v.mesh && !v.mesh.device?.online;
+                      return <option key={v.id} value={v.id}>{off ? `${name} · ${t('mesh.statusOffline')}` : name}</option>;
+                    })}
+                  </select>
+                </label>
+              )}
               {/* 在我的其他设备上执行：用那台设备的工作区，本机目录用不上 */}
-              {selectedAgent?.mesh ? (() => {
-                const dev = mesh.devices.find(d => d.device_id === selectedAgent.mesh.device.device_id);
+              {execAgent?.mesh ? (() => {
+                const dev = mesh.devices.find(d => d.device_id === execAgent.mesh.device.device_id);
                 const wss = dev?.workspaces || [];
                 return (
                   <span className="flex-1 min-w-0 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400" title={t('mesh.runsOnDeviceHint')}>
-                    <span className="shrink-0">{t('mesh.runsOnDeviceIn', { name: selectedAgent.mesh.device.label })}</span>
+                    <span className="shrink-0">{t('mesh.runsOnDeviceIn', { name: execAgent.mesh.device.label })}</span>
                     <select value={meshWorkspace} onChange={(e) => setMeshWorkspace(e.target.value)} disabled={executing || taskCanStop}
                       className="tb-soft-field text-xs px-2 py-1 rounded-lg min-w-0 max-w-[14rem]" aria-label={t('mesh.workspacePick')}>
                       <option value="">{t('mesh.workspaceDefault')}{wss.find(w => w.default) ? `（${wss.find(w => w.default).name}）` : ''}</option>
@@ -4235,7 +4281,6 @@ export default function Debug() {
                   {activeAgentModelLabel}
                 </span>
               ) : null}
-              <button type="button" className={ghostBtn} disabled={!selectedAgent && !hubRouteId} onClick={() => navigate('/loops', { state: { createLoop: { target: selectedAgent?.id || hubRouteId, prompt: agentPrompt || currentUserPrompt || conversationTurns.at(-1)?.user || '', working_dir: agentWorkingDir } } })}>{t('loops.saveAs')}</button>
               <button type="button" onClick={() => setHistoryOpen(true)} className={`${ghostBtn} ml-auto`}>
                 {t('debug.agent.history')}
               </button>

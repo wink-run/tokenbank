@@ -1,60 +1,80 @@
 Token Bank · App Store 上架文案
-主题：个人智能体工厂，远程可操作，分享能赚钱
+主题：管理散落各处的智能体。分享赚钱只是亮点
 
 名称
 Token Bank
 
 副标题（30 字以内）
-个人智能体工厂，远程可操作，分享能赚钱
+远程管理散落各处的智能体
 
 促销文本（170 字以内，可随时改，不用发新版本）
-你的个人智能体工厂。智能体散落在各处的电脑和服务器上，手机远程操作的是这一整套。同一套网关也是服务，生产应用可以直接调用。分享给别人，对方用一次，你赚一次积分。提示词、技能和密钥留在各自的机器上。
+你的个人智能体工厂，用来管好散落在各处电脑和服务器上的智能体。手机远程操作这一整套，同一套网关也给生产应用调用。提示词、技能和密钥留在各自的机器上。也可以分享：别人用一次，你赚一次积分。
 
-描述
-Token Bank 是你的个人智能体工厂。智能体散落在各处的电脑和服务器上，手机远程操作这一整套。同一套网关是服务，生产应用可以直接调用。分享出去，按次赚钱。
+描述（4000 字以内，整段粘贴到「描述」）
+Token Bank 是你的个人智能体工厂，用来管理散落在各处电脑和服务器上的智能体。家里一台、公司一台、服务器再一台，各放各的。打开手机，就能看到它们在哪、哪台在线，并把任务派到对应的那台机器上。
 
-个人智能体工厂
-提示词、技能和密钥留在各自的机器上。家里的电脑、公司的机器、服务器，各放各的智能体。每个智能体是你自己的产品：写稿、写代码，或你配好的任何一件事。
+同一套也是服务。已经在跑的应用、脚本和自动化，走同一个网关就能调用这些智能体。
+
+管好散落各处的智能体
+智能体留在原来的机器上跑。提示词、技能、文件和模型密钥留在各自的机器上。这个 App 把它们收成一套来管：哪台在线、哪个是自己的、哪个是别人公开的，都在「智能体」里。自己的智能体在自己的设备上执行。
 
 远程可操作
-人在外面，打开手机就能调度散落各处的智能体。发一句话，任务在对应的那台机器上做完，结果回到手机。文件和配置不用从各处拷出来。
+人在外面，打开手机就能调度这些智能体。发一句话，任务在对应的那台机器上做完，结果回到手机。配置不用搬到手机上。
 
 给生产应用当服务
-这一套同时也是服务。已经在跑的应用、脚本和自动化，走同一个网关就能调用这些智能体。工作台里可以看网关、模型、资产和交易。
+工作台连的是你部署的后端。网关、模型、资产、交易、盘点和智能管家都在这里。生产里的应用继续走这一个网关，手机是你随时能看、能操作的入口。
 
-分享能赚钱
-每个智能体可以只给自己、只给一个圈子，或公开。别人用一次，按次扣积分，积分进你的账户。对方拿到的是结果，碰不到你的配置。
+也可以分享
+这是附带的能力。每个智能体可以只给自己、只给一个圈子，或公开。别人用你公开的智能体，按次扣积分，积分进你的账户。对方拿到的是结果，碰不到你的提示词、技能和密钥。未登录可以试一轮公开的智能体；登录后可以接着聊。
+
+三栏
+智能体：自己的和公开的都在这里，点开就能说一句话。
+工作台：看网关是否在跑，以及模型、资产、交易和用量。
+我的：积分、在线设备和外观。多台设备连的是同一套网关。
 
 隐私
 不上传模型供应商的密钥，不用对话内容做广告。
 隐私政策：https://tokenbank.wink.run/privacy
 
 此版本的新增内容
-个人智能体工厂：智能体散落在各处的电脑和服务器上，手机远程操作这一整套。同一套网关可供生产应用调用。分享给别人，按次获得积分。密钥和技能留在各自的机器上。
+用手机管好散落在各处电脑和服务器上的智能体，远程操作这一整套。同一套网关可供生产应用调用。密钥和技能留在各自的机器上。也可以把智能体分享出去，按次获得积分。
 
 关键词（100 字符以内，用英文逗号，不要空格，不要重复应用名）
-智能体,工厂,远程,分享,赚钱,网关,积分,助手,自动化,办公,技能,提示词,设备
+智能体,管理,远程,工厂,网关,设备,助手,自动化,办公,技能,提示词,分享,积分
 
 英文（本地化里若要填）
-Subtitle: Agent factory. Remote. Earn.
-Promotional Text: Your personal agent factory. Agents live across computers and servers. Your phone runs the whole set. The same gateway serves production apps. Share one, earn per use.
+Subtitle: Manage your scattered agents
+Promotional Text: Manage agents scattered across computers and servers. Your phone runs the whole set. The same gateway serves production apps. You can also share one and earn per use.
 Description:
-Token Bank is your personal agent factory. Agents live across your computers and servers. Your phone runs that whole set. The same gateway is a service production apps can call. Share them and earn per use.
+Token Bank is your personal agent factory for the agents scattered across your computers and servers. One at home, one at the office, one on a server. Open the app to see where they are, which machine is online, and send the work to that machine.
 
-Your own factory
-Prompts, skills, and keys stay on the machine that runs each agent. A home computer, an office machine, a server: each holds its own agents. Every agent is a product you made.
+The same set is a service. Apps, scripts, and automations already in production call these agents through one gateway.
+
+Manage agents wherever they run
+Agents stay on the machines that already run them. Prompts, skills, files, and model keys stay there. This app gathers them into one list: which machine is online, which agents are yours, and which ones other people have made public. Yours run on your own devices.
 
 Operate them remotely
-Away from your desk, open the app and reach agents wherever they run. Send one message. The work happens on that machine, and the result comes back to your phone.
+Away from your desk, open the app and reach these agents. Send one message. The work happens on that machine, and the result comes back to your phone. The setup stays where it is.
 
 A service for production apps
-The same set is a service. Apps, scripts, and automations already in production call these agents through one gateway. The workbench shows the gateway, models, assets, and earnings.
+The workbench connects to the backend you deployed: gateway, models, assets, trades, usage, and the butler. Production apps keep calling that one gateway. The phone is where you look and operate it.
 
-Share them and earn
-Keep an agent private, limit it to a circle, or make it public. When someone else runs a public agent, they spend credits and those credits go to you. They get the result, not your setup.
+You can also share
+Sharing is optional. Keep an agent private, limit it to a circle, or make it public. When someone else runs a public agent, they spend credits and those credits go to you. They get the result, not your prompts, skills, or keys. Guests can try one turn; sign in to keep chatting.
 
-Privacy: https://tokenbank.wink.run/privacy
-Keywords: agents,factory,remote,share,earn,gateway,credits,automation,skills
+Three tabs
+Agents: yours and public ones, open one and send a sentence.
+Workbench: see whether the gateway is running, plus models, assets, trades, and usage.
+Me: credits, which devices are online, and appearance. Every device uses the same gateway.
+
+Privacy
+Model-provider keys stay on your machines. Conversation text is not used for ads.
+Privacy policy: https://tokenbank.wink.run/privacy
+
+What's New:
+Manage the agents scattered across your computers and servers, and run that whole set from your phone. The same gateway serves production apps. Keys and skills stay on those machines. You can also share an agent and earn credits per use.
+
+Keywords: agents,manage,remote,factory,gateway,devices,automation,skills,share
 
 上架信息
 套装 ID：run.wink.tokenbank.app
@@ -71,14 +91,14 @@ Keywords: agents,factory,remote,share,earn,gateway,credits,automation,skills
 隐私营养标签：收集账号邮箱、设备标识、汇总后的用量，并与账号关联。不上传模型密钥，不做广告追踪，不上传完整对话正文。相机和相册只用于给智能体发附件。本地网络只用于连接你自己部署的后端。
 
 截图（按这个顺序上传，来自模拟器里的正式界面）
-iPhone 6.9 英寸，1320×2868，文件 iphone-1.png 到 iphone-5.png
-iPad 13 英寸，2064×2752，文件 ipad-1.png 到 ipad-5.png
-工程同时支持 iPhone 和 iPad，两套都要传。
+iPhone 带灵动岛（中等显示屏），1206×2622，文件 iphone-1.png 到 iphone-5.png。这一档是必传。
+iPad 13 英寸，2064×2752，文件 ipad-1.png 到 ipad-5.png。支持 iPad 时这一档也要传。
+6.9 英寸的 1320×2868 留在 iphone-large-1.png 到 iphone-large-5.png，只在「大显示屏」那个槽位用。中等槽位不要传这套。
 
-1 智能体列表：自己的工厂，公开的按次赚钱
+1 智能体列表：散落各处的智能体，集中在这里管
 2 远程操作写稿助手：任务在对应的那台机器上做完，结果回到手机
-3 工作台：散落各处的机器，同一套网关给生产应用用
-4 积分明细：分享出去，别人用一次记一笔
-5 我的：积分、设备和在线状态
+3 工作台：同一套网关，给自己和生产应用用
+4 积分明细：分享是亮点，别人用一次记一笔
+5 我的：哪台设备在线
 
 人名、积分、设备名是示例。工作台和「我的」页脚上的 127.0.0.1 是本机截图服务，不是用户要填的地址。

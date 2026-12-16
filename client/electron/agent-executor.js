@@ -540,7 +540,7 @@ const MESH_LOST_AFTER_MS = 30 * 60 * 1000;
 /** 跟了这么久还没做完，也先停下标失联 */
 const MESH_TRACK_MAX_MS = 48 * 3600 * 1000;
 const MESH_STATUS = { in_progress: 'running', queued: 'pending', completed: 'completed', failed: 'failed', cancelled: 'cancelled' };
-function isMeshTarget(id) { return String(id || '').trim().startsWith('mine:'); }
+function isMeshTarget(id) { return !!require('./mesh/scheduler').parseMineHarness(id); }
 function isMeshTaskId(id) { return String(id || '').startsWith('mesh:'); }
 function safeJson(text, fallback) { try { return JSON.parse(text); } catch { return fallback; } }
 /** 远端响应里的正文。output 为空时，用带回来的 output 步骤拼（增量接上，全文快照盖过增量） */
@@ -656,6 +656,18 @@ class AgentExecutor extends EventEmitter {
     return localStats.requireDb(STATS_DIR);
   }
 
+  // 先固定设备再发送。响应丢失或两进程同时选路，均以首次落库的设备为准。
+  pinMeshDevice({ key, digest }, candidate) {
+    const db = this._getDb();
+    db.exec('CREATE TABLE IF NOT EXISTS mesh_dispatch (request_key TEXT PRIMARY KEY, digest TEXT NOT NULL, device TEXT NOT NULL, created_at INTEGER NOT NULL)');
+    return db.transaction(() => {
+      if (candidate) db.prepare('INSERT OR IGNORE INTO mesh_dispatch VALUES (?,?,?,?)').run(key, digest, candidate, Date.now());
+      const saved = db.prepare('SELECT * FROM mesh_dispatch WHERE request_key=?').get(key);
+      if (saved && saved.digest !== digest) throw Object.assign(new Error('同一请求键不能更换任务内容'), {status:409});
+      return saved?.device;
+    }).immediate();
+  }
+
   /** 与任务记录同时落盘的重试标识：重启后回放同一任务，而非重新执行。 */
   findHttpRequest(key) {
     const row = this._getDb().prepare(`SELECT id, context FROM agent_tasks
@@ -705,10 +717,10 @@ class AgentExecutor extends EventEmitter {
     const raw = String(agentId || '').trim();
     if (!raw) throw new Error('缺少 agent_id');
 
-    // 我其他设备上的：mine:<智能体>@<设备>。列表在界面侧拼出来，本机名单里没有，按原样认
+    // 我其他设备上的：<智能体>@mine 或 <智能体>@mine/<设备>
     if (isMeshTarget(raw)) {
       const parsed = require('./mesh/scheduler').parseMineHarness(raw);
-      if (parsed?.id) return parsed.device ? `mine:${parsed.id}@${parsed.device}` : `mine:${parsed.id}`;
+      if (parsed?.id) return require('./mesh/scheduler').formatMineHarness(parsed.id, parsed.device);
     }
 
     // 内置 CLI（claude-code 等）不依赖列表缓存。缓存里暂时没有时也不应报未知。
@@ -725,13 +737,15 @@ class AgentExecutor extends EventEmitter {
       parseCommunityAgentId,
     } = require('./community-agents');
 
-    // 社区智能体：community:<assistant_id>[@用户名]，不带设备 id。不用先记住，直接能派
+    // 社区智能体：community:<id>@用户名，钉设备再加 /设备名
     if (isCommunityAgentId(raw)) {
-      const hired = getKnown(raw);
-      if (hired?.id) return makeCommunityAgentId(hired.assistant_id, hired.owner || hired.owner_nickname);
       const parsed = parseCommunityAgentId(raw);
-      if (parsed?.assistant_id) {
-        return makeCommunityAgentId(parsed.assistant_id, parsed.owner);
+      const hired = getKnown(raw);
+      const aid = parsed?.assistant_id || hired?.assistant_id;
+      const owner = parsed?.owner || hired?.owner || hired?.owner_nickname;
+      if (aid) {
+        const id = makeCommunityAgentId(aid, owner);
+        return parsed?.device && id.includes('@') ? `${id}/${parsed.device}` : id;
       }
     }
 
@@ -1058,7 +1072,7 @@ class AgentExecutor extends EventEmitter {
    * @returns {Promise<{taskId: string}>}
    */
   async execute(agentId, prompt, options = {}) {
-    // mine:<智能体>[@设备]：交给我的某台设备。选到本机就照常往下走
+    // <智能体>@mine[/设备]：交给我的某台设备。选到本机就照常往下走
     if (isMeshTarget(agentId)) {
       if (options.previousTaskId) this._lockSession(options.previousTaskId);
       const r = await this._submitMeshTask(agentId, prompt, options);
@@ -1187,7 +1201,7 @@ class AgentExecutor extends EventEmitter {
     return { taskId: started.taskId, agentId: started.canonicalId, device: started.device };
   }
 
-  /** 建子任务、发「已派发」事件。本机智能体、mine: 目标都走这里 */
+  /** 建子任务、发「已派发」事件。本机智能体、@mine 目标都走这里 */
   async _startDispatch(agentId, prompt, options = {}) {
     const parentTaskId = options.parentTaskId;
     const mesh = isMeshTarget(agentId);
@@ -1371,12 +1385,22 @@ class AgentExecutor extends EventEmitter {
     if (busy) throw Object.assign(new Error(`已经有一轮在接着它做（${busy.id}），等它结束`), { status: 409 });
   }
 
-  // ── 设备网络（mine: 目标、mesh: 任务号） ───────────────────────────────────
+  // ── 设备网络（@mine 目标、mesh: 任务号） ───────────────────────────────────
 
   /** 交给另一台设备；选到本机时返回 { local } */
   async _submitMeshTask(agentId, prompt, options = {}) {
     const glue = require('./mesh/glue');
     if (!options.idempotencyKey) options.idempotencyKey = crypto.randomUUID();
+    const binding = options.httpIdempotency || {
+      key: 'dispatch:' + crypto.createHash('sha256').update(options.idempotencyKey).digest('hex'),
+      digest: crypto.createHash('sha256').update(JSON.stringify([agentId,prompt,options.workspace,options.workingDir,options.previousTaskId])).digest('hex'),
+    };
+    options.httpIdempotency = binding;
+    const existing = this.findHttpRequest(binding.key);
+    if (existing) {
+      if (existing.digest !== binding.digest) throw Object.assign(new Error('同一请求键不能更换任务内容'), {status:409});
+      return {taskId:existing.taskId};
+    }
     const metadata = {};
     if (options.workspace) metadata.workspace = options.workspace;
     // 带的图片、附件：登记成清单，那台设备开工前经设备通道拉过去（不走云存储）
@@ -1403,12 +1427,13 @@ class AgentExecutor extends EventEmitter {
       metadata,
       previousResponseId: prevMesh,
       idempotencyKey: options.idempotencyKey,
+      pinDevice: candidate => this.pinMeshDevice(binding, candidate),
       // 续上一轮时那台设备的会话已经在它自己的目录里，不再按本机目录映射
       localDir: prevMesh ? undefined : (options.workingDir || undefined),
     });
     if (r.local) return { local: r.local };
     this.trackMeshTask(r.id, {
-      agentId: `mine:${r.target}@${r.device}`,
+      agentId: require('./mesh/scheduler').formatMineHarness(r.target, r.device),
       device: r.device,
       prompt,
       parentTaskId: options.parentTaskId || null,
@@ -1610,7 +1635,7 @@ class AgentExecutor extends EventEmitter {
       VALUES (?, ?, ?, ?, 'running', ?, ?)
     `).run(
       taskId,
-      info.agentId || 'mine:',
+      info.agentId || '',
       String(info.prompt || ''),
       JSON.stringify({
         mesh: true,
@@ -1754,7 +1779,8 @@ class AgentExecutor extends EventEmitter {
         // 第 -1 步是本机加的说明（在哪个工作区跑），不算远端的（远端从第 0 步数起）
         try { have = this._getDb().prepare('SELECT COUNT(*) AS n FROM agent_task_steps WHERE task_id = ? AND step_number >= 0').get(taskId)?.n || 0; } catch { have = 0; }
         const resp = await glue.fetchAgentTask(taskId, 'get', { stepsAfter: have });
-        if (resp.status === 'unreachable') {
+        if (stopped) return;
+        if (resp.status === 'unreachable' || resp.httpStatus >= 400) {
           delay = Math.min(delay * 2, 15000);
           unreachableSince = unreachableSince || Date.now();
           lastError = resp.error?.message || lastError;
@@ -1798,7 +1824,7 @@ class AgentExecutor extends EventEmitter {
       timer = setTimeout(tick, delay);
       timer.unref?.();
     };
-    this._meshPollers.set(taskId, { stop });
+    this._meshPollers.set(taskId, { stop, offline: () => !!unreachableSince });
     timer = setTimeout(tick, delay);
     timer.unref?.();
   }
@@ -1815,7 +1841,7 @@ class AgentExecutor extends EventEmitter {
       const rows = this._getDb().prepare(`
         SELECT id FROM agent_tasks
         WHERE id LIKE ? AND (status IN ('pending', 'running')
-          OR (status = 'failed' AND json_extract(result, '$.lost') = 1 AND created_at >= ?))
+          OR (status = 'failed' AND json_extract(result, '$.lost') = 1 AND (created_at >= ? OR json_extract(context, '$.loopId') IS NOT NULL)))
       `).all(prefix, since);
       for (const r of rows) this._pollMeshTask(r.id);
       return rows.length;
@@ -1843,7 +1869,7 @@ class AgentExecutor extends EventEmitter {
     }
   }
 
-  /** 派发目标：本机智能体 + 我的其他设备上的（mine:x、mine:x@设备） */
+  /** 派发目标：本机智能体 + 我的其他设备上的（x@mine、x@mine/设备） */
   async listDispatchTargets(options = {}) {
     const local = await this.listAvailableAgents(options);
     let mesh = [];
@@ -1869,7 +1895,7 @@ class AgentExecutor extends EventEmitter {
     const hired = getKnown(canonicalId);
     const parsed = parseCommunityAgentId(canonicalId) || {};
     const assistantId = hired?.assistant_id || parsed.assistant_id;
-    // @用户名交给云端，在该出租者当前在线的设备里自动选，不钉设备
+    // @用户名/设备名：没写设备就在他的在线设备里选；写了就只跑那一台
     const owner = parsed.owner || hired?.owner || hired?.owner_nickname || null;
     if (!assistantId) throw new Error(`无效社区智能体 id: ${canonicalId}`);
 
@@ -1908,6 +1934,7 @@ class AgentExecutor extends EventEmitter {
         assistantId,
         prompt,
         owner,
+        workerId: parsed.device || parsed.worker_id || undefined,
         timeoutMs: options.timeoutMs,
         images: options.images,
         files: options.files,
@@ -2099,7 +2126,7 @@ class AgentExecutor extends EventEmitter {
     const parsed = parseCommunityAgentId(agentId) || {};
     const assistantId = hired?.assistant_id || parsed.assistant_id;
     if (!assistantId) throw new Error(`无效社区智能体 id: ${agentId}`);
-    // 和接口同一套标识：community:<id>@<用户名>，云端自动选设备
+    // community:<id>@<用户名>[/设备]：没写设备时云端在他的在线设备里选
     const owner = await resolveCommunityOwner(
       assistantId,
       parsed.owner || hired?.owner || hired?.owner_nickname,
@@ -2122,6 +2149,7 @@ class AgentExecutor extends EventEmitter {
       assistantId,
       prompt,
       owner,
+      workerId: parsed.device || parsed.worker_id || undefined,
       timeoutMs: options.timeoutMs,
       // 对方设备执行：附图 / 文件随任务下发，由对方落盘
       images: options.images,
@@ -3346,12 +3374,12 @@ class AgentExecutor extends EventEmitter {
   async cancel(taskId) {
     if (isMeshTaskId(taskId)) {
       const resp = await require('./mesh/glue').fetchAgentTask(taskId, 'cancel');
-      this._applyMeshResponse(taskId, resp);
-      this._meshPollers.get(taskId)?.stop();
-      const payload = this._persistCancelledTask(taskId, null);
-      if (resp.status === 'unreachable') {
-        return { success: !!payload, error: resp.error?.message, unreachable: true };
+      if (resp.httpStatus >= 400 || !TERMINAL.includes(MESH_STATUS[resp.status])) {
+        return { success: false, unreachable: true, error: resp.error?.message || '远端尚未确认停止，请稍后核对' };
       }
+      const applied = this._applyMeshResponse(taskId, resp);
+      if (applied === true) this._meshPollers.get(taskId)?.stop();
+      if (resp.status !== 'cancelled') return { success:false, error:'任务已经结束，请查看实际结果' };
       return { success: true, cliSessionId: null };
     }
     const task = this.runningTasks.get(taskId);
@@ -3546,16 +3574,16 @@ class AgentExecutor extends EventEmitter {
       };
     };
     // 应用列表里每个智能体一行「今天几个任务、成功几个、平均多久」
-    // 派到我其他设备上跑的（mine:<它>@<设备>）算回它自己，另记几个在其他设备上
+    // 派到我其他设备上跑的（<它>@mine/<设备>）算回它自己，另记几个在其他设备上
     const baseOf = (id) => {
-      const m = /^mine:(.+?)(?:@.*)?$/.exec(String(id || ''));
-      return m ? m[1] : id;
+      const parsed = require('./mesh/scheduler').parseMineHarness(id);
+      return parsed ? parsed.id : id;
     };
     const groups = {};
     for (const r of rows) (groups[baseOf(r.agent_id)] = groups[baseOf(r.agent_id)] || []).push(r);
     const byAgent = {};
     for (const [id, list] of Object.entries(groups)) {
-      const remote = list.filter((r) => String(r.agent_id || '').startsWith('mine:')).length;
+      const remote = list.filter((r) => require('./mesh/scheduler').parseMineHarness(r.agent_id)).length;
       byAgent[id] = { ...sum(list), ...(remote ? { remote } : {}) };
     }
     const all = sum(rows);
@@ -3589,15 +3617,15 @@ class AgentExecutor extends EventEmitter {
         WHERE (agent_id = ? OR agent_id LIKE ?) AND created_at >= ?
         ORDER BY created_at DESC
         LIMIT ?
-      `).all(id, `mine:${id}@%`, since, n);
+      `).all(id, `${id}@mine%`, since, n);
     } catch {
       return [];
     }
-    // 派到我其他设备上跑的（mine:<它>@<设备>）也算它的任务，标上设备，带产出文件
+    // 派到我其他设备上跑的（<它>@mine/<设备>）也算它的任务，标上设备，带产出文件
     return rows.map((r) => {
       let result = {};
       try { result = r.result ? JSON.parse(r.result) : {}; } catch { result = {}; }
-      const mesh = String(r.agent_id || '').startsWith('mine:');
+      const mesh = require('./mesh/scheduler').parseMineHarness(r.agent_id);
       const external = String(r.agent_id || '').startsWith('external:');
       return {
         id: r.id,
@@ -3608,7 +3636,7 @@ class AgentExecutor extends EventEmitter {
         started_at: r.started_at || null,
         completed_at: r.completed_at || null,
         output: taskResultText(r.result),
-        ...(mesh ? { device: result.device || String(r.agent_id).split('@').pop() || null } : {}),
+        ...(mesh ? { device: result.device || mesh.device || null } : {}),
         ...(external && result.device ? { device: result.device } : {}),
         ...(Array.isArray(result.files) && result.files.length ? { files: result.files.map((f) => ({ token: f.token, name: f.name, size: f.size, path: f.path || null, pending: !!f.pending, error: f.error || '' })) } : {}),
         // 雇来的任务：对方报的进度摘要
@@ -3628,7 +3656,9 @@ class AgentExecutor extends EventEmitter {
       const text = meshOutputText(resp);
       return {
         id: taskId,
-        agent_id: resp.metadata?.harness_id ? `mine:${resp.metadata.harness_id}` : 'mine:',
+        agent_id: resp.metadata?.harness_id
+          ? require('./mesh/scheduler').formatMineHarness(resp.metadata.harness_id, resp.metadata?.mesh_device || resp.metadata?.device)
+          : '',
         prompt: '',
         context: { mesh: true, meshDevice: (resp.metadata?.mesh_device || resp.metadata?.device) || null },
         status: resp.status === 'unreachable' ? 'unreachable' : (MESH_STATUS[resp.status] || 'running'),
@@ -3668,6 +3698,7 @@ class AgentExecutor extends EventEmitter {
 
     return {
       ...task,
+      meshOffline: this._meshPollers.get(taskId)?.offline?.() || false,
       context: task.context ? JSON.parse(task.context) : {},
       result: task.result ? JSON.parse(task.result) : null,
       steps,

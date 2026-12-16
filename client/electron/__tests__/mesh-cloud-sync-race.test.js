@@ -18,7 +18,7 @@ function fixture() {
     syncAddressBook = async () => true;
     adoptPeers = rows => applied.push(rows);
     rememberAddrs = () => {};
-    module.exports.testSync = { run: cloudSync, set(c, n) { cloud = c; node = n; }, state: cloudState, lock: () => cloudSyncing };
+    module.exports.testSync = { submit: submitAgentTask, run: cloudSync, set(c, n) { cloud = c; node = n; }, state: cloudState, lock: () => cloudSyncing };
   `, context, { filename });
   const pair = () => ({
     n: { opts: {}, addrInfo: () => ({ endpoint_id: 'test', direct_addrs: [] }), setRevoked() {}, setVerified() {} },
@@ -111,4 +111,21 @@ test('current session still reports a real peers request failure', async () => {
   assert.match(f.sync.state.error, /在线设备：HTTP 503/);
   assert.ok(f.sync.state.lastSync > 0);
   assert.equal(f.sync.lock(), false);
+});
+
+test('提交响应丢失后，负载变化或设备离线都不能把重试转给另一台设备',async()=>{
+  const {sync}=fixture();
+  const devices=['a','b'].map((id,i)=>({device_id:id,name:id,online:true,
+    descriptor:{apps:[{id:'codex'}],load:{running:i,max:5}}}));
+  const sent=[];
+  sync.set(null,{directory:{list:()=>devices},proxy:async id=>{sent.push(id);throw new Error('lost reply');}});
+  let binding;
+  const submit=()=>sync.submit({harnessId:'codex@mine',input:'test',idempotencyKey:'stable',
+    pinDevice:candidate=>binding ||= candidate});
+  await assert.rejects(submit(),/lost reply/);
+  devices[0].descriptor.load.running=4;
+  await assert.rejects(submit(),/lost reply/);
+  devices[0].online=false;
+  await assert.rejects(submit(),/原执行设备离线/);
+  assert.deepEqual(sent,['a','a']);
 });

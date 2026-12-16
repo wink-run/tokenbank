@@ -36,13 +36,20 @@ function parseCommunityAgentId(agentId) {
   const rest = raw.slice(COMMUNITY_PREFIX.length);
   if (!rest) return null;
   const at = rest.indexOf('@');
-  if (at < 0) return { assistant_id: rest, worker_id: null, owner: null };
-  const suffix = rest.slice(at + 1) || '';
+  if (at < 0) return { assistant_id: rest, worker_id: null, owner: null, device: null };
+  let suffix = rest.slice(at + 1) || '';
+  // @用户名/设备名：斜线后面是出租人的那一台
+  let device = null;
+  const slash = suffix.indexOf('/');
+  if (slash >= 0) {
+    device = suffix.slice(slash + 1) || null;
+    suffix = suffix.slice(0, slash);
+  }
   // 旧链接 @ 后面是设备 id，不当作用户名
   if (DEVICE_ID_RE.test(suffix)) {
-    return { assistant_id: rest.slice(0, at), worker_id: suffix, owner: null };
+    return { assistant_id: rest.slice(0, at), worker_id: suffix, owner: null, device };
   }
-  return { assistant_id: rest.slice(0, at), worker_id: null, owner: suffix || null };
+  return { assistant_id: rest.slice(0, at), worker_id: null, owner: suffix || null, device };
 }
 
 function isCommunityAgentId(agentId) {

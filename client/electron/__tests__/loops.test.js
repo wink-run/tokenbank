@@ -35,6 +35,17 @@ test('trigger validation and daily/weekly occurrence use host wall time',()=>{
   assert.equal(daily.getDate(),17);assert.equal(daily.getHours(),9);
   const weekly=new Date(nextRun({kind:'weekly',day:date.getDay(),time:'09:00'},+date));
   assert.equal(weekly.getDate(),23);assert.equal(nextRun({kind:'event'},+date),null);
+  assert.throws(()=>normalizeTrigger({kind:'cron',expr:'* * *'}));
+  assert.throws(()=>normalizeTrigger({kind:'cron',expr:'0 0 31 2 *'}));
+  assert.equal(normalizeTrigger({kind:'cron',expr:'  @daily '}).expr,'@daily');
+  const step=new Date(nextRun({kind:'cron',expr:'*/15 * * * *'},+new Date(2026,11,16,10,7,30)));
+  assert.equal(step.getHours(),10);assert.equal(step.getMinutes(),15);
+  const weekday=new Date(nextRun({kind:'cron',expr:'0 9 * * 1-5'},+date));
+  assert.equal(weekday.getDate(),17);assert.equal(weekday.getHours(),9);assert.equal(weekday.getMinutes(),0);
+  const either=new Date(nextRun({kind:'cron',expr:'30 4 1,15 * 5'},+new Date(2026,11,16,0,0,0)));
+  assert.equal(either.getDate(),18);assert.equal(either.getHours(),4);assert.equal(either.getMinutes(),30);
+  const names=new Date(nextRun({kind:'cron',expr:'0 9 * * MON-FRI'},+date));
+  assert.equal(names.getTime(),weekday.getTime());
 });
 test('definitions persist, auto-name, editing instructions does not move the schedule',t=>{
   const f=setup(t),row=f.create({trigger:{kind:'interval',minutes:30}});
@@ -102,7 +113,7 @@ test('ambiguous dispatch after process death is flagged rather than blindly retr
   assert.equal(r.lastRun.status,'failed');assert.equal(r.needs_attention,true);assert.equal(f.calls.length,1);
 });
 test('remote disconnect retains task identity and reconnect resumes result tracking',async t=>{
-  const f=setup(t),row=f.create({target:'mine:codex@mini'});await f.s.run(row.id);await drain();
+  const f=setup(t),row=f.create({target:'codex@mine/mini'});await f.s.run(row.id);await drain();
   f.tasks.delete('task-0');await f.s.tick();assert.equal(f.s.get(row.id).lastRun.status,'running');
   f.tasks.set('task-0',{status:'completed',result:{summary:'remote done'}});await f.s.tick();
   assert.equal(f.s.get(row.id).lastRun.summary,'remote done');assert.equal(f.calls.length,1);
@@ -117,6 +128,10 @@ test('archive is reversible, cancellation does not claim success when remote is 
   f.executor.cancel=async()=>({unreachable:true,error:'offline'});await assert.rejects(f.s.cancel(row.id),/offline/);assert.equal(f.s.get(row.id).lastRun.status,'running');
   f.executor.cancel=async()=>({success:true});await f.s.cancel(row.id);f.s.archive(row.id,true);await assert.rejects(f.s.run(row.id),/已归档/);
   const restored=f.s.archive(row.id,false);assert.equal(restored.runs.length,1);assert.equal(restored.enabled,false);
+  assert.throws(()=>f.s.remove(row.id),/归档/);
+  f.s.archive(row.id,true);f.s.remove(row.id);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM loops WHERE id=?').get(row.id).n,0);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM loop_runs WHERE loop_id=?').get(row.id).n,0);
 });
 test('a stalled status query is bounded and does not forget the original task',async t=>{
   const f=setup(t),row=f.create();await f.s.run(row.id);await drain();
@@ -143,4 +158,82 @@ test('successful explicit retry clears attention while leaving scheduling paused
   const f=setup(t),row=f.create();await f.s.run(row.id);await drain();f.tasks.set('task-0',{status:'failed',error:'temporary failure'});await f.s.tick();
   await f.s.run(row.id);await drain();f.tasks.set('task-1',{status:'completed',result:{summary:'fixed'}});await f.s.tick();
   const detail=f.s.get(row.id);assert.equal(detail.needs_attention,false);assert.equal(detail.enabled,false);assert.equal(detail.lastRun.status,'completed');
+});
+
+test('失联镜像不是终态，恢复后同一执行补回结果',async t=>{
+  const f=setup(t),row=f.create();
+  await f.s.run(row.id);await drain();
+  f.tasks.set('task-0',{status:'failed',result:{lost:true},error:'offline'});
+  await f.s.tick();
+  assert.equal(f.s.get(row.id).lastRun.waiting,'offline');
+  await assert.rejects(f.s.run(row.id),/正在执行/);
+  f.tasks.set('task-0',{status:'completed',result:{summary:'ok'}});
+  await f.s.tick();
+  const done=f.s.get(row.id);
+  assert.equal(done.lastRun.status,'completed');
+  assert.equal(done.lastRun.waiting,null);
+  assert.equal(done.enabled,true);
+  assert.equal(f.calls.length,1);
+});
+
+test('查询异常释放全局名额，原任务继续保持互斥',async t=>{
+  const f=setup(t),rows=Array.from({length:4},()=>f.create());
+  for (const row of rows.slice(0,3)) await f.s.run(row.id);
+  await drain();f.tasks.clear();await f.s.tick();f.advance(61000);
+  await f.s.run(rows[3].id);await drain();
+  assert.equal(f.calls.length,4);
+  await assert.rejects(f.s.run(rows[0].id),/正在执行/);
+});
+
+test('事件重试使用原指令、原事件和当前建议；切换执行者后默认隔离',async t=>{
+  const f=setup(t),row=f.create({trigger:{kind:'event'}});
+  const {token}=f.s.eventInfo(row.id);
+  const event={event_id:'example',payload:{ref:'order-941'}};
+  const original=await f.s.event(row.id,token,event);await drain();
+  f.tasks.set('task-0',{status:'failed',error:'failed once'});await f.s.tick();
+  f.s.save({id:row.id,prompt:'New instruction'});
+  f.s.feedback(row.id,'my suggestion');
+  await f.s.run(row.id,{retryOf:original.id});await drain();
+  assert.match(f.calls[1].prompt,/order-941/);
+  assert.match(f.calls[1].prompt,/Summarize this project/);
+  assert.match(f.calls[1].prompt,/my suggestion/);
+  f.tasks.set('task-1',{status:'completed',result:{summary:'old secret'}});await f.s.tick();
+  const detail=f.s.get(row.id);
+  assert.equal(detail.lastRun.retry_of,original.id);
+  assert.equal(detail.lastRun.sent_feedback,1);
+  assert.equal(detail.enabled,false);
+  f.s.save({id:row.id,target:'community:new'});
+  await assert.rejects(f.s.run(row.id,{retryOf:original.id}),/执行范围/);
+  await f.s.run(row.id);await drain();
+  assert.equal(f.calls[2].prompt,'New instruction');
+  assert.equal(f.s.get(row.id).runs.length,3);
+});
+
+test('历史清理保留运行中任务和去重凭据，不再保存事件正文',async t=>{
+  const f=setup(t),row=f.create({trigger:{kind:'event'}});
+  const {token}=f.s.eventInfo(row.id);
+  const event={event_id:'id',payload:'confidential'};
+  const first=await f.s.event(row.id,token,event);await drain();
+  f.tasks.set('task-0',{status:'completed'});await f.s.tick();
+  const active=await f.s.run(row.id);await drain();
+  require('../loops').purgeLoopRuns(f.db,f.deps.now()+1);
+  assert.deepEqual(f.s.get(row.id).runs.map(r=>r.id),[active.id]);
+  assert.equal((await f.s.event(row.id,token,event)).id,first.id);
+  assert.equal(f.calls.length,2);
+  assert.doesNotMatch(JSON.stringify(f.db.prepare('SELECT * FROM loop_receipts').all()),/confidential/);
+  await assert.rejects(f.s.event(row.id,token,{...event,payload:'changed'}),e=>e.status===409);
+});
+
+test('停止本次不暂停自动触发，设备未确认前保留跟踪',async t=>{
+  const f=setup(t),row=f.create({trigger:{kind:'interval',minutes:5}});
+  await f.s.run(row.id);await drain();
+  f.executor.cancel=async()=>({success:false,unreachable:true});
+  await assert.rejects(f.s.cancel(row.id));
+  assert.equal(f.s.get(row.id).lastRun.waiting,'cancel');
+  f.advance(31000);f.executor.cancel=async()=>({success:true});await f.s.tick();
+  const detail=f.s.get(row.id);
+  assert.equal(detail.lastRun.status,'cancelled');
+  assert.equal(detail.enabled,true);
+  assert.equal(detail.next_run,row.next_run);
+  assert.equal(detail.needs_attention,false);
 });

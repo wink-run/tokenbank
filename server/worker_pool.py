@@ -435,7 +435,7 @@ class WorkerPool:
             (cooled if self.is_cooling(getattr(w, "worker_id", ""), model) else fresh).append(w)
         return fresh + cooled if cooled else fresh
 
-    def add(self, worker: WorkerConnection) -> None:
+    def add(self, worker: WorkerConnection) -> list[WorkerConnection]:
         """接入真实节点。同一台设备重连只替换自己，同一账号的其他设备继续留在线上。"""
         uid = getattr(worker, "user_id", None)
         stale = [
@@ -467,6 +467,7 @@ class WorkerPool:
                     getattr(w, "device_id", "") or getattr(w, "name", ""),
                 )
         self._workers.append(worker)
+        return stale
 
     def remove(self, worker: WorkerConnection) -> None:
         try:
@@ -1047,8 +1048,8 @@ class WorkerPool:
                            exclude_device_id: Optional[str] = None) -> list:
         """可服务该智能体的真实 worker，按负载升序。
 
-        owner 指定时只在该出租者当前在线的设备里自动选，不钉设备 id。
-        未给 owner 时，worker_id 仍是旧客户端的偏好钉选；落空则回退任意在线节点。
+        owner 指定时只看这位出租人。worker_id 可以是设备名、device_id 或 worker_id，
+        写了就只留这一台；对不上就空列表，不改派到别的设备。
         """
         aid = (assistant_id or "").strip()
         if not aid:
@@ -1059,12 +1060,26 @@ class WorkerPool:
         # 调用方自己这台设备不接自己发出的雇佣
         skip_dev = (exclude_device_id or "").strip()
 
-        def collect(require_wid: Optional[str]) -> list:
+        def matches_pin(w) -> bool:
+            if not pinned:
+                return True
+            want = pinned.casefold()
+            for val in (
+                getattr(w, "worker_id", None),
+                getattr(w, "device_id", None),
+                getattr(w, "mesh_device_id", None),
+                getattr(w, "name", None),
+            ):
+                if val and str(val).strip().casefold() == want:
+                    return True
+            return False
+
+        def collect() -> list:
             out = []
             for w in self._workers:
                 if skip_dev and str(getattr(w, "device_id", None) or "").strip() == skip_dev:
                     continue
-                if require_wid and w.worker_id != require_wid:
+                if not matches_pin(w):
                     continue
                 if owner_q:
                     nick = (getattr(w, "owner_nickname", None) or "").strip().casefold()
@@ -1082,15 +1097,8 @@ class WorkerPool:
                 out.append(w)
             return sorted(out, key=lambda x: x.active_requests)
 
-        # 按用户名分发：该用户可能有多台设备，选负载最低的一台
-        if owner_q:
-            return collect(None)
-        if pinned:
-            hit = collect(pinned)
-            if hit:
-                return hit
-            # 钉选节点已离线/已换 id → 回退
-        return collect(None)
+        # 点了名就只看这一台；没点名再在符合的设备里按负载选
+        return collect()
 
 
 pool = WorkerPool()

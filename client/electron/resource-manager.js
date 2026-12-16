@@ -28,6 +28,7 @@ const {
   materializeSkillDir,
   fillMissingSkillFiles,
   isRealSkillDir,
+  packSkillCompanionFiles,
 } = require('./resource-canonical');
 
 /** 每个资产留几份历史版本 */
@@ -1075,6 +1076,106 @@ class ResourceManager {
       }
     }
     return installed;
+  }
+
+  /** 和设置页「同步账户密钥」同一个开关。默认关。 */
+  _accountSecretsOn() {
+    try { return !!require('../shared/config-loader').readAgentConfig()?.sync_account_secrets; }
+    catch { return false; }
+  }
+
+  /**
+   * 装到另一台自己的设备：正文和配套文件。路径不带。
+   * 密钥跟「同步账户密钥」一致：开关开着才放进 secrets，关着不放。.env 不进配套文件，推荐到社区仍不带密钥。
+   */
+  packForPeer(resourceId) {
+    this.init();
+    const r = this.getResource(resourceId);
+    if (!r) { const e = new Error('资产不存在'); e.status = 404; throw e; }
+    if (!['skill', 'prompt', 'assistant'].includes(r.type)) {
+      const e = new Error('这种资产不能装到其他设备'); e.status = 400; throw e;
+    }
+    if (r.source === 'builtin' || r.metadata?.builtin) {
+      const e = new Error('自带的资产不用装，那台设备自己就有'); e.status = 400; throw e;
+    }
+    const meta = {};
+    for (const k of ['tags', 'detail', 'promptKind']) {
+      if (r.metadata?.[k] != null) meta[k] = r.metadata[k];
+    }
+    let secrets = null;
+    if (r.type === 'skill') {
+      const dir = resolveAuthorityDir(r);
+      const files = dir ? packSkillCompanionFiles(dir) : (Array.isArray(r.metadata?.files) ? r.metadata.files : []);
+      if (files.length) meta.files = files;
+      if (this._accountSecretsOn()) {
+        const got = require('./skill-env').exportSecrets(r, dir);
+        if (Object.keys(got).length) secrets = got;
+      }
+    }
+    const payload = {
+      type: r.type,
+      name: r.name,
+      display_name: r.display_name || '',
+      description: r.description || '',
+      content: r.content || '',
+      metadata: meta,
+      ...(secrets ? { secrets } : {}),
+    };
+    if (Buffer.byteLength(JSON.stringify(payload)) > 24 * 1024 * 1024) {
+      const e = new Error('这个资产太大，装不过去'); e.status = 413; throw e;
+    }
+    return payload;
+  }
+
+  /** 另一台设备把资产装到本机。同名的更新正文；已有的目录路径不动。 */
+  installFromPeer(payload = {}) {
+    this.init();
+    const type = payload.type === 'agent' ? 'assistant' : payload.type;
+    const name = String(payload.name || '').trim();
+    if (!['skill', 'prompt', 'assistant'].includes(type) || !name) {
+      const e = new Error('资产内容不完整'); e.status = 400; throw e;
+    }
+    const content = payload.content != null ? String(payload.content) : '';
+    if (Buffer.byteLength(content) > 8 * 1024 * 1024) {
+      const e = new Error('正文太大'); e.status = 413; throw e;
+    }
+    const existing = this._findByTypeName(type, name);
+    if (existing && (existing.source === 'builtin' || existing.metadata?.builtin)) {
+      const e = new Error('那台设备上的同名资产是自带的，没有覆盖'); e.status = 409; throw e;
+    }
+    const incoming = {};
+    for (const k of ['tags', 'detail', 'promptKind']) {
+      if (payload.metadata?.[k] != null) incoming[k] = payload.metadata[k];
+    }
+    if (type === 'skill' && Array.isArray(payload.metadata?.files)) {
+      // .env 不进资产正文。密钥单独走 secrets，并且这台也得开着「同步账户密钥」才写入
+      incoming.files = payload.metadata.files.filter((f) => {
+        const base = String(f?.path || '').split('/').pop();
+        return !(/^\.env(\..+)?$/i.test(base) && !/^\.env\.(example|sample|template)$/i.test(base));
+      });
+    }
+    const metadata = existing ? { ...(existing.metadata || {}), ...incoming } : incoming;
+    const saved = this.saveResource({
+      id: existing?.id,
+      type,
+      name,
+      display_name: payload.display_name || existing?.display_name || name,
+      description: payload.description || '',
+      content,
+      metadata,
+      source: existing?.source || 'device',
+    });
+    // 已有权威目录时 save 不会回写文件；这里把正文和配套文件同步过去
+    if (type === 'skill' && existing) {
+      const fresh = this.getResource(saved.resource.id);
+      if (resolveAuthorityDir(fresh)) this._persistSkillAuthority(fresh.id, fresh, { syncContent: true });
+    }
+    const secrets = payload.secrets && typeof payload.secrets === 'object' ? payload.secrets : null;
+    if (type === 'skill' && secrets && this._accountSecretsOn()) {
+      const fresh = this.getResource(saved.resource.id);
+      require('./skill-env').mergeSkillVars(fresh, secrets, resolveAuthorityDir(fresh));
+    }
+    return { success: true, id: saved.resource.id, name, updated: !!existing };
   }
 
   /**

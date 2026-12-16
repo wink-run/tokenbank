@@ -235,7 +235,13 @@ export default function AgentTabBar({
   const GROUP_ORDER = { general: 0, projected: 1, external: 2, hired: 3 };
   // 没装、也没法在这里一键装的应用：收进「未安装」折叠，不占列表
   const notInstalled = (a) => groupOf(a) === 'general' && a.installed === false && !(a.id === 'cursor' && a.canInstallCli);
-  const matches = a => !query.trim() || `${a.name || ''} ${a.mesh?.device?.label || ''} ${a.id || ''}`.toLowerCase().includes(query.trim().toLowerCase());
+  // 设备名也能搜到：一行里可能挂着好几台
+  const matches = (a) => {
+    if (!query.trim()) return true;
+    const q = query.trim().toLowerCase();
+    const devices = (a.variants || []).map((v) => v.mesh?.device?.label || '').join(' ');
+    return `${a.name || ''} ${devices} ${a.mesh?.device?.label || ''} ${a.id || ''}`.toLowerCase().includes(q);
+  };
   const hiddenApps = agents.filter(a => notInstalled(a) && matches(a));
   const orderedAgents = agents.filter(a => !notInstalled(a) && matches(a)).map((a, i) => [a, i])
     .sort((x, y) => (GROUP_ORDER[groupOf(x[0])] - GROUP_ORDER[groupOf(y[0])]) || (x[1] - y[1]))
@@ -326,15 +332,6 @@ export default function AgentTabBar({
         {/* 分隔用留白+细线，弱化硬分割 */}
         <div className="mx-1.5 my-2.5 border-t border-zinc-200/90 dark:border-zinc-800" />
 
-        {(() => {
-          let recent = [];
-          try { recent = JSON.parse(localStorage.getItem('tokenbank.recentAgents') || '[]'); } catch {}
-          const list = recent.map(id => agents.find(a => a.id === id)).filter(a => a && !notInstalled(a) && matches(a)).slice(0, 4);
-          return list.length ? <div className="pb-2 mb-2 border-b border-zinc-200 dark:border-zinc-700">
-            <p className="px-2.5 pt-1 pb-1 text-xs font-semibold text-zinc-600 dark:text-zinc-300">{t('reliability.recentAgents')}</p>
-            {list.map(a => <button type="button" key={'recent-' + a.id} onClick={pick(() => onSelect(a))} className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[13px] truncate" title={a.name}>{a.name}{a.mesh?.device?.label ? ` · ${a.mesh.device.label}` : ''}</button>)}
-          </div> : null;
-        })()}
         {orderedAgents.map((agent, idx) => {
           const g = groupOf(agent);
           const head = (idx === 0 || groupOf(orderedAgents[idx - 1]) !== g) ? groupHead(g) : null;
@@ -350,7 +347,7 @@ export default function AgentTabBar({
           const cursorNeedLogin = !missing && agent.id === 'cursor' && agent.needsCliLogin;
           const installing = cursorNeedCli && !!installingCursorCli;
           const loggingIn = cursorNeedLogin && !!loggingInCursorCli;
-          // 所在设备：本机的标「本机」，其他设备上的（mine:…@设备）标那台设备；离线的压暗、不能点
+          // 只在一台设备上：标出本机或那台设备。多台的已经并成一行，设备在对话框里换
           const remote = agent.mesh?.device || null;
           const remoteOff = !!remote && !remote.online;
           const remoteBlocked = !!remote && remote.online && !!agent.mesh?.why;
@@ -361,6 +358,8 @@ export default function AgentTabBar({
           const versionLabel = !missing && !cursorNeedLogin && !isCommunity && !isCustom && agent.version
             ? `v${agent.version}`
             : '';
+          // 多台设备收成一行，设备在对话框里换；这里只标有几台
+          const onDevices = (agent.variants?.length || 0) > 1;
           const subLine = missing
             ? (cursorNeedCli ? t('debug.tabs.cursorNeedCli') : t('debug.tabs.notInstalled'))
             : cursorNeedLogin
@@ -429,12 +428,14 @@ export default function AgentTabBar({
                       {subLine}
                     </span>
                   ) : null}
-                  {versionLabel || deviceTag ? (
+                  {versionLabel || deviceTag || onDevices ? (
                     <span className={`flex items-center gap-1.5 min-w-0 text-[10px] font-normal mt-0.5 leading-tight ${
                       active ? 'text-zinc-500 dark:text-zinc-400' : 'text-zinc-400 dark:text-zinc-500'
                     }`}>
                       {versionLabel ? <span className="truncate">{versionLabel}</span> : null}
-                      {deviceTag ? <DeviceChip device={deviceTag} small /> : null}
+                      {onDevices
+                        ? <span className="shrink-0">{t('debug.tabs.onDevices', { n: agent.variants.length })}</span>
+                        : (deviceTag ? <DeviceChip device={deviceTag} small /> : null)}
                     </span>
                   ) : null}
                 </span>

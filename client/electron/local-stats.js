@@ -1955,6 +1955,8 @@ function purgeOlderThan(days) {
   // 技能/工具的时间有的是毫秒、有的是秒，两条都按「早于截止」删，避免误删近的
   const oldMsOrSec = '(ts >= 1000000000000 AND ts < ?) OR (ts < 1000000000000 AND ts < ?)';
   const run = db.transaction(() => {
+    const hasLoops = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='loop_runs'").get();
+    if (hasLoops) require('./loops').purgeLoopRuns(db, cutoffMs);
     const requests = db.prepare('DELETE FROM requests WHERE ts < ?').run(cutoffSec).changes || 0;
     let skills = 0;
     let tools = 0;
@@ -1963,7 +1965,8 @@ function purgeOlderThan(days) {
     let ids = [];
     try {
       ids = db.prepare(
-        "SELECT id FROM agent_tasks WHERE created_at < ? AND status NOT IN ('pending', 'running')",
+        "SELECT id FROM agent_tasks WHERE created_at < ? AND status NOT IN ('pending', 'running')" +
+        (hasLoops ? " AND NOT EXISTS (SELECT 1 FROM loop_runs WHERE task_id=agent_tasks.id AND status IN ('starting','running'))" : ""),
       ).all(cutoffMs).map((r) => r.id);
     } catch { /* 表还没有 */ }
     let tasks = 0;

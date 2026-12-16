@@ -2,34 +2,52 @@
 // 在发起设备本地选执行设备。纯函数，不碰网络。
 'use strict';
 
-const MINE = 'mine:';
-
 /**
- * 解析智能体目标。
- *   mine:codex                 → { kind: 'app', id: 'codex' }
- *   mine:codex@mac-mini        → { kind: 'app', id: 'codex', device: 'mac-mini' }
- *   mine:assistant:res-1@mini  → { kind: 'assistant', id: 'assistant:res-1', device: 'mini' }
- * 不是 mine: 开头返回 null。
+ * 解析「在我的设备上跑」。
+ *   codex@mine                         → { kind: 'app', id: 'codex', device: null }
+ *   codex@mine/mac-mini                → { kind: 'app', id: 'codex', device: 'mac-mini' }
+ *   assistant:res-1@mine/mini          → { kind: 'assistant', id: 'assistant:res-1', device: 'mini' }
+ *   external:x@mine                    → { kind: 'external', id: 'external:x', device: null }
+ * 没有 @mine 返回 null（就在收到请求的这台机器上跑）。社区的 @用户名 不是这个。
  */
 function parseMineHarness(harnessId) {
   const raw = String(harnessId || '').trim();
-  if (!raw.startsWith(MINE)) return null;
-  let rest = raw.slice(MINE.length);
+  if (!raw || raw.startsWith('community:')) return null;
+  const at = raw.lastIndexOf('@');
+  if (at <= 0) return null;
+  const head = raw.slice(0, at);
+  const tail = raw.slice(at + 1);
   let device = null;
-  const at = rest.lastIndexOf('@');
-  if (at > 0) { device = rest.slice(at + 1) || null; rest = rest.slice(0, at); }
-  if (!rest) return null;
-  if (rest.startsWith('assistant:')) return { kind: 'assistant', id: rest, device };
-  if (rest.startsWith('session:')) return { kind: 'session', id: rest, device };
-  if (rest.startsWith('external:')) return { kind: 'external', id: rest, device };
-  return { kind: 'app', id: rest, device };
+  if (tail === 'mine') device = null;
+  else if (tail.startsWith('mine/')) {
+    device = tail.slice('mine/'.length);
+    if (!device || /[@/]/.test(device)) return null;
+  } else return null;
+  if (!head || head.endsWith(':')) return null;
+  let kind = 'app';
+  if (head.startsWith('assistant:')) kind = 'assistant';
+  else if (head.startsWith('session:')) kind = 'session';
+  else if (head.startsWith('external:')) kind = 'external';
+  else if (head.includes(':')) return null;
+  return { kind, id: head, device };
 }
+
+/** 拼回 harness_id。没设备名就是自动选（本机优先）。 */
+function formatMineHarness(id, device) {
+  const base = String(id || '').trim();
+  if (!base) return '';
+  const dev = String(device || '').trim();
+  return dev ? `${base}@mine/${dev}` : `${base}@mine`;
+}
+
+/** 模型仍是 mine:<设备>/<模型>，和智能体的 @mine 不是同一套。 */
+const MODEL_MINE = 'mine:';
 
 /** mine:mac-mini/qwen3-32b → { device: 'mac-mini', model: 'qwen3-32b' } */
 function parseMineModel(model) {
   const raw = String(model || '').trim();
-  if (!raw.startsWith(MINE)) return null;
-  const rest = raw.slice(MINE.length);
+  if (!raw.startsWith(MODEL_MINE)) return null;
+  const rest = raw.slice(MODEL_MINE.length);
   const slash = rest.indexOf('/');
   if (slash <= 0 || slash === rest.length - 1) return null;
   return { device: rest.slice(0, slash), model: rest.slice(slash + 1) };
@@ -126,4 +144,4 @@ function pickModelDevice({ model, device, devices }) {
   return hits;
 }
 
-module.exports = { parseMineHarness, parseMineModel, pickDevice, pickModelDevice, matchesDevice };
+module.exports = { parseMineHarness, formatMineHarness, parseMineModel, pickDevice, pickModelDevice, matchesDevice };

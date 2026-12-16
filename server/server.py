@@ -42,7 +42,7 @@ from api_errors import DispatchError, openai_error_response
 from dispatch import handle_chat
 from dispatch_image import handle_image
 from dispatch_agent import handle_agent_task, AGENT_TASK_CREDITS
-from settler import run_settler
+from settler import run_settler, flush_disconnected
 from user_router import router as user_router
 from scene_router import router as scene_router
 from provider_router import router as provider_router
@@ -2012,7 +2012,8 @@ async def worker_ws(ws: WebSocket):
             model_circles=parsed_model_circles,
             client_ip=client_ip,
         )
-        pool.add(worker)
+        for replaced in pool.add(worker):
+            await flush_disconnected(replaced)
         # 旧连接收进暂存时会记下上架名单。空 register 先挂回这份，探测完再按真实勾选覆盖
         if not worker.agents:
             pool.restore_agent_cards(worker)
@@ -2235,6 +2236,7 @@ async def worker_ws(ws: WebSocket):
     finally:
         if worker:
             pool.remove(worker)
+            await flush_disconnected(worker)
             for entry in worker.pending.values():
                 await entry["queue"].put(("error", "worker disconnected"))
             worker.pending.clear()

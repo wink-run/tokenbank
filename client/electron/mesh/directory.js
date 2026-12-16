@@ -2,7 +2,7 @@
 // 设备目录：本机描述 + 各对端推来的描述。描述里只放名字和能力，不放路径和密钥。
 'use strict';
 
-// 设备别名：派活时用（mine:codex@studio、/codex@studio）。不能有空格、@、/，不能叫「本机」
+// 设备别名：派活时用（codex@mine/studio、/codex@studio）。不能有空格、@、/，不能叫「本机」
 const RESERVED_ALIASES = new Set(['本机', 'local', 'self', 'localhost']);
 function normalizeAliases(list) {
   const out = [];

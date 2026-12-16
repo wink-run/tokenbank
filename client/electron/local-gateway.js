@@ -4679,6 +4679,29 @@ function handleRequest(req, res) {
     return;
   }
 
+  // 另一台自己的设备把资产装到本机。经隧道来的用设备网络 Key；本机调用用网关 Key
+  if (method === 'POST' && cleanPath === '/v1/devices/self/resources') {
+    const meshGlue = require('./mesh/glue');
+    const authRaw = String(req.headers['authorization'] || req.headers['x-api-key'] || '');
+    const key = authRaw.startsWith('Bearer ') ? authRaw.slice(7).trim() : authRaw.trim();
+    const allowed = !!key && (_appKeys.has(key) || (!!_agentApiKey && key === _agentApiKey)
+      || !!require('./agent-keys').agentForKey(key) || meshGlue.isMeshKey(key));
+    const reply = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    if (!allowed) { req.resume(); reply(401, { error: { message: 'invalid api key', type: 'auth_error' } }); return; }
+    const parts = [];
+    req.on('data', (c) => parts.push(c));
+    req.on('end', () => {
+      let body = {};
+      try { body = JSON.parse(Buffer.concat(parts).toString() || '{}'); } catch { reply(400, { error: { message: 'Invalid JSON' } }); return; }
+      try {
+        reply(200, meshGlue.installResourceHere(body));
+      } catch (e) {
+        reply(e.status || 500, { error: { message: e.message, type: 'invalid_request_error' } });
+      }
+    });
+    return;
+  }
+
   // 设备名称（和交易页的同一个）：本机直接改；别的设备经隧道由它自己保存。要网关 Key、智能体 Key 或设备网络 Key
   const aliasPath = method === 'PUT' && cleanPath.match(/^\/v1\/devices\/([^/]+)\/name$/);
   if (aliasPath) {

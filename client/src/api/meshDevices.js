@@ -33,6 +33,11 @@ async function gatewayJson(method, path, body) {
 export async function fetchDevices() {
   try {
     const json = await gatewayJson('GET', '/devices');
+    if (typeof json?.enabled !== 'boolean' || !Array.isArray(json.data) ||
+        json.data.some(d => !d || typeof d !== 'object' || !d.device_id) ||
+        (json.ready !== undefined && typeof json.ready !== 'boolean')) {
+      throw new Error('设备列表格式异常，请检查网关后重试');
+    }
     return {
       enabled: !!json?.enabled,
       // ready：开关开着但本机节点还没连上时为 false，界面不要说成「没开设备网络」
@@ -168,7 +173,8 @@ export function remoteOnly(devices, kind, localIds) {
     if (d.self) continue;
     for (const x of d[kind] || []) {
       if (!x?.id || local.has(x.id)) continue;
-      if (!byId.has(x.id)) byId.set(x.id, { id: x.id, name: x.name || x.id, devices: [] });
+      if (!byId.has(x.id)) byId.set(x.id, { id: x.id, name: x.name || x.id, app: String(x.app || ''), devices: [] });
+      else if (!byId.get(x.id).app && x.app) byId.get(x.id).app = String(x.app);
       byId.get(x.id).devices.push({ label: deviceLabel(d), self: false, online: !!d.online, device_id: d.device_id });
     }
   }
@@ -228,7 +234,7 @@ export function cleanupMesh() {
 }
 
 /**
- * 游乐场列表：本机的智能体后面，接上我的其他设备上的（id 是 mine:<id>@<设备>）。
+ * 游乐场列表：本机的智能体后面，接上我的其他设备上的（id 是 <id>@mine/<设备>）。
  * 同一个应用 / 专业智能体紧跟在本机那一项后面；本机没有的放到同类最后。
  */
 export function withMeshAgents(localAgents, devices) {
@@ -240,7 +246,7 @@ export function withMeshAgents(localAgents, devices) {
     const device = { label, self: false, online: !!d.online, device_id: d.device_id };
     const add = (x, kind) => {
       const entry = {
-        id: `mine:${x.id}@${label}`,
+        id: `${x.id}@mine/${label}`,
         name: x.name || x.id,
         type: kind === 'apps' ? 'cli' : kind === 'externals' ? 'external' : 'assistant',
         custom: kind === 'assistants' ? true : undefined,
@@ -261,4 +267,52 @@ export function withMeshAgents(localAgents, devices) {
     for (const x of d.externals || []) add(x, 'externals');
   }
   return list;
+}
+
+/** 这台设备上现在能跑：装了，并且不是离线或已被标明跑不了 */
+function meshVariantUsable(agent) {
+  if (!agent || agent.installed === false) return false;
+  const dev = agent.mesh?.device;
+  if (!dev) return true;
+  return !!dev.online && !agent.mesh.why;
+}
+
+/**
+ * 游乐场侧栏：同一个智能体只留一行（本机 + 其他设备并在一起）。
+ * 行的 id 用本机那条（没有本机就用一台能跑的），换设备不换对话。
+ * preferredId 是默认执行的那台：本机能跑就用本机，否则用一台在线的。
+ * variants 留给对话框里的设备切换。
+ */
+export function mergeMeshAgents(list) {
+  const out = [];
+  const at = new Map();
+  for (const raw of list || []) {
+    if (!raw) continue;
+    // 社区出租的不按设备合并
+    if (raw.type === 'community' || raw.community) {
+      out.push(raw);
+      continue;
+    }
+    const key = `${raw.type || ''}|${raw.mesh?.base || raw.id}`;
+    const i = at.get(key);
+    if (i == null) {
+      at.set(key, out.length);
+      out.push({ ...raw, variants: [raw], preferredId: raw.id });
+      continue;
+    }
+    const variants = [...out[i].variants, raw];
+    const local = variants.find((v) => !v.mesh);
+    const usable = variants.find(meshVariantUsable);
+    // 列表身份优先本机，这样本机对话还在原来的 id 上
+    const identity = local || usable || variants[0];
+    const preferred = (local && meshVariantUsable(local)) ? local : (usable || identity);
+    out[i] = {
+      ...identity,
+      variants,
+      preferredId: preferred.id,
+      // 任意一台能跑，这一行就不算「未安装」
+      installed: variants.some(meshVariantUsable) ? true : identity.installed,
+    };
+  }
+  return out;
 }

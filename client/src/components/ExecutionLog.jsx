@@ -1602,7 +1602,7 @@ export default function ExecutionLog({
   delegations = {},
   agentNames = {},
   onPreviewImage,
-  footer = null,   // 本轮结束后显示在最后（游乐场的「重做 / 改派」）
+  footer = null,   // 本轮结束后显示在最后（游乐场的「重做」）
   pushedByTask = {},
   strayPushes = [],   // 它给别的任务推来的（按时间插进这段对话，标上来源）
   externalAgent = null,   // 和外部智能体说话时：{ name, intervalMs, lastSeenAt, receive }，等它来取时不显示「执行中」   // 外部智能体后来就这个任务推的消息：{ taskId: [{ content, timestamp }] }

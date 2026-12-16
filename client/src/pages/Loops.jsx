@@ -7,6 +7,7 @@ import { loopApi } from '../api/loops';
 import { getGateway } from '../api/adapter';
 import { resolveLocalGatewayBase } from '../api/gatewayModels';
 import { copyText } from '../lib/resource-enable';
+import { GatewayToolbar, MAIN_BUTTON_CLASS, ROW_BUTTON_CLASS } from '../components/GatewayAgents';
 import ExecutionResult from '../components/ExecutionResult';
 
 const button = 'tb-press min-h-[40px] px-3 py-2 rounded-xl text-sm font-medium border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40';
@@ -14,16 +15,79 @@ const primary = `${button} bg-blue-600 border-blue-600 text-white hover:bg-blue-
 const field = 'w-full min-h-[44px] rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500';
 const card = 'rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900';
 const active = run => ['starting', 'running'].includes(run?.status);
-const blank = { name: '', prompt: '', target: '', working_dir: '', trigger: { kind: 'interval', minutes: 60, time: '09:00', day: 5 } };
+const runLabel = (run,t) => t(run.stop_kind && active(run) ? 'loops.wait.cancel' :
+  run.waiting ? 'loops.wait.' + run.waiting : 'loops.' + run.status);
+const blank = { name: '', prompt: '', target: '', working_dir: '', trigger: { kind: 'interval', minutes: 60, time: '09:00', day: 5, expr: '0 9 * * 1-5' } };
+const logTime = new Intl.DateTimeFormat(undefined, {
+  month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23',
+});
+
+function RunRow({run, open, onToggle, children, t}) {
+  const item = useRef(null);
+  useEffect(() => {
+    if (!open || !item.current) return;
+    const list = item.current.closest('[data-run-list]');
+    if (list && item.current.getBoundingClientRect().bottom > list.getBoundingClientRect().bottom) {
+      list.scrollTop += item.current.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    }
+  },[open]);
+  const color = run.waiting || (run.stop_kind && active(run)) ? 'bg-amber-500'
+    : run.status === 'completed' ? 'bg-green-500' : run.status === 'failed' ? 'bg-red-500'
+    : active(run) ? 'bg-blue-500' : 'bg-zinc-400';
+  const elapsed = run.finished_at == null ? null : Math.max(0,run.finished_at-run.created_at);
+  const label = runLabel(run,t);
+  return (
+    <li ref={item}>
+      <button type="button" aria-expanded={open} onClick={onToggle}
+        className={`tb-soft-tile flex w-full min-w-0 items-center gap-2 px-2 sm:px-3 py-2 min-h-[44px] md:min-h-[34px] text-xs rounded-lg text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-700/60 ${open ? 'bg-blue-50 dark:bg-blue-950' : ''}`}>
+        <span aria-hidden className={`w-1.5 h-1.5 rounded-full shrink-0 ${color}`} />
+        <time title={new Date(run.created_at).toLocaleString()} dateTime={new Date(run.created_at).toISOString()}
+          className="shrink-0 font-mono text-zinc-500 dark:text-zinc-400">{logTime.format(run.created_at)}</time>
+        <span className="shrink-0 max-w-[36%] truncate" title={label}>{label}</span>
+        <span className="min-w-0 flex-1 truncate text-zinc-600 dark:text-zinc-300">{run.error || run.summary || '—'}</span>
+        {elapsed != null && <span className="hidden sm:inline shrink-0 tabular-nums text-zinc-500">
+          {elapsed < 1000 ? elapsed + ' ms' : (elapsed/1000).toFixed(1) + ' s'}
+        </span>}
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"
+          className={`w-3.5 h-3.5 shrink-0 text-zinc-400 ${open ? 'rotate-90' : ''}`}>
+          <path d="m6 3 5 5-5 5" strokeWidth="1.5"/>
+        </svg>
+      </button>
+      {open && <div className="px-2 py-3 min-w-0">{children}</div>}
+    </li>
+  );
+}
+
 function TriggerText({ trigger, t }) {
   if (trigger.kind === 'interval') return <>{t('loops.every')} {trigger.minutes} {t('loops.minutes')}</>;
   if (trigger.kind === 'weekly') return <>{t('loops.weekly')} {t(`loops.day${trigger.day}`)} {trigger.time}</>;
   if (trigger.kind === 'daily') return <>{t('loops.daily')} {trigger.time}</>;
+  if (trigger.kind === 'cron') return <span className="font-mono" title={trigger.expr}>{trigger.expr}</span>;
   return <>{t(`loops.${trigger.kind}`)}</>;
 }
 function Form({ initial, targets, busy, error, onSave, onClose, t }) {
   const [value, setValue] = useState(() => ({ ...blank, ...initial, trigger: { ...blank.trigger, ...initial?.trigger } }));
   const formRef = useRef(null);
+  const [preview,setPreview] = useState(null);
+  const changedScope = initial?.id && (initial.target !== value.target || initial.working_dir !== value.working_dir.trim());
+  const [keepHistory,setKeepHistory] = useState(false);
+  useEffect(() => setKeepHistory(false),[value.target,value.working_dir]);
+  useEffect(() => {
+    setPreview(null);
+    if (!['daily','weekly','interval','cron'].includes(value.trigger.kind)) return;
+    if (value.trigger.kind === 'interval' && value.trigger.minutes === '') return;
+    if (value.trigger.kind === 'cron') {
+      const expr = String(value.trigger.expr || '').trim();
+      if (!expr.startsWith('@') && expr.split(/\s+/).length < 5) return;
+    }
+    let current = true;
+    const timer = setTimeout(() => {
+      loopApi('preview',{trigger:value.trigger,id:initial?.id})
+        .then(data => { if (current) setPreview(data); })
+        .catch(() => { if (current) setPreview({error:true}); });
+    },250);
+    return () => { current = false; clearTimeout(timer); };
+  },[value.trigger,initial?.id]);
   const set = (key, val) => setValue(v => ({ ...v, [key]: val }));
   useEffect(() => { const fn = e => { if (e.key === 'Escape' && !busy) onClose(); }; window.addEventListener('keydown', fn); return () => window.removeEventListener('keydown', fn); }, [busy, onClose]);
   const entries = [...(targets.agents || []), ...(targets.routes || [])];
@@ -34,12 +98,19 @@ function Form({ initial, targets, busy, error, onSave, onClose, t }) {
       const first=nodes[0],last=nodes.at(-1);
       if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
       if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
-    }} role="dialog" aria-modal="true" aria-labelledby="loop-form-title" onSubmit={e => { e.preventDefault(); onSave(value); }} className={`${card} w-full max-w-lg max-h-[90dvh] overflow-y-auto p-5 space-y-5 shadow-xl`}>
+    }} role="dialog" aria-modal="true" aria-labelledby="loop-form-title" onSubmit={e => { e.preventDefault(); onSave({...value,keepHistory:!!changedScope && keepHistory},e.nativeEvent.submitter?.value === 'trial'); }} className={`${card} w-full max-w-lg max-h-[90dvh] overflow-y-auto p-5 space-y-5 shadow-xl`}>
       <div className="flex items-center justify-between gap-2"><h2 id="loop-form-title" className="text-lg font-semibold">{t(initial?.id ? 'loops.edit' : 'loops.new')}</h2><button type="button" aria-label={t('loops.close')} disabled={busy} className={button} onClick={onClose}>×</button></div>
-      <label className="block text-sm font-medium space-y-2"><span>{t('loops.when')}</span><select className={field} value={value.trigger.kind} onChange={e => set('trigger', { ...value.trigger, kind: e.target.value })}>{['interval','daily','weekly','event','manual'].map(kind => <option key={kind} value={kind}>{t(`loops.${kind}`)}</option>)}</select></label>
-      {value.trigger.kind === 'interval' && <label className="flex items-center gap-3 text-sm">{t('loops.every')}<input aria-label={t('loops.interval')} className={`${field} !w-28`} type="number" min="1" max="525600" required value={value.trigger.minutes} onChange={e => set('trigger',{ ...value.trigger, minutes: Number(e.target.value) })} />{t('loops.minutes')}</label>}
+      <label className="block text-sm font-medium space-y-2"><span>{t('loops.when')}</span><select className={field} value={value.trigger.kind} onChange={e => set('trigger', { ...value.trigger, kind: e.target.value })}>{['interval','daily','weekly','cron','event','manual'].map(kind => <option key={kind} value={kind}>{t(`loops.${kind}`)}</option>)}</select></label>
+      {value.trigger.kind === 'event' && <p className="text-sm text-blue-600 dark:text-blue-400">{t('loops.eventGuide')}</p>}
+      {value.trigger.kind === 'interval' && <label className="flex items-center gap-3 text-sm">{t('loops.every')}<input aria-label={t('loops.interval')} className={`${field} !w-28`} type="number" min="1" max="525600" required value={value.trigger.minutes} onChange={e => set('trigger',{ ...value.trigger, minutes: e.target.value })} />{t('loops.minutes')}</label>}
+      {value.trigger.kind === 'cron' && <label className="block text-sm space-y-2"><span>{t('loops.cronExpr')}</span><input aria-label={t('loops.cronExpr')} className={`${field} font-mono`} required maxLength={200} placeholder="0 9 * * 1-5" value={value.trigger.expr || ''} onChange={e => set('trigger',{ ...value.trigger, expr: e.target.value })} /><span className="block text-xs font-normal text-zinc-500">{t('loops.cronHint')}</span></label>}
       {value.trigger.kind === 'weekly' && <label className="block text-sm space-y-2"><span>{t('loops.weekday')}</span><select className={field} value={value.trigger.day} onChange={e=>set('trigger',{...value.trigger,day:Number(e.target.value)})}>{[1,2,3,4,5,6,0].map(day=><option key={day} value={day}>{t(`loops.day${day}`)}</option>)}</select></label>}
       {['daily','weekly'].includes(value.trigger.kind) && <label className="block text-sm space-y-2"><span>{t('loops.time')}</span><input className={field} type="time" required value={value.trigger.time} onChange={e => set('trigger',{...value.trigger,time:e.target.value})} /></label>}
+      {preview && <p className="text-xs text-zinc-500" aria-live="polite">
+        {preview.error ? (preview.error === true ? t('loops.noPreview') : preview.error) : preview.next
+          ? t('loops.next') + ' · ' + new Date(preview.next).toLocaleString(undefined,{timeZone:preview.timezone}) + ' · ' + preview.timezone
+          : t('loops.paused')}
+      </p>}
       <label className="block text-sm font-medium space-y-2"><span>{t('loops.who')}</span><select className={field} value={value.target} required onChange={e => set('target',e.target.value)}>
         <option value="">{t('loops.chooseAgent')}</option>
         {value.target && !entries.some(a => a.id === value.target) && <option value={value.target}>{value.target}</option>}
@@ -49,12 +120,137 @@ function Form({ initial, targets, busy, error, onSave, onClose, t }) {
       <label className="block text-sm font-medium space-y-2"><span>{t('loops.what')}</span><textarea autoFocus className={`${field} min-h-28 resize-y`} maxLength={20000} required value={value.prompt} placeholder={t('loops.taskHint')} onChange={e => set('prompt',e.target.value)} /></label>
       <p className="text-xs leading-relaxed text-zinc-500">{t('loops.memory')}</p>
       <details className="text-sm"><summary className="cursor-pointer text-zinc-500">{t('loops.advanced')}</summary><div className="mt-3 space-y-3"><label className="block space-y-1"><span>{t('loops.name')}</span><input className={field} maxLength={50} value={value.name} placeholder={t('loops.autoName')} onChange={e => set('name',e.target.value)} /></label><label className="block space-y-1"><span>{t('loops.directory')}</span><input className={field} value={value.working_dir} placeholder={t('loops.defaultDir')} onChange={e => set('working_dir',e.target.value)} /></label></div></details>
+      {changedScope && <div className="rounded-xl bg-amber-50 dark:bg-amber-950 p-3 text-sm">
+        <p>{t('loops.scope')}</p>
+        <label className="flex gap-2 mt-2"><input type="checkbox" checked={keepHistory} onChange={e=>setKeepHistory(e.target.checked)}/>{t('loops.keepHistory')}</label>
+      </div>}
       <p className="text-xs text-zinc-500 leading-relaxed">{t('loops.scheduleHint')}</p>
       {error && <p role="alert" className="text-sm text-red-600 break-words">{error}</p>}
-      <div className="flex justify-end gap-2"><button type="button" className={button} disabled={busy} onClick={onClose}>{t('loops.cancel')}</button><button className={primary} disabled={busy}>{t(busy ? 'loops.working' : initial?.id ? 'loops.save' : 'loops.create')}</button></div>
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" className={button} disabled={busy} onClick={onClose}>{t('loops.cancel')}</button>
+        <button className={primary} disabled={busy}>{t(busy ? 'loops.working' : initial?.id ? 'loops.save' : 'loops.create')}</button>
+        {!initial?.id && <button type="submit" value="trial" className={button} disabled={busy}>{t('loops.trial')}</button>}
+      </div>
     </form>
   </div>;
 }
+function WebhookPanel({row, t}) {
+  const [info, setInfo] = useState(null);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState('');
+  useEffect(() => {
+    let current = true;
+    async function load() {
+      try {
+        const [value, status] = await Promise.all([
+          loopApi('eventInfo', {id: row.id}), getGateway().status(),
+        ]);
+        const base = resolveLocalGatewayBase(status?.port).replace(/\/v1\/?$/, '');
+        if (current) setInfo({url: base + value.path, token: value.token});
+      } catch (e) {
+        if (current) setError(e.message || t('loops.eventAddressError'));
+      }
+    }
+    load();
+    return () => { current = false; };
+  }, [row.id]);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(''), 2500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  async function copy(key) {
+    try {
+      setCopied(await copyText(info[key]) ? key : 'failed');
+    } catch {
+      setCopied('failed');
+    }
+  }
+  return (
+    <section className={card + ' mt-2 p-4 space-y-3 min-w-0'}>
+      <h3 className="font-medium text-blue-600 dark:text-blue-400">{t('loops.eventSetup')}</h3>
+      {(row.archived || !row.enabled) && <p className="text-sm text-amber-600">{t('loops.eventInactive')}</p>}
+      {error ? <p role="alert" className="text-sm text-red-500">{error}</p> : !info ?
+        <p className="text-sm text-zinc-500">{t('common.loading')}</p> : <>
+        <div className="flex items-start gap-2 text-sm">
+          <strong className="text-emerald-600 dark:text-emerald-400">POST</strong>
+          <code className="break-all">{info.url}</code>
+        </div>
+        <div className="flex flex-wrap gap-2" aria-live="polite">
+          <button className={primary} onClick={()=>copy('url')}>{t(copied==='url'?'loops.copied':'loops.copyAddress')}</button>
+          <button className={button} onClick={()=>copy('token')}>{t(copied==='token'?'loops.copied':'loops.copyToken')}</button>
+        </div>
+        {copied==='failed' && <p role="alert" className="text-sm text-red-500">{t('loops.copyFailed')}</p>}
+        <p className="text-xs text-zinc-500">{t('loops.eventSecretHint')}</p>
+        <p className="text-sm">{t('loops.eventHint')}</p>
+        <pre className="text-xs p-3 rounded-xl bg-zinc-50 dark:bg-zinc-950 whitespace-pre-wrap break-all">{[
+          "curl -X POST '" + info.url + "'",
+          "  -H 'Authorization: Bearer <WEBHOOK_KEY>'",
+          "  -H 'Content-Type: application/json'",
+          '  -d \'{"event_id":"update-001","payload":{"message":"new update"}}\'',
+        ].join(' ' + '\\' + '\n')}</pre>
+      </>}
+    </section>
+  );
+}
+
+function LoopRow({row, executor, open, mode, onToggle, onEdit, t}) {
+  const run = row.lastRun;
+  const busy = active(run);
+  const attention = row.needs_attention || !!run?.waiting;
+  const color = row.archived ? 'bg-zinc-400' : attention ? 'bg-amber-500'
+    : busy ? 'bg-blue-500' : row.enabled ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600';
+  const status = busy ? runLabel(run,t) : t(row.archived ? 'loops.archived' :
+    attention ? 'loops.attention' : row.enabled ? 'loops.enabled' : 'loops.paused');
+  const summary = run?.error || run?.summary || (run ? runLabel(run,t) : t('loops.noRuns'));
+  return (
+    <div className="tb-soft-tile flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-3 rounded-xl">
+      <button type="button" className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 text-left"
+        aria-expanded={open && mode==='detail'} onClick={()=>onToggle('detail')}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden
+          className={`w-3.5 h-3.5 shrink-0 text-zinc-400 transition-transform ${open && mode==='detail' ? 'rotate-90' : ''}`}>
+          <path d="m8.25 4.5 7.5 7.5-7.5 7.5" />
+        </svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"
+          strokeLinejoin="round" aria-hidden className="hidden sm:block w-5 h-5 shrink-0 text-cyan-600 dark:text-cyan-400">
+          <path d="M20 7h-9a6 6 0 1 0 5.5 8.5M20 7l-4-4m4 4-4 4" />
+        </svg>
+        <span className="flex-1 min-w-0">
+          <span className="flex items-center gap-2 text-xs">
+            <span aria-hidden className={`w-2 h-2 rounded-full shrink-0 ${color}`} />
+            <span className="font-medium truncate text-zinc-800 dark:text-zinc-200" title={row.name}>{row.name}</span>
+            <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">{status}</span>
+            <span className="hidden sm:inline truncate px-1.5 py-0.5 rounded bg-zinc-100/70 dark:bg-zinc-800/60 text-zinc-500 dark:text-zinc-400">
+              <TriggerText trigger={row.trigger} t={t}/>
+            </span>
+            {row.next_run && <span className="hidden md:inline shrink-0 text-[11px] text-zinc-500">
+              {t('loops.next')} · {logTime.format(row.next_run)}
+            </span>}
+          </span>
+          <span className="block mt-1 text-[11px] text-zinc-500 dark:text-zinc-400 truncate" title={summary}>
+            {executor} · {summary}
+          </span>
+          <span className="block md:hidden mt-1 text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+            <span className="sm:hidden"><TriggerText trigger={row.trigger} t={t}/>{row.next_run ? ' · ' : ''}</span>
+            {row.next_run && <>{t('loops.next')} · {logTime.format(row.next_run)}</>}
+          </span>
+        </span>
+      </button>
+      <div className="flex gap-1.5 shrink-0">
+        {row.trigger.kind==='event' && <button type="button" title={t('loops.eventSetup')}
+          className={`${ROW_BUTTON_CLASS} !border-blue-400 !text-blue-600 dark:!text-blue-400 aria-expanded:!bg-blue-100 dark:aria-expanded:!bg-blue-950`}
+          aria-expanded={open && mode==='api'} onClick={()=>onToggle('api')}>
+          <span className="hidden sm:inline">Webhook </span>API
+        </button>}
+        <button type="button" className={`${ROW_BUTTON_CLASS} ${open && mode==='history' ? '!border-blue-400 !text-blue-500' : ''}`}
+          aria-expanded={open && mode==='history'} onClick={()=>onToggle('history')}>{t('loops.history')}</button>
+        {!row.archived && <button type="button" className={`${ROW_BUTTON_CLASS} hidden sm:inline-flex`}
+          disabled={busy} onClick={onEdit}>{t('gateway.common.edit')}</button>}
+      </div>
+    </div>
+  );
+}
+
 export default function Loops({ embedded = false }) {
   const path = embedded ? '/gateway' : '/loops';
   const { t } = useLang(), location = useLocation(), navigate = useNavigate();
@@ -63,16 +259,33 @@ export default function Loops({ embedded = false }) {
   const [loaded,setLoaded] = useState(false), [error,setError] = useState(''), [busy,setBusy] = useState(false);
   const [filter,setFilter] = useState('all'), [query,setQuery] = useState(''), [selected,setSelected] = useState(null), [detail,setDetail] = useState(null);
   const [form,setForm] = useState(null), [formError,setFormError] = useState(''), [feedback,setFeedback] = useState(''), [notice,setNotice] = useState('');
+  const [mode,setMode] = useState('detail');
   const [olderRuns,setOlderRuns] = useState([]), [olderHasMore,setOlderHasMore] = useState(null);
-  const [viewRun,setViewRun] = useState(null), [task,setTask] = useState(null), [events,setEvents] = useState(null);
+  const [viewRun,setViewRun] = useState(null), [taskResult,setTask] = useState(null);
+  const task = taskResult?.runId === viewRun ? taskResult?.value : null;
   const selectedRef = useRef(selected); selectedRef.current = selected;
+  const lastPage = useRef(null);
+  const updateDetail = next => {
+    const previous = lastPage.current;
+    // 刷新时，已展开或已翻页的记录可能刚好被挤出首页。
+    if (previous?.id === next.id && next.hasMore && previous.runs.some(r => r.id === next.runs.at(-1)?.id)) {
+      const displaced = previous.runs.filter(r => !next.runs.some(n => n.id === r.id));
+      if (displaced.length) setOlderRuns(rows => rows.length || viewRun ? [...displaced, ...rows] : rows);
+    } else {
+      setOlderRuns(rows => rows.length ? [] : rows);
+      setOlderHasMore(null);
+    }
+    lastPage.current = next;
+    setDetail(next);
+  };
   const request = useRef(0), taskRequest = useRef(0);
   const date = value => value ? new Date(value).toLocaleString() : '—';
   const load = async () => {
     try {
       const result = await loopApi('list'); setRows(result.loops); setError(''); setLoaded(true);
+      window.dispatchEvent(new CustomEvent('tb:loops-count', { detail: (result.loops || []).filter(r => !r.archived).length }));
       const id = selectedRef.current;
-      if (id) { const rev = ++request.current; const next = await loopApi('get',{id}); if (id === selectedRef.current && rev === request.current) setDetail(next); }
+      if (id) { const rev = ++request.current; const next = await loopApi('get',{id}); if (id === selectedRef.current && rev === request.current) updateDetail(next); }
     } catch(e) { setError(e.message); }
   };
   useDisplayPolling(load, 5000);
@@ -87,21 +300,49 @@ export default function Loops({ embedded = false }) {
     finally { clearTimeout(timer); }
   };
   useEffect(() => { loadTargets(); return()=>{targetRequest.current++;}; }, []);
-  useEffect(() => { if(detail?.id) setFeedback(detail.feedback || ''); },[detail?.id]);
+  const [feedbackStatus,setFeedbackStatus] = useState('');
+  const [feedbackError,setFeedbackError] = useState('');
+  const feedbackRequest = useRef(0);
+  useEffect(() => {
+    feedbackRequest.current++;
+    setFeedback(detail?.feedback || '');
+    setFeedbackStatus('');
+    setFeedbackError('');
+  },[detail?.id,detail?.history_epoch]);
+
+  const saveFeedback = async () => {
+    if (busy || !detail) return;
+    const rev = ++feedbackRequest.current;
+    setBusy(true);
+    setFeedbackError('');
+    setFeedbackStatus('saving');
+    try {
+      const saved = await loopApi('feedback',{id:detail.id,feedback,history_epoch:detail.history_epoch});
+      if (rev !== feedbackRequest.current) return;
+      setFeedback(saved.feedback);
+      setFeedbackStatus(saved.feedback ? 'saved' : 'cleared');
+    } catch (e) {
+      if (rev !== feedbackRequest.current) return;
+      setFeedbackStatus('');
+      setFeedbackError(e.message || t('loops.feedbackFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
   useEffect(() => {
     if (location.pathname !== path || !location.state?.createLoop) return;
     setForm(location.state.createLoop); setFormError('');
     navigate(path,{replace:true,state:null});
   },[location.pathname,location.state,path]);
   useEffect(() => {
-    setOlderRuns([]);setOlderHasMore(null);
-    setDetail(null); setEvents(null); setViewRun(null); setTask(null); setNotice('');
+    lastPage.current=null;setOlderRuns([]);setOlderHasMore(null);
+    setDetail(null); setViewRun(null); setTask(null);
     const rev = ++request.current;
     if (!selected) return;
-    loopApi('get',{id:selected}).then(v => { if (selectedRef.current===selected && rev===request.current) {setDetail(v);setFeedback(v.feedback);} }).catch(e=>setError(e.message));
+    loopApi('get',{id:selected}).then(v => { if (selectedRef.current===selected && rev===request.current) {updateDetail(v);} }).catch(e=>setError(e.message));
   },[selected]);
-  const allRuns = [...(detail?.runs || []),...olderRuns.filter(r=>!detail?.runs?.some(next=>next.id===r.id))];
-  const chosenRun = allRuns.find(r=>r.id===viewRun) || allRuns[0];
+  const allRuns = [...(detail?.runs || []), ...olderRuns.filter(run=>!detail?.runs?.some(r=>r.id===run.id))];
+  const chosenRun = allRuns.find(r=>r.id===viewRun);
   const loadMore = async () => {
     if(!allRuns.length) return;setBusy(true);const id=selected;
     try{const result=await loopApi('get',{id,before:allRuns.at(-1).id});if(id===selectedRef.current){setOlderRuns(prev=>[...new Map([...prev,...result.runs].map(run=>[run.id,run])).values()]);setOlderHasMore(result.hasMore);}}
@@ -111,61 +352,139 @@ export default function Loops({ embedded = false }) {
     setTask(null);
     const rev=++taskRequest.current;
     if (!chosenRun?.task_id) return;
-    loopApi('task',{id:selected,runId:chosenRun.id}).then(v=>{if(taskRequest.current===rev) setTask(v);}).catch(e=>setError(e.message));
-  },[chosenRun?.id,chosenRun?.status]);
+    loopApi('task',{id:selected,runId:chosenRun.id}).then(v=>{if(taskRequest.current===rev) setTask({runId:chosenRun.id,value:v});}).catch(e=>{
+      if(taskRequest.current===rev) setError(e.message);
+    });
+  },[chosenRun?.id,chosenRun?.status,chosenRun?.task_id]);
   const act = async (action,data={}) => {
     if(busy) return;
+    if (action==='remove' && !window.confirm(t('loops.deleteConfirm'))) return;
     setBusy(true);setError('');setNotice('');
-    try {await loopApi(action,{id:selected,...data});await load();if(action==='feedback')setNotice(t('loops.feedbackSaved'));}
+    try {await loopApi(action,{id:selected,...data});
+      if (action==='retry'||action==='run') { setViewRun(null); setFilter('all'); setMode('detail'); }
+      if (action==='archive') { setSelected(null); setFilter(data.archived?'archived':'all'); }
+      if (action==='remove') { selectedRef.current = null; setSelected(null); setDetail(null); }
+      await load();}
     catch(e){setError(e.message);}finally{setBusy(false);}
   };
-  const save = async value => {
-    setBusy(true);setFormError('');
-    try {const result=await loopApi('save',value);setForm(null);setSelected(result.id);setDetail(result);setFeedback(result.feedback);await load();}
+  const save = async (value,trial) => {
+    setBusy(true);setFormError('');setNotice('');
+    try {const result=await loopApi('save',value);setForm(null);setMode(value.trigger.kind==='event' && !trial ? 'api' : 'detail');setSelected(result.id);updateDetail(result);
+      setFilter('all');setQuery('');
+      if (trial) {
+        try { await loopApi('run',{id:result.id}); }
+        catch(e) { setNotice(t('loops.trialFailed') + ' ' + e.message); }
+      }
+      await load();}
     catch(e){setFormError(e.message);}finally{setBusy(false);}
   };
-  const showEvents = async () => {try {const value=await loopApi('eventInfo',{id:selected});const status=await getGateway().status();setEvents({...value,url:`${resolveLocalGatewayBase(status?.port || 11430).replace(/\/v1\/?$/,'')}${value.path}`});}catch(e){setError(e.message);}};
-  const copy = async value => {try {if(!await copyText(value)) throw new Error(t('loops.copyFailed'));setNotice(t('loops.copied'));}catch(e){setError(e.message);}};
-  const attention = rows.filter(r=>!r.archived&&r.needs_attention).length;
-  const visible = rows.filter(r=>(filter==='archived'?r.archived:!r.archived)&&(filter!=='attention'||r.needs_attention)&&`${r.name} ${r.prompt} ${r.target}`.toLowerCase().includes(query.toLowerCase()));
+  const needsReview = r => r.needs_attention || !!r.lastRun?.waiting;
+  const attention = rows.filter(r=>!r.archived&&needsReview(r)).length;
+  const visible = rows.filter(r=>(filter==='archived'?r.archived:!r.archived)&&(filter!=='attention'||needsReview(r))&&`${r.name} ${r.prompt} ${r.target}`.toLowerCase().includes(query.toLowerCase()));
   const emptyTitle = !query && filter==='attention' ? 'loops.noAttention' : !query && filter==='archived' ? 'loops.noArchived' : !query && !rows.some(r=>!r.archived) ? 'loops.empty' : 'loops.noMatches';
   const emptyDescription = { 'loops.noAttention':'loops.noAttentionDesc','loops.noArchived':'loops.noArchivedDesc','loops.empty':'loops.emptyDesc','loops.noMatches':'loops.noMatchesDesc' }[emptyTitle];
   const agentName = id => [...targets.agents,...targets.routes].find(a=>a.id===id)?.name || id;
   const targetEntry = detail && targets.agents.find(a=>a.id===detail.target);
-  return <div className={`${embedded ? 'px-2.5 py-3 min-w-0' : 'h-full overflow-y-auto p-4 md:p-6'} text-zinc-900 dark:text-zinc-100`}>
-    <header className="flex flex-wrap items-start justify-between gap-4 mb-5"><div className="flex-1">{!embedded && <h1 className="text-2xl font-semibold tracking-tight">{t('loops.title')}</h1>}<p className="text-sm text-zinc-500 mt-1">{t('loops.intro')}</p></div><button className={primary} onClick={()=>{setForm({});setFormError('');}}>{t('loops.new')}</button></header>
-    {(error || sourceError) && <div role="alert" className="mb-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 text-sm flex flex-wrap gap-2 items-center"><span className="flex-1 break-words">{error || sourceError}</span><button className={button} onClick={()=>{load();loadTargets();}}>{t('loops.refresh')}</button></div>}
-    {notice && <p role="status" className="text-sm text-blue-600 mb-3">{notice}</p>}
-    <div className={`grid gap-5 ${selected?'lg:grid-cols-[minmax(250px,1fr)_minmax(0,2fr)]':''}`}>
-      <section className={`${selected?'hidden lg:block':''} min-w-0`}>
-        <div className="flex flex-wrap gap-2 mb-3" role="tablist"><button role="tab" aria-selected={filter==='all'} className={`${button} ${filter==='all'?'bg-zinc-100 dark:bg-zinc-800':''}`} onClick={()=>setFilter('all')}>{t('loops.all')} · {rows.filter(r=>!r.archived).length}</button><button role="tab" aria-selected={filter==='attention'} className={`${button} ${filter==='attention'?'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-200':''}`} onClick={()=>setFilter('attention')}>{t('loops.attention')} · {attention}</button><button role="tab" aria-selected={filter==='archived'} className={button} onClick={()=>setFilter('archived')}>{t('loops.archived')}</button></div>
-        <input type="search" aria-label={t('loops.search')} className={`${field} mb-3`} value={query} placeholder={t('loops.search')} onChange={e=>setQuery(e.target.value)} />
-        {!loaded&&!error&&<p className="text-sm text-zinc-500 p-5">{t('common.loading')}</p>}
-        {loaded&&!visible.length&&<div className={`${card} p-8 text-center`}><h2 className="font-medium">{t(emptyTitle)}</h2><p className="text-sm text-zinc-500 mt-2">{t(emptyDescription)}</p></div>}
-        <div className={`grid gap-3 ${!selected?'xl:grid-cols-2':''}`}>{visible.map(row=><button key={row.id} onClick={()=>setSelected(row.id)} className={`${card} p-4 text-left hover:border-blue-400 min-w-0 ${selected===row.id?'ring-2 ring-blue-500':''}`}>
-          <div className="flex gap-2 justify-between items-start"><h2 className="font-semibold break-words">{row.name}</h2><span className={`text-xs whitespace-nowrap rounded-full px-2 py-1 ${row.needs_attention?'bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-200':active(row.lastRun)?'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-200':'bg-zinc-100 text-zinc-500 dark:bg-zinc-800'}`}>{t(row.archived?'loops.archived':row.needs_attention?'loops.attention':active(row.lastRun)?`loops.${row.lastRun.status}`:row.enabled?'loops.enabled':'loops.paused')}</span></div>
-          <p className="text-sm text-zinc-500 mt-2 truncate">{agentName(row.target)} · <TriggerText trigger={row.trigger} t={t}/></p>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-3 line-clamp-2">{row.lastRun?.summary || row.lastRun?.error || row.prompt}</p>
-          <div className="text-xs text-zinc-400 mt-3">{row.lastRun?`${t(`loops.${row.lastRun.status}`)} · ${date(row.lastRun.created_at)}`:t('loops.noRuns')}</div>
-        </button>)}</div>
-      </section>
-      {selected && <section className="min-w-0">
-        <button className={`${button} mb-3 lg:hidden`} onClick={()=>setSelected(null)}>‹ {t('loops.back')}</button>
-        {!detail?<p className="text-sm text-zinc-500">{t('common.loading')}</p>:<div className="space-y-4">
-          <div className={`${card} p-5`}><div className="flex flex-wrap items-start justify-between gap-3"><h2 className="text-xl font-semibold break-words">{detail.name}</h2><button className={button} disabled={detail.archived} onClick={()=>{setForm(detail);setFormError('');}}>{t('loops.edit')}</button></div>
+  const panel = selected && (
+    <section className="min-w-0 mt-2">
+        {!detail || detail.id!==selected?<p className="text-sm text-zinc-500">{t('common.loading')}</p>:<div className="space-y-4">
+          {mode==='detail' && <>
+          <div className={`${card} p-4`}><div className="flex flex-wrap items-start justify-between gap-3"><h2 className="text-sm font-semibold break-words">{detail.name}</h2><button className={button} disabled={detail.archived||active(detail.lastRun)} onClick={()=>{setForm(detail);setFormError('');}}>{t('loops.edit')}</button></div>
             <p className="text-sm text-zinc-500 mt-2 break-words">{agentName(detail.target)}{targetEntry?.device?` · ${targetEntry.community?t('loops.community'):targetEntry.device}`:''} · <TriggerText trigger={detail.trigger} t={t}/></p>
             <p className="whitespace-pre-wrap break-words text-sm leading-relaxed mt-4">{detail.prompt}</p>
             <p className="text-xs text-zinc-500 mt-4">{t('loops.hostNote',{host:detail.host})}</p><p className="text-xs text-zinc-400 mt-1">{t('loops.timezone',{zone:detail.timezone})}{detail.next_run?` · ${t('loops.next')} ${date(detail.next_run)}`:''}{detail.working_dir?` · ${detail.working_dir}`:''}</p>
-            <div className="flex flex-wrap gap-2 mt-4"><button className={primary} disabled={busy||detail.archived||active(detail.lastRun)} onClick={()=>act('run')}>{t(detail.needs_attention?'loops.retry':'loops.run')}</button><button className={button} disabled={busy||detail.archived} onClick={()=>act('pause',{enabled:!detail.enabled})}>{t(detail.enabled?'loops.pause':'loops.resume')}</button>{active(detail.lastRun)&&<button className={button} disabled={busy||!detail.lastRun.task_id} onClick={()=>act('cancel')}>{t('loops.stop')}</button>}<button className={button} disabled={busy} onClick={()=>act('archive',{archived:!detail.archived})}>{t(detail.archived?'loops.restore':'loops.archive')}</button>{detail.trigger.kind==='event'&&<button className={button} onClick={showEvents}>{t('loops.eventSetup')}</button>}</div>
+            <div className="flex flex-wrap gap-2 mt-4"><button className={primary} disabled={busy||detail.archived||active(detail.lastRun)} onClick={()=>act('run')}>{t('loops.run')}</button><button className={button} disabled={busy||detail.archived} onClick={()=>act('pause',{enabled:!detail.enabled})}>{t(detail.enabled?'loops.pause':'loops.resume')}</button>{active(detail.lastRun)&&<button className={button} disabled={busy||!detail.lastRun.task_id||!!detail.lastRun.stop_kind} onClick={()=>act('cancel')}>{t('loops.stop')}</button>}<button className={button} disabled={busy} onClick={()=>act('archive',{archived:!detail.archived})}>{t(detail.archived?'loops.restore':'loops.archive')}</button>{detail.archived&&<button className={button} disabled={busy||active(detail.lastRun)} onClick={()=>act('remove')}>{t('loops.delete')}</button>}{detail.trigger.kind==='event'&&<button className={button} onClick={()=>setMode('api')}>{t('loops.eventSetup')}</button>}</div>
           </div>
-          {detail.needs_attention&&<div role="status" className="rounded-xl p-4 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 text-sm"><p>{t('loops.failureHint')}</p><button className={`${button} mt-3`} disabled={busy} onClick={()=>act('acknowledge')}>{t('loops.reviewed')}</button></div>}
-          {events&&<div className={`${card} p-4 space-y-3`}><h3 className="font-medium">{t('loops.eventSetup')}</h3><p className="text-sm text-zinc-500">{t('loops.eventHint')}</p><code className="block text-xs break-all">{events.url}</code><pre className="text-xs p-3 rounded-xl bg-zinc-50 dark:bg-zinc-950 overflow-x-auto">{'{\n  \"event_id\": \"update-001\",\n  \"payload\": {\"message\": \"new update\"}\n}'}</pre><div className="flex flex-wrap gap-2"><button className={button} onClick={()=>copy(events.url)}>{t('loops.copyAddress')}</button><button className={button} onClick={()=>copy(events.token)}>{t('loops.copyToken')}</button></div><p className="text-xs text-zinc-500">{t('loops.eventSecretHint')}</p></div>}
-          <div className={`${card} p-4`}><h3 className="font-semibold mb-3">{t('loops.history')}</h3>{!detail.runs.length?<p className="text-sm text-zinc-500">{t('loops.noRuns')}</p>:<><div className="flex gap-2 overflow-x-auto pb-3">{allRuns.map(run=><button key={run.id} className={`${button} shrink-0 text-left ${chosenRun?.id===run.id?'border-blue-500 bg-blue-50 dark:bg-blue-950':''}`} onClick={()=>setViewRun(run.id)}><span className="block">{t(`loops.${run.status}`)}</span><span className="text-xs text-zinc-500">{date(run.created_at)}</span></button>)}</div>{(olderHasMore??detail.hasMore)&&<button className={`${button} mb-3`} disabled={busy} onClick={loadMore}>{t('loops.moreHistory')}</button>}
-            {chosenRun&&<div className="pt-3 border-t border-zinc-100 dark:border-zinc-800"><h4 className="text-sm font-medium mb-2">{t('loops.result')}</h4>{chosenRun.error&&<p className="text-sm text-amber-700 dark:text-amber-300 whitespace-pre-wrap break-words mb-3">{chosenRun.error}</p>}<div className="text-sm whitespace-pre-wrap break-words leading-relaxed">{String(task?.result?.summary || task?.result?.output || chosenRun.summary || '') || (active(chosenRun)?t(`loops.${chosenRun.status}`):'—')}</div>{task?.result&&(task.result.files?.length||task.result.artifacts?.length)?<div className="mt-4"><ExecutionResult result={{...task.result,success:chosenRun.status==='completed'}} task={task}/></div>:null}{chosenRun.task_id&&<p className="text-xs text-zinc-400 mt-4 break-all">{t('loops.taskId')} · {chosenRun.task_id}</p>}</div>}</>}
+          {active(detail.lastRun) && <p role="status" className="text-sm">{runLabel(detail.lastRun,t)} · {t('loops.pauseHint')}</p>}
+          {!detail.archived && !detail.enabled && !detail.needs_attention &&
+            <p role="status" className="text-sm text-amber-700 dark:text-amber-200">{t(detail.lastRun?.status==='completed' && detail.lastRun.retry_of ? 'loops.retryPaused' : 'loops.stillPaused')}</p>}
+          {detail.needs_attention&&!active(detail.lastRun)&&<div role="status" className="rounded-xl p-4 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 text-sm"><p>{t(detail.enabled?'loops.reviewHint':'loops.failureHint')}</p><button className={`${button} mt-3`} disabled={busy} onClick={()=>act('acknowledge')}>{t('loops.reviewed')}</button></div>}
+          </>}
+          <section className={`${card} min-w-0 p-3 sm:p-4`}>
+            <h3 className="text-sm font-semibold mb-3">{t('loops.history')}</h3>
+            {!allRuns.length ? <p className="text-sm text-zinc-500">{t('loops.noRuns')}</p> : (
+              <div key={detail.id} data-run-list className="max-h-80 overflow-y-auto pr-1">
+                <ul className="space-y-1.5">
+                  {allRuns.map(run => (
+                    <RunRow key={run.id} run={run} t={t} open={viewRun===run.id}
+                      onToggle={()=>setViewRun(prev=>prev===run.id ? null : run.id)}>
+                      <h4 className="text-sm font-medium mb-2">{t('loops.result')}</h4>
+                      {!!run.sent_feedback && <p className="text-xs text-zinc-500 mb-2">{t('loops.sentFeedback')}</p>}
+                      {run.retry_of && <p className="text-xs text-zinc-500 mb-2">{t('loops.retried')}</p>}
+                      {!detail.archived && !active(detail.lastRun) && ['failed','cancelled'].includes(run.status) &&
+                        run.history_epoch===detail.history_epoch &&
+                        <button className={button+' mb-2'} disabled={busy} onClick={()=>act('retry',{runId:run.id})}>{t('loops.retry')}</button>}
+                      {run.error && <p className="text-sm text-amber-700 dark:text-amber-300 whitespace-pre-wrap break-words mb-3">{run.error}</p>}
+                      <div className="text-sm whitespace-pre-wrap break-words leading-relaxed">
+                        {String(task?.result?.summary || task?.result?.output || run.summary || '') || (active(run) ? runLabel(run,t) : '—')}
+                      </div>
+                      {(task?.result?.files?.length || task?.result?.artifacts?.length) ?
+                        <div className="mt-4"><ExecutionResult result={{...task.result,success:run.status==='completed'}} task={task}/></div> : null}
+                      {run.task_id && <p className="text-xs text-zinc-400 mt-4 break-all">{t('loops.taskId')} · {run.task_id}</p>}
+                    </RunRow>
+                  ))}
+                </ul>
+                {(olderHasMore ?? detail.hasMore) && <button className={`${button} mt-2 w-full`} disabled={busy} onClick={loadMore}>{t('loops.moreHistory')}</button>}
+              </div>
+            )}
+          </section>
+          {mode==='detail' && <>
+          <p className="text-xs text-zinc-500">{t('loops.retention')}</p>
+          <div className={`${card} p-4`}>
+            <h3 className="font-semibold mb-2">{t('loops.feedback')}</h3>
+            <p className="text-xs text-zinc-500 mb-3">{t('loops.memory')}</p>
+            <textarea className={`${field} min-h-24`} aria-label={t('loops.feedback')} maxLength={6000}
+              value={feedback} placeholder={t('loops.feedbackHint')} readOnly={feedbackStatus==='saving'}
+              onChange={e=>{setFeedback(e.target.value);setFeedbackStatus('');setFeedbackError('');}} />
+            <div className="flex items-center gap-3 mt-3">
+              <button type="button" className={`${button} shrink-0`} disabled={busy} onClick={saveFeedback}>
+                {t(feedbackStatus==='saving' ? 'loops.feedbackSaving' : 'loops.saveFeedback')}
+              </button>
+              <span role="status" className="text-xs leading-relaxed text-emerald-700 dark:text-emerald-400">
+                {feedbackStatus==='saved' && t('loops.feedbackSaved')}
+                {feedbackStatus==='cleared' && t('loops.feedbackCleared')}
+              </span>
+              {feedbackError && <span role="alert" className="min-w-0 break-words text-xs text-red-600 dark:text-red-400">{feedbackError}</span>}
+            </div>
           </div>
-          <div className={`${card} p-4`}><h3 className="font-semibold mb-2">{t('loops.feedback')}</h3><p className="text-xs text-zinc-500 mb-3">{t('loops.memory')}</p><textarea className={`${field} min-h-24`} aria-label={t('loops.feedback')} maxLength={6000} value={feedback} placeholder={t('loops.feedbackHint')} onChange={e=>setFeedback(e.target.value)}/><button className={`${button} mt-3`} disabled={busy} onClick={async()=>{await act('feedback',{feedback});}}>{t('loops.saveFeedback')}</button></div>
+          </>}
         </div>}
-      </section>}
+    </section>
+  );
+  return <div className={`${embedded ? 'px-2.5 py-3 min-w-0' : 'h-full overflow-y-auto p-4'} text-zinc-900 dark:text-zinc-100`}>
+    <GatewayToolbar
+      main={<button type="button" className={MAIN_BUTTON_CLASS} onClick={()=>{setForm({});setFormError('');}}>+ {t('loops.new')}</button>}
+      hint={embedded ? t('loops.intro') : null}
+      right={<input type="search" aria-label={t('loops.search')} className={`${field} !min-h-0 !w-36 !text-xs !py-1.5`}
+        value={query} placeholder={t('loops.search')} onChange={e=>setQuery(e.target.value)} />}
+    />
+    {(error || sourceError) && <div role="alert" className="mb-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 text-sm flex flex-wrap gap-2 items-center"><span className="flex-1 break-words">{error || sourceError}</span><button className={button} onClick={()=>{load();loadTargets();}}>{t('loops.refresh')}</button></div>}
+    {notice && <p role="status" className="text-sm text-blue-600 mb-3">{notice}</p>}
+    <div className="flex flex-wrap gap-1.5 mb-3">
+      {['all','attention','archived'].map(key=>(
+        <button type="button" key={key} aria-pressed={filter===key}
+          className={`${ROW_BUTTON_CLASS} ${filter===key?'!border-blue-400 !text-blue-500':''}`}
+          onClick={()=>{setFilter(key);setSelected(null);}}>
+          {t('loops.'+key)}{key==='all' ? ' · '+rows.filter(r=>!r.archived).length : key==='attention' ? ' · '+attention : ''}
+        </button>
+      ))}
+    </div>
+        {!loaded&&!error&&<p className="text-sm text-zinc-500 p-5">{t('common.loading')}</p>}
+        {loaded&&!visible.length&&<div className={`${card} p-8 text-center`}><h2 className="font-medium">{t(emptyTitle)}</h2><p className="text-sm text-zinc-500 mt-2">{t(emptyDescription)}</p></div>}
+    <div className="space-y-2">
+      {visible.map(row=>(
+        <div key={row.id}>
+          <LoopRow row={row} executor={agentName(row.target)} open={selected===row.id} mode={mode} t={t}
+            onToggle={nextMode=>{
+              setNotice('');
+              setSelected(selected===row.id && mode===nextMode ? null : row.id);
+              setMode(nextMode);
+            }}
+            onEdit={()=>{setForm(row);setFormError('');}} />
+          {selected===row.id && (mode==='api' && row.trigger.kind==='event'
+            ? <WebhookPanel key={row.id} row={row} t={t}/> : panel)}
+        </div>
+      ))}
     </div>
     {form && location.pathname === path && createPortal(<Form key={form.id||'new'} initial={form} targets={targets} busy={busy} error={formError} onSave={save} onClose={()=>setForm(null)} t={t}/>, document.body)}
   </div>;

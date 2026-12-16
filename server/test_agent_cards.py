@@ -114,19 +114,21 @@ def test_pick_agent_workers_falls_back_when_pinned_offline():
             _W("old-pin", [{"id": "a1", "visibility": "public"}], load=2),
             _W("fresh", [{"id": "a1", "visibility": "public"}], load=0),
         ]
-        # 钉选已不存在的 id → 回退到负载更低的 fresh
+        # 点名的设备不在线：不改派
         hit = pool.pick_agent_workers("a1", worker_id="gone")
-        assert len(hit) == 2
-        assert hit[0].worker_id == "fresh"
-        # 钉选仍在线 → 只用钉选
+        assert hit == []
+        # 点名仍在线 → 只用这一台
         pin = pool.pick_agent_workers("a1", worker_id="old-pin")
         assert len(pin) == 1 and pin[0].worker_id == "old-pin"
+        # 没点名：按负载，空闲的在前
+        auto = pool.pick_agent_workers("a1")
+        assert [w.worker_id for w in auto] == ["fresh", "old-pin"]
     finally:
         pool._workers = old
 
 
-def test_pick_agent_workers_by_owner_skips_device_pin():
-    """@用户名只在该出租者的在线设备里按负载自动选，不看设备 id。"""
+def test_pick_agent_workers_by_owner_and_device():
+    """@用户名在他的在线设备里按负载选；再写 /设备名就只留这一台。"""
     from worker_pool import pool
 
     class _W:
@@ -145,8 +147,14 @@ def test_pick_agent_workers_by_owner_skips_device_pin():
             _W("dev-idle", "adam", load=0),
             _W("other", "bob", load=0),
         ]
-        hit = pool.pick_agent_workers("a1", owner="Adam", worker_id="other")
+        # 只写用户名：他的设备里按负载，别人的不进
+        hit = pool.pick_agent_workers("a1", owner="Adam")
         assert [w.worker_id for w in hit] == ["dev-idle", "dev-busy"]
+        # 点了别人的设备：对不上，失败
+        assert pool.pick_agent_workers("a1", owner="Adam", worker_id="other") == []
+        # 点了他自己的一台：只留这一台
+        pin = pool.pick_agent_workers("a1", owner="Adam", worker_id="dev-busy")
+        assert [w.worker_id for w in pin] == ["dev-busy"]
         assert pool.pick_agent_workers("a1", owner="nobody") == []
     finally:
         pool._workers = old

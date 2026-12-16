@@ -499,6 +499,15 @@ function registerResourceHandlers() {
    * 打开路径：目录始终用系统打开；文件默认在资源管理器中定位（reveal），
    * action=open 时用默认应用预览/打开（聊天里点路径预览 PPT 等）。
    */
+  ipcMain.handle('resource:installToDevice', async (_event, { resourceId, deviceId } = {}) => {
+    try {
+      return await require('./mesh/glue').installResource(deviceId, resourceId);
+    } catch (error) {
+      console.error('[IPC] resource:installToDevice error:', error);
+      return { success: false, error: error.message };
+    }
+  });
+
   ipcMain.handle('resource:openPath', async (_event, { targetPath, action } = {}) => {
     if (!targetPath || typeof targetPath !== 'string') {
       return { success: false, error: 'missing_path' };

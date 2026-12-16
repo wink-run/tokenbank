@@ -112,13 +112,13 @@ test('手机 App 连过来发的：也按会话归成一场，标「手机」，
 });
 
 test('游乐场派到我的其他设备：不带本机目录（没选工作区就用那台的默认工作区），聊过就接着那台的会话', () => {
-  const remote = { id: 'mine:codex@macmini', mesh: { device: { label: 'macmini' } } };
+  const remote = { id: 'codex@mine/macmini', mesh: { device: { label: 'macmini' } } };
   const local = { id: 'codex' };
   assert.strictEqual(S.execWorkingDirFor(remote, '/Users/me/proj'), undefined);
   assert.strictEqual(S.execWorkingDirFor(local, '/Users/me/proj/'), '/Users/me/proj');
   assert.strictEqual(S.execWorkingDirFor(local, ''), undefined);
 
-  const key = 'mine:codex@macmini';
+  const key = 'codex@mine/macmini';
   assert.strictEqual(S.shouldContinueTurn(remote, key, ''), false);
   S.patchStoreSession(key, { conversationTurns: [{ user: 'hi', status: 'completed', taskId: 'mesh:x' }] });
   assert.strictEqual(S.shouldContinueTurn(remote, key, ''), true);

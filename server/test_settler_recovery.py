@@ -85,6 +85,23 @@ class SettlementRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0], 2)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM settlement_logs").fetchone()[0], 1)
 
+    async def test_disconnected_replay_after_lost_commit_response(self):
+        worker = SimpleNamespace(worker_id="w", user_id=1, period_start=time.time()-60,
+            period_stats={"m": dict(requests=1, success=1, output_tokens=1000)}, period_online_mins=lambda: 1)
+        enqueue = database.enqueue_contribution_batch
+        async def interrupted(key, payload):
+            await enqueue(key, payload)
+            raise RuntimeError("lost response")
+        with patch.object(database, "enqueue_contribution_batch", interrupted), self.assertLogs("settler", level="ERROR"):
+            await settler.flush_disconnected(worker)
+        worker.period_stats["m"].update(requests=2, success=2, output_tokens=1500)
+        with patch.object(settler.pool, "all_workers", return_value=[]), patch.object(database, "get_contribute_rate", AsyncMock(return_value=1)):
+            await settler.settle_once()
+            await settler.flush_disconnected(worker)
+            await settler.settle_once()
+        self.assertEqual(self.conn.execute("SELECT SUM(tokens) FROM transactions").fetchone()[0], 1500)
+        self.assertNotIn(id(worker), settler._disconnected)
+
     async def test_enqueue_same_key_is_idempotent(self):
         await database.enqueue_contribution_batch("b", self.batch)
         await database.enqueue_contribution_batch("b", self.batch)

@@ -94,3 +94,9 @@ test('真实本机网关中途断流会向调用端报告错误并清理', async
     assert.equal(serving.size, 0);
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
+
+test('资产安装只放行这一条路径', () => {
+  assert.equal(tunnel.isAllowed('POST', '/v1/devices/self/resources'), true);
+  assert.equal(tunnel.isAllowed('GET', '/v1/devices/self/resources'), false);
+  assert.equal(tunnel.isAllowed('POST', '/v1/devices/self/resources/extra'), false);
+});

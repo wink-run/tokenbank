@@ -85,9 +85,9 @@ function Toggle({ enabled, onChange }) {
 }
 
 // ── Row helper ────────────────────────────────────────────────────────────────
-function Row({ label, hint, children }) {
+function Row({ label, hint, children, id }) {
   return (
-    <div className="flex items-center justify-between px-5 py-4">
+    <div id={id} className="flex items-center justify-between px-5 py-4">
       <div>
         <div className="text-sm text-zinc-800 dark:text-zinc-200">{label}</div>
         {hint && <div className="text-xs text-gray-500 mt-0.5">{hint}</div>}
@@ -225,6 +225,11 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
     }).catch(() => {});
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (location.state?.focus !== 'sync-secrets') return;
+    document.getElementById('sync-account-secrets')?.scrollIntoView({ block: 'center' });
+  }, [location.state]);
 
   // 设置页开着时，跟着其它终端把开关关掉或打开（KeepAlive 不会重新挂载）
   useEffect(() => {
@@ -652,7 +657,7 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
           <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.account')}</h2>
         </div>
         <div className="divide-y divide-white/40 dark:divide-white/[0.06]">
-          <Row label={t('settings.syncAccountSecrets')} hint={t('settings.syncAccountSecretsHint')}>
+          <Row id="sync-account-secrets" label={t('settings.syncAccountSecrets')} hint={t('settings.syncAccountSecretsHint')}>
             <Toggle enabled={syncAccountSecrets} onChange={() => {
               syncSecretsTouched.current = true;
               setSyncAccountSecrets(v => !v);

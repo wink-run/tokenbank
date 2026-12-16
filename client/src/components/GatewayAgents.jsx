@@ -4,7 +4,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
-import { getConfig, getLocalConfig } from '../api/adapter';
+import { getConfig, getLocalConfig, getApps } from '../api/adapter';
+import { loopApi } from '../api/loops';
 import { resolveBrandIcon } from '../lib/brandIcons';
 import { buildInvokeText, copyText } from '../lib/resource-enable';
 import { useMeshDevices, devicesHaving, remoteOnly } from '../api/meshDevices';
@@ -28,6 +29,36 @@ const HEAD = 'tb-table-head hidden md:grid md:items-center md:gap-x-2 px-2.5 py-
 const AGENT_GRID = 'md:grid-cols-[minmax(0,1.4fr)_5rem_minmax(5rem,1fr)_7rem_10rem]';
 // 我有多台设备时，「状态」后面多一列「所在设备」
 const AGENT_GRID_DEV = 'md:grid-cols-[minmax(0,1.4fr)_4rem_minmax(4rem,.8fr)_minmax(4rem,.8fr)_8rem_9rem]';
+
+// 和网关页应用列表同一套：一行应用对应到它能跑的命令行智能体，用来和别的设备对齐
+const HARNESS_IDS = new Set(['claude-code', 'codex', 'cursor', 'kimi-code', 'pi']);
+function harnessIdOf(app) {
+  for (const raw of [app?.activity_agent_id, app?.trace_agent_id, app?.agent_id, app?.preset_id, app?.id]) {
+    const id = String(raw || '').trim();
+    if (!id) continue;
+    if (HARNESS_IDS.has(id)) return id;
+    const head = id.split(/[:@]/)[0];
+    if (HARNESS_IDS.has(head)) return head;
+  }
+  return '';
+}
+
+/** 智能体路由条数。改完路由会发 tb:agent-routes-changed，标题跟着变。 */
+export function useAgentRouteCount() {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const apply = (count) => { if (alive && Number.isFinite(count)) setN(count); };
+    const pull = () => Promise.resolve(agentApi().routesList?.()).then(r => {
+      if (r?.success) apply((r.routes || []).length);
+    }).catch(() => {});
+    pull();
+    const on = (e) => apply(e.detail);
+    window.addEventListener('tb:agent-routes-changed', on);
+    return () => { alive = false; window.removeEventListener('tb:agent-routes-changed', on); };
+  }, []);
+  return n;
+}
 
 /** 本机的「所在设备」标签（外部智能体接在本机网关上） */
 function useDeviceColumn() {
@@ -170,19 +201,13 @@ function gatewayBase() {
   try { const loc = backendLocation(); return `${loc.protocol}//${loc.hostname}:11430`; } catch { return 'http://127.0.0.1:11430'; }
 }
 
-/** 某个专业智能体怎么从接口调用：在它那一行下面展开 */
-function AgentApiInline({ harnessId, note, t }) {
+/** 某一行怎么从接口调用：在它下面展开。调用一律用网关 Key。hint 只写当前这个 tab 的写法。 */
+function AgentApiInline({ harnessId, note, hint, t }) {
   const gw = gatewayBase();
   const [key, setKey] = useState('');
-  const [err, setErr] = useState('');
   useEffect(() => {
-    Promise.resolve(agentApi().keyGet?.(harnessId)).then(r => { if (r?.success) setKey(r.key); else setErr(r?.error || ''); }).catch(() => {});
-  }, [harnessId]);
-  const regen = async () => {
-    if (!window.confirm(t('gw2.api.regenConfirm'))) return;
-    const r = await agentApi().keyRegenerate?.(harnessId);
-    if (r?.success) setKey(r.key); else setErr(r?.error || '');
-  };
+    Promise.resolve(getLocalConfig().get()).then(c => setKey(String(c?.agent_api_key || ''))).catch(() => {});
+  }, []);
   // 与通用智能体同一套：同步等到跑完；异步马上返回 id，再用 GET 查
   const syncPayload = JSON.stringify({ input: '看一下当前仓库', metadata: { harness_id: harnessId } });
   const asyncPayload = JSON.stringify({ input: '看一下当前仓库', background: true, metadata: { harness_id: harnessId } });
@@ -215,10 +240,9 @@ function AgentApiInline({ harnessId, note, t }) {
     <div className="tb-table-row px-3 md:px-2.5 py-3 bg-zinc-50/60 dark:bg-white/[0.02] space-y-2 text-xs text-zinc-600 dark:text-zinc-300">
       <div className="flex items-center justify-between gap-3 min-w-0">
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <span className="text-zinc-500 w-16 shrink-0">API Key</span>
+          <span className="text-zinc-500 w-16 shrink-0">{t('gw2.agentKey')}</span>
           <code title={key} className={`flex-1 ${chip}`}>{key || '…'}</code>
           {key && <CopyText text={key} t={t} small />}
-          <button type="button" className="text-xs px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-amber-400 hover:text-amber-600 shrink-0" onClick={regen}>{t('gw2.api.regen')}</button>
         </div>
         <div className="flex items-center gap-2 shrink-0 max-w-[46%]">
           <span className="text-zinc-500 shrink-0">harness_id</span>
@@ -226,12 +250,11 @@ function AgentApiInline({ harnessId, note, t }) {
           <CopyText text={harnessId} t={t} small />
         </div>
       </div>
-      <p className="m-0 text-zinc-400 dark:text-zinc-500">{t('gw2.api.keyOnly')}{note ? ` ${note}` : ''}</p>
-      {err && <p className="m-0 text-red-600 dark:text-red-400">{err}</p>}
+      {note ? <p className="m-0 text-zinc-400 dark:text-zinc-500">{note}</p> : null}
       {example(t('gateway.app.callAgent'), 'sync', 'POST /v1/agent/responses', syncCurl)}
       {example(t('gateway.app.callAgent'), 'async', 'POST /v1/agent/responses', asyncCurl)}
       {example(t('gateway.app.callAgentGet'), 'async', 'GET /v1/agent/responses/{id}', getCurl)}
-      <p className="m-0 text-zinc-500 dark:text-zinc-400">{t('gw2.api.hint')}</p>
+      {hint ? <p className="m-0 text-zinc-500 dark:text-zinc-400">{hint}</p> : null}
     </div>
   );
 }
@@ -746,22 +769,34 @@ export function ProfessionalAgents() {
     for (const b of Object.values(blocked)) if (!seen.has(b.id)) list.push({ id: b.id, name: b.name, resourceId: b.resourceId, runtimeAgentId: b.runtimeAgentId, type: 'assistant' });
     return list.sort((a, b) => (!!blocked[b.id] - !!blocked[a.id]) || String(a.name).localeCompare(String(b.name)));
   }, [agents, blocked]);
+  const { mesh, showDev, GRID } = useDeviceColumn();
+  // 只在别的设备上的，归进它跑的那个应用，不单独成「其他设备」一组。设备列已经标了在哪台
+  const remoteAssistants = showDev ? remoteOnly(mesh.devices, 'assistants', rows.map(a => a.id)) : [];
   const appOf = (id) => agents.find(a => a.id === id);
-  const appName = (id) => appOf(id)?.name || id || '—';
+  const appName = (id) => {
+    const local = appOf(id)?.name;
+    if (local) return local;
+    for (const d of mesh.devices || []) {
+      const hit = (d.apps || []).find(a => a.id === id);
+      if (hit?.name) return hit.name;
+    }
+    return id || '—';
+  };
   const groups = useMemo(() => {
     const m = new Map();
-    for (const r of rows) {
-      const k = r.runtimeAgentId || '';
+    const bucket = (k) => {
       if (!m.has(k)) m.set(k, []);
-      m.get(k).push(r);
-    }
-    // 有跑不起来的组排前面，其余按数量
-    return [...m.entries()].sort((a, b) => (b[1].some(r => blocked[r.id]) - a[1].some(r => blocked[r.id])) || b[1].length - a[1].length);
-  }, [rows, blocked]);
-  const brokenN = rows.filter(a => blocked[a.id]).length;
-  const { mesh, showDev, GRID } = useDeviceColumn();
-  // 只在我的其他设备上的专业智能体：那边新建的，这里只能派活
-  const remoteAssistants = showDev ? remoteOnly(mesh.devices, 'assistants', rows.map(a => a.id)) : [];
+      return m.get(k);
+    };
+    for (const r of rows) bucket(r.runtimeAgentId || '').push({ kind: 'local', a: r });
+    for (const ra of remoteAssistants) bucket(ra.app || '').push({ kind: 'remote', ra });
+    // 有跑不起来的组排前面，其余按数量。还不知道跑在哪个应用上的放最后
+    return [...m.entries()].sort((a, b) => {
+      if (!a[0] !== !b[0]) return a[0] ? -1 : 1;
+      const broken = (items) => items.some(x => x.kind === 'local' && blocked[x.a.id]);
+      return (broken(b[1]) - broken(a[1])) || b[1].length - a[1].length;
+    });
+  }, [rows, blocked, remoteAssistants]);
   return (
     <section className="px-2.5 py-3 min-w-0">
       <Toolbar main={<button type="button" className={BTN_MAIN} onClick={() => setNewOpen(true)}>{t('gw2.pro.newPlus')}</button>}
@@ -778,20 +813,25 @@ export function ProfessionalAgents() {
             <span>{t('gw2.col.agent')}</span><span>{t('gw2.col.state')}</span>{showDev && <span>{t('mesh.colDevice')}</span>}<span>{t('gw2.col.today')}</span><span>{t('gw2.col.rent')}</span><span className="text-right">{t('gw2.col.actions')}</span>
           </div>
           {groups.map(([appId, list]) => {
+            const locals = list.filter(x => x.kind === 'local');
+            const remotes = list.filter(x => x.kind === 'remote');
             const app = appOf(appId);
             const appOk = !!app && app.installed !== false;
-            const icon = resolveBrandIcon(`${appId} ${app?.name || ''}`);
+            const icon = resolveBrandIcon(`${appId} ${app?.name || appName(appId)}`);
+            // 知道跑在哪个应用上才出组头。只有本机行时，组头状态说的是本机这个应用能不能用
+            const showHead = locals.length > 0 || !!appId;
             return (
               <React.Fragment key={appId || 'none'}>
-                {/* 组头行：它们跑在哪个应用上（同应用表里多账号的父行） */}
+                {showHead && (
                 <div className="tb-table-row flex flex-wrap items-center gap-x-2 gap-y-1 px-3 md:px-2.5 py-2.5 bg-zinc-50/60 dark:bg-white/[0.02]">
                   {icon ? <img src={icon} alt="" className="w-4 h-4 shrink-0" /> : <span className="w-4 h-4 shrink-0 rounded bg-zinc-200 dark:bg-zinc-700" />}
                   <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">{t('gw2.pro.onApp', { app: appName(appId) })}</span>
                   <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{t('gw2.pro.groupN', { n: list.length })}</span>
-                  <span className={`text-[11px] ${appOk ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>● {appOk ? t('gw2.pro.appOk') : t('gw2.pro.appMissing')}</span>
-                  <span className="basis-full md:basis-auto md:ml-auto text-[11px] text-zinc-500 dark:text-zinc-400">{t('gw2.pro.groupHint', { app: appName(appId) })}</span>
+                  {locals.length > 0 && <span className={`text-[11px] ${appOk ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>● {appOk ? t('gw2.pro.appOk') : t('gw2.pro.appMissing')}</span>}
+                  <span className="basis-full md:basis-auto md:ml-auto text-[11px] text-zinc-500 dark:text-zinc-400">{locals.length > 0 ? t('gw2.pro.groupHint', { app: appName(appId) }) : t('mesh.otherDevicesHint')}</span>
                 </div>
-                {list.map(a => {
+                )}
+                {locals.map(({ a }) => {
                   const b = blocked[a.id];
                   const st = stats[a.id] || {};
                   const renting = a.resourceId && rentIds.has(a.resourceId);
@@ -849,38 +889,29 @@ export function ProfessionalAgents() {
                         )}
                       </span>
                     </div>
-                    {apiFor === a.id && !b && <AgentApiInline harnessId={a.id} note={t('gw2.proApi.runsOn', { name: a.name, app: appName(a.runtimeAgentId) })} t={t} />}
+                    {apiFor === a.id && !b && <AgentApiInline harnessId={a.id} note={t('gw2.proApi.runsOn', { name: a.name, app: appName(a.runtimeAgentId) })} hint={t('gw2.api.hintPro')} t={t} />}
                     </React.Fragment>
+                  );
+                })}
+                {remotes.map(({ ra }) => {
+                  const anyOnline = ra.devices.some(d => d.online);
+                  const target = ra.devices.length === 1 ? `${ra.id}@mine/${ra.devices[0].label}` : `${ra.id}@mine`;
+                  return (
+                    <div key={'mesh-' + ra.id} className={`${ROW} ${GRID}`}>
+                      <NameCell name={ra.name} />
+                      <span className="min-w-0">{anyOnline ? <Status tone="ok">{t('mesh.statusRemote')}</Status> : <Status tone="off">{t('mesh.statusOffline')}</Status>}</span>
+                      <span className="min-w-0"><DeviceChips devices={ra.devices} /></span>
+                      <span className="min-w-0"><TodayCell st={stats[ra.id] || {}} onOpen={() => setTasksFor({ id: ra.id, name: ra.name })} t={t} /></span>
+                      <span className={META}>{t('mesh.routeOnDevice')}</span>
+                      <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none">
+                        <button type="button" className={BTN} disabled={!anyOnline} onClick={() => navigate('/debug', { state: { agentId: target } })}>{t('gw2.pro.tryPlay')}</button>
+                      </span>
+                    </div>
                   );
                 })}
               </React.Fragment>
             );
           })}
-          {remoteAssistants.length > 0 && (
-            <>
-              <div className="tb-table-row flex flex-wrap items-center gap-x-2 gap-y-1 px-3 md:px-2.5 py-2.5 bg-zinc-50/60 dark:bg-white/[0.02]">
-                <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">{t('mesh.otherDevices')}</span>
-                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{t('gw2.pro.groupN', { n: remoteAssistants.length })}</span>
-                <span className="basis-full md:basis-auto md:ml-auto text-[11px] text-zinc-500 dark:text-zinc-400">{t('mesh.otherDevicesHint')}</span>
-              </div>
-              {remoteAssistants.map(ra => {
-                const anyOnline = ra.devices.some(d => d.online);
-                const target = ra.devices.length === 1 ? `mine:${ra.id}@${ra.devices[0].label}` : `mine:${ra.id}`;
-                return (
-                  <div key={'mesh-' + ra.id} className={`${ROW} ${GRID}`}>
-                    <NameCell name={ra.name} />
-                    <span className="min-w-0">{anyOnline ? <Status tone="ok">{t('mesh.statusRemote')}</Status> : <Status tone="off">{t('mesh.statusOffline')}</Status>}</span>
-                    <span className="min-w-0"><DeviceChips devices={ra.devices} /></span>
-                    <span className="min-w-0"><TodayCell st={stats[ra.id] || {}} onOpen={() => setTasksFor({ id: ra.id, name: ra.name })} t={t} /></span>
-                    <span className={META}>{t('mesh.routeOnDevice')}</span>
-                    <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none">
-                      <button type="button" className={BTN} disabled={!anyOnline} onClick={() => navigate('/debug', { state: { agentId: target } })}>{t('gw2.pro.tryPlay')}</button>
-                    </span>
-                  </div>
-                );
-              })}
-            </>
-          )}
           </div>
         </div>
       )}
@@ -938,13 +969,20 @@ export function SubTabBar({ items, value, onChange }) {
 
 /** 工具栏主按钮样式（同「新建应用」），给网关页其它地方复用 */
 export const MAIN_BUTTON_CLASS = BTN_MAIN;
+export { Toolbar as GatewayToolbar, BTN as ROW_BUTTON_CLASS };
 
 /** 「智能体」标签里的三个分组：一次只看一组，页面不会太长 */
-export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoops }) {
+export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoops, modelRoutes = 0 }) {
   const { t } = useLang();
   const location = useLocation();
   const setTab = onTab;
-  const [counts, setCounts] = useState({ pro: 0, broken: 0, ext: 0, pending: 0 });
+  // null：本机名单还没回来。先别用空名单去算「只在别的设备上」的，否则本机那几条会被重复计入。
+  const [local, setLocal] = useState(null);
+  // 通用智能体的行 id、未归档例程数。null 表示还没拉到。
+  const [appsIds, setAppsIds] = useState(null);
+  const [loopsN, setLoopsN] = useState(null);
+  const { mesh, showDev } = useDeviceColumn();
+  const agentRoutes = useAgentRouteCount();
   const onGateway = location.pathname === '/gateway';
   useEffect(() => {
     if (!onGateway) return undefined;
@@ -958,17 +996,48 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoop
       const pros = new Set((l?.agents || []).filter(a => a.type === 'assistant' && !a.guardian && a.id !== 'assistant:tb-guardian').map(a => a.id));
       for (const id of blockedIds) pros.add(id);
       const ext = ex?.agents || [];
-      setCounts({ pro: pros.size, broken: blockedIds.size, ext: ext.length, pending: ext.filter(a => a.status === 'pending').length });
+      setLocal({ pro: [...pros], broken: blockedIds.size, ext: ext.map(a => a.id), pending: ext.filter(a => a.status === 'pending').length });
     });
     return undefined;
   }, [tab, onGateway]);
+  useEffect(() => {
+    if (!onGateway) return undefined;
+    let alive = true;
+    const pullApps = () => Promise.resolve(getApps().list?.()).then(list => {
+      if (!alive) return;
+      const rows = (Array.isArray(list) ? list : []).filter(a => !a.draft);
+      setAppsIds(rows.map(a => harnessIdOf(a) || a.id));
+    }).catch(() => { if (alive) setAppsIds(prev => prev || []); });
+    const pullLoops = () => loopApi('list').then(r => {
+      if (!alive) return;
+      setLoopsN((r?.loops || []).filter(x => !x.archived).length);
+    }).catch(() => { if (alive) setLoopsN(prev => prev ?? 0); });
+    pullApps();
+    pullLoops();
+    const off = getApps().onChanged?.(() => pullApps());
+    const onLoops = (e) => { if (Number.isFinite(e.detail)) setLoopsN(e.detail); };
+    window.addEventListener('tb:loops-count', onLoops);
+    return () => {
+      alive = false;
+      if (typeof off === 'function') off();
+      window.removeEventListener('tb:loops-count', onLoops);
+    };
+  }, [onGateway]);
+  // 标题个数和下面列表一致：本机的，加上只在其他设备上的
+  const remotePro = local && showDev ? remoteOnly(mesh.devices, 'assistants', local.pro) : [];
+  const remoteExt = local && showDev ? remoteOnly(mesh.devices, 'externals', local.ext) : [];
+  const remoteApps = appsIds && showDev ? remoteOnly(mesh.devices, 'apps', appsIds) : [];
+  const proN = (local?.pro.length || 0) + remotePro.length;
+  const extN = (local?.ext.length || 0) + remoteExt.length;
+  const appsN = (appsIds?.length || 0) + remoteApps.length;
+  const routeN = modelRoutes + agentRoutes;
   const items = [
-    { id: 'apps', label: t('gw2.generic.title'), hint: t('gw2.generic.hint') },
-    { id: 'pro', label: t('gw2.sub.pro', { n: counts.pro }), badge: counts.broken ? t('gw2.pro.broken', { n: counts.broken }) : '', tone: 'red' },
-    { id: 'ext', label: t('gw2.sub.ext', { n: counts.ext }), badge: counts.pending ? t('gw2.ext.pendingN', { n: counts.pending }) : '', tone: 'amber' },
-    // 桌面端的路由与例程并排靠右，手机从工作台进入例程。
-    { id: 'routes', label: t('gw2.tab.routes'), right: true },
-    ...(renderLoops ? [{ id: 'loops', label: t('loops.title') }] : []),
+    { id: 'apps', label: t('gw2.generic.count', { n: appsN }), hint: t('gw2.generic.hint') },
+    { id: 'pro', label: t('gw2.sub.pro', { n: proN }), badge: local?.broken ? t('gw2.pro.broken', { n: local.broken }) : '', tone: 'red' },
+    { id: 'ext', label: t('gw2.sub.ext', { n: extN }), badge: local?.pending ? t('gw2.ext.pendingN', { n: local.pending }) : '', tone: 'amber' },
+    // 桌面端的路由与例程并排靠右，手机从工作台进入例程。路由数 = 模型路由 + 智能体路由。例程不含已归档。
+    { id: 'routes', label: t('gw2.tab.routesCount', { n: routeN }), right: true },
+    ...(renderLoops ? [{ id: 'loops', label: t('loops.titleCount', { n: loopsN || 0 }) }] : []),
   ];
   return (
     <div>
@@ -1354,7 +1423,7 @@ export function ExternalAgents() {
                   )}
                 </span>
               </div>
-              {apiFor === a.id && <AgentApiInline harnessId={a.id} note={t('gw2.api.extNote', { name: a.name })} t={t} />}
+              {apiFor === a.id && <AgentApiInline harnessId={a.id} note={t('gw2.api.extNote', { name: a.name })} hint={t('gw2.api.hintExt')} t={t} />}
               {apiFor === a.id && <WebhookInline agent={a} gateway={gateway} t={t} onSaved={load} />}
               {apiFor === a.id && <McpInline agent={a} gateway={gateway} t={t} onSaved={load} />}
               </React.Fragment>
@@ -1363,7 +1432,7 @@ export function ExternalAgents() {
           {/* 接在我其他设备上的外部智能体：在那台设备上管理，这里能直接派活 */}
           {remoteExternals.map(ra => {
             const anyOnline = ra.devices.some(d => d.online);
-            const target = ra.devices.length === 1 ? `mine:${ra.id}@${ra.devices[0].label}` : `mine:${ra.id}`;
+            const target = ra.devices.length === 1 ? `${ra.id}@mine/${ra.devices[0].label}` : `${ra.id}@mine`;
             return (
               <div key={'mesh-' + ra.id} className={`${ROW} ${GRID}`}>
                 <NameCell name={ra.name} meta={t('mesh.otherDevices')} />
@@ -1790,7 +1859,12 @@ export function AgentRoutesPanel() {
   const [teamsFor, setTeamsFor] = useState('');   // 展开看哪条路由最近的几批任务
   const [teamOpen, setTeamOpen] = useState('');   // 打开哪批任务的协作过程
   const load = useCallback(() => {
-    Promise.resolve(agentApi().routesList?.()).then(r => { if (r?.success) setRoutes(r.routes || []); }).catch(() => {});
+    Promise.resolve(agentApi().routesList?.()).then(r => {
+      if (!r?.success) return;
+      const list = r.routes || [];
+      setRoutes(list);
+      window.dispatchEvent(new CustomEvent('tb:agent-routes-changed', { detail: list.length }));
+    }).catch(() => {});
     Promise.resolve(agentApi().listAgents?.()).then(r => { if (r?.success) setAgents(r.agents || []); }).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -1879,7 +1953,7 @@ export function AgentRoutesPanel() {
                 </div>
               </div>
               {teamsFor === r.id && <div className="mt-1 rounded-xl border border-zinc-200 dark:border-zinc-700"><RouteTeams routeId={r.id} onOpen={setTeamOpen} t={t} /></div>}
-              {apiFor === r.id && <div className="mt-2"><AgentApiInline harnessId={r.id} note={t('gw2.api.routeNote', { name: r.name })} t={t} /></div>}
+              {apiFor === r.id && <div className="mt-2"><AgentApiInline harnessId={r.id} note={t('gw2.api.routeNote', { name: r.name })} hint={t('gw2.api.hintRoute')} t={t} /></div>}
               {open && <div className="mt-2"><button type="button" className={`${BTN} mb-3`} onClick={() => navigate('/loops', { state: { createLoop: { target: r.id } } })}>{t('loops.createFromAgent')}</button><RouteEditor route={r} agents={agents} t={t} onSave={save} onCancel={() => setEditing(null)} /></div>}
             </div>
           );

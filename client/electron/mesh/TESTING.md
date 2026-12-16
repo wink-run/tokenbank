@@ -101,7 +101,7 @@ curl https://<域名>/mesh/relay/healthz
 
 | # | 怎么做 | 应该看到 |
 |---|---|---|
-| 4.7 | `curl -H "Authorization: Bearer $KEY" -H 'content-type: application/json' localhost:11430/v1/agent/responses -d '{"input":"看看仓库里有什么","metadata":{"harness_id":"mine:claude-code@<B 的名字>","workspace":"<B 的工作区名>"}}'` | 在 B 的那个仓库里执行，结果回到 A，任务号是 `mesh:<B>:…` |
+| 4.7 | `curl -H "Authorization: Bearer $KEY" -H 'content-type: application/json' localhost:11430/v1/agent/responses -d '{"input":"看看仓库里有什么","metadata":{"harness_id":"claude-code@mine/<B 的名字>","workspace":"<B 的工作区名>"}}'` | 在 B 的那个仓库里执行，结果回到 A，任务号是 `mesh:<B>:…` |
 | 4.8 | A 的游乐场「智能体路由」输入 `/claude-code@<B 的名字> 看看仓库` | 跳过主智能体，直接在 B 上做；路由明细显示「指定」和 B |
 | 4.9 | 盘点里给 B 改名（比如 `studio`） | 交易页「设备名称」同步变成 studio；之后 `@studio` 能派活，原来的电脑名也还能用 |
 | 4.10 | B 关掉「接我其他设备派来的活」 | A 上 B 的应用、智能体消失；派给 B 的活报「没有…」 |

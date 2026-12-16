@@ -299,7 +299,7 @@ async function resolveCommunityOwner(assistantId, owner) {
  * 远程雇佣执行。stream 为 true 才向云端要 SSE，进度经 onProgress 吐出；否则等整段结果。
  * @returns {Promise<object>}
  */
-async function runCommunityAgentTask({ assistantId, prompt, owner, timeoutMs, images, files, stream, onProgress, sessionKey } = {}) {
+async function runCommunityAgentTask({ assistantId, prompt, owner, workerId, timeoutMs, images, files, stream, onProgress, sessionKey } = {}) {
   const { base, token } = resolveCloudAuth();
   const aid = String(assistantId || '').trim();
   const text = String(prompt || '').trim();
@@ -323,11 +323,12 @@ async function runCommunityAgentTask({ assistantId, prompt, owner, timeoutMs, im
     ...(wantStream ? { stream: true } : {}),
   };
   const waitMs = timeoutMs || 620_000;
-  // 先走设备通道：端到端加密，云端只签票、记账。出租方没开设备网络时照旧走云端转发
+  const pinned = String(workerId || '').trim() || undefined;
+  // 先走设备通道：端到端加密，云端只签票、记账。没点名设备时，出租方没开设备网络就改走云端转发
   if (process.env.TB_MESH_HIRE !== '0') {
     try {
       const viaMesh = await require('./mesh/glue').hireViaMesh({
-        assistantId: aid, prompt: text, owner: who || undefined, timeoutMs, sessionKey: taskBody.session_key,
+        assistantId: aid, prompt: text, owner: who || undefined, workerId: pinned, timeoutMs, sessionKey: taskBody.session_key,
         images: taskBody.images, files: taskBody.files,
         onProgress: wantStream ? (m) => onProgress?.(meshProgressEvent(m)) : undefined,
       });
@@ -336,8 +337,11 @@ async function runCommunityAgentTask({ assistantId, prompt, owner, timeoutMs, im
       }
       return viaMesh;
     } catch (e) {
+      if (pinned) throw e;
       if (e.code !== 'mesh_unavailable') throw e;
     }
+  } else if (pinned) {
+    throw new Error(`指定的设备「${pinned}」现在接不了`);
   }
   if (!base) throw new Error('未配置 Token Bank 服务地址');
   if (!token) throw new Error('请先登录并启用转发 Key（与模型社区源同一套 cloud_config.token）');

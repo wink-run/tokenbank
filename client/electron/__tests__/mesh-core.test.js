@@ -126,11 +126,15 @@ test('identity: 各种不该放行的情况', () => {
 
 // ── 调度 ──────────────────────────────────────────────────────────────────────
 
-test('scheduler: 解析 mine: 写法', () => {
-  assert.deepEqual(scheduler.parseMineHarness('mine:codex'), { kind: 'app', id: 'codex', device: null });
-  assert.deepEqual(scheduler.parseMineHarness('mine:codex@mac-mini'), { kind: 'app', id: 'codex', device: 'mac-mini' });
-  assert.deepEqual(scheduler.parseMineHarness('mine:assistant:res-1@mini'), { kind: 'assistant', id: 'assistant:res-1', device: 'mini' });
+test('scheduler: 解析 @mine 写法', () => {
+  assert.deepEqual(scheduler.parseMineHarness('codex@mine'), { kind: 'app', id: 'codex', device: null });
+  assert.deepEqual(scheduler.parseMineHarness('codex@mine/mac-mini'), { kind: 'app', id: 'codex', device: 'mac-mini' });
+  assert.deepEqual(scheduler.parseMineHarness('assistant:res-1@mine/mini'), { kind: 'assistant', id: 'assistant:res-1', device: 'mini' });
+  assert.equal(scheduler.formatMineHarness('codex', 'mac-mini'), 'codex@mine/mac-mini');
   assert.equal(scheduler.parseMineHarness('codex'), null);
+  assert.equal(scheduler.parseMineHarness('mine:codex'), null);
+  assert.equal(scheduler.parseMineHarness('mine:codex@mac-mini'), null);
+  assert.equal(scheduler.parseMineHarness('community:app:claude-code@ada'), null);
   assert.deepEqual(scheduler.parseMineModel('mine:mac-mini/qwen3-32b'), { device: 'mac-mini', model: 'qwen3-32b' });
   assert.equal(scheduler.parseMineModel('qwen3-32b'), null);
 });
@@ -279,8 +283,8 @@ test('designation: 本机有就本机，本机没有去我的设备，带 @ 就�
   const r = (p) => designation.resolveDesignation(p, { agents: AGENTS, devices: DEVICES });
   assert.equal(r('/claude 看看').harnessId, 'claude-code');                 // 简称
   assert.equal(r('/写诗专家 写一首').harnessId, 'assistant:res-poem');        // 专业智能体按名字
-  assert.equal(r('/codex 修一下').harnessId, 'mine:codex');                  // 本机没有，其他设备有
-  assert.equal(r('/claude-code@mini 修一下').harnessId, 'mine:claude-code@mini');
+  assert.equal(r('/codex 修一下').harnessId, 'codex@mine');                  // 本机没有，其他设备有
+  assert.equal(r('/claude-code@mini 修一下').harnessId, 'claude-code@mine/mini');
   assert.equal(r('/claude-code@本机 修一下').harnessId, 'claude-code');
   assert.equal(r('/cursor 改一下'), null);                                   // 本机没装，也没有设备有：不算点名
   assert.equal(r('/nobody 你好'), null);
@@ -307,7 +311,7 @@ test('aliases: 别名能指定设备，重名时给出原因', () => {
   const c = dev('c', { descriptor: { ...dev('c').descriptor, aliases: ['studio'] } });
   assert.match(scheduler.pickDevice({ target, devices: [b, c] }).reason, /2 台设备都叫 studio/);
   const r = designation.resolveDesignation('/codex@studio 修一下', { agents: AGENTS, devices: [{ ...b, descriptor: { ...b.descriptor, apps: [{ id: 'codex' }] } }] });
-  assert.equal(r.harnessId, 'mine:codex@studio');
+  assert.equal(r.harnessId, 'codex@mine/studio');
 });
 
 test('刷新重连：没握上手的拆掉再拨，已经连上的不动；刚发现的先计时，满两分钟才再喊一次', () => {

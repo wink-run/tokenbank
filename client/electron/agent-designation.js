@@ -68,11 +68,11 @@ function resolveDesignation(prompt, { agents, devices } = {}) {
   if (p.device && !['本机', 'local', 'self'].includes(norm(p.device))) {
     const remoteId = matchRemote(p.name, devices, p.device) || (local && local.id) || ALIASES[norm(p.name)] || null;
     if (!remoteId) return null;
-    return { harnessId: `mine:${remoteId}@${p.device}`, text: p.text, raw: p.raw, agentName: remoteId, device: p.device };
+    return { harnessId: require('./mesh/scheduler').formatMineHarness(remoteId, p.device), text: p.text, raw: p.raw, agentName: remoteId, device: p.device };
   }
   if (local) return { harnessId: local.id, text: p.text, raw: p.raw, agentName: local.name || local.id, device: null };
   const remoteId = matchRemote(p.name, devices, null);
-  if (remoteId) return { harnessId: `mine:${remoteId}`, text: p.text, raw: p.raw, agentName: remoteId, device: null };
+  if (remoteId) return { harnessId: require('./mesh/scheduler').formatMineHarness(remoteId), text: p.text, raw: p.raw, agentName: remoteId, device: null };
   return null;
 }
 

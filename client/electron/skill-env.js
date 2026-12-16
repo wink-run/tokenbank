@@ -236,6 +236,49 @@ function skillVars(resource) {
   return out;
 }
 
+/** 这个技能的密钥：资产页配的值，再加上目录 .env 里多出来的。调用方决定带不带。 */
+function exportSecrets(resource, dir) {
+  const out = { ...skillVars(resource) };
+  if (!dir) return out;
+  let txt = '';
+  try { txt = fs.readFileSync(path.join(dir, '.env'), 'utf8'); } catch { return out; }
+  for (const line of txt.split('\n')) {
+    const s = line.trim();
+    if (!s || s.startsWith('#')) continue;
+    const i = s.indexOf('=');
+    if (i <= 0) continue;
+    const n = s.slice(0, i).trim();
+    if (!NAME_RE.test(n) || RESERVED.test(n) || out[n]) continue;
+    let v = s.slice(i + 1).trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+      const body = v.slice(1, -1);
+      try { v = v.startsWith('"') ? JSON.parse(v) : body; } catch { v = body; }
+    }
+    if (v) out[n] = String(v);
+  }
+  return out;
+}
+
+/** 把另一台设备带来的密钥合并进本机。同名覆盖，这台多出来的保留。 */
+function mergeSkillVars(resource, vars, dir = null) {
+  const key = skillKey(resource);
+  if (!key) return 'nokey';
+  const data = readStore();
+  const bucket = { ...(data[key] || {}) };
+  let changed = false;
+  for (const [n, value] of Object.entries(vars || {})) {
+    if (!NAME_RE.test(n) || RESERVED.test(n)) continue;
+    if (value == null || String(value) === '') continue;
+    bucket[n] = encode(String(value));
+    changed = true;
+  }
+  if (!changed) return 'none';
+  data[key] = bucket;
+  writeStore(data);
+  syncOutputs();
+  return writeSkillDotenv(dir, skillVars(resource));
+}
+
 /** 技能目录 .env 现在的情况（给详情面板说明用） */
 function dotenvState(dir) {
   if (!dir) return 'nodir';
@@ -281,5 +324,5 @@ function installShellHook() {
 
 module.exports = {
   detectRequiredEnv, declaredEnv, mentionedEnv, describe, setValue, allEnv, syncOutputs, shellFile, maskValue,
-  writeSkillDotenv, installShellHook, shellHookInstalled, ensureDotenv,
+  writeSkillDotenv, installShellHook, shellHookInstalled, ensureDotenv, exportSecrets, mergeSkillVars,
 };

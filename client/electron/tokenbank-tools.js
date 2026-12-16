@@ -79,7 +79,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        agent_id: { type: 'string', description: 'tb_list_agents 里的 id。我其他设备上的写 mine:<智能体>@<设备>（不写 @设备 自动挑）；社区智能体写 community:<id>@<作者>，在对方设备上做，每次扣积分' },
+        agent_id: { type: 'string', description: 'tb_list_agents 里的 id。我的设备：<智能体>@mine 自动挑（本机优先），<智能体>@mine/<设备> 只在那一台。社区：community:<id>@<作者>，钉设备再加 /<设备名>，在对方设备上做，每次扣积分' },
         prompt: { type: 'string', description: '要做的事：目标、背景、约束、交付什么（路径或格式），别丢用户给的关键细节' },
         background: { type: 'boolean', description: 'true：不等结果，马上返回任务号' },
         previous_task_id: { type: 'string', description: '接着之前某个子任务的对话继续，比如按反馈再改一版' },
@@ -112,7 +112,7 @@ const TOOLS = [
       properties: {
         team: { type: 'string', description: '团队号（派活时提示里给的）；在派活方那边可以不写' },
         post: { type: 'string', description: '要留的话' },
-        to: { type: 'string', description: '@ 谁：智能体 id（如 codex、mine:codex@mini），或「派活方」「全部」；也可以直接在正文里写 @名字' },
+        to: { type: 'string', description: '@ 谁：智能体 id（如 codex、codex@mine/mini），或「派活方」「全部」；也可以直接在正文里写 @名字' },
       },
     },
   },
@@ -868,7 +868,7 @@ function listDevices() {
     const ws = (d.workspaces || []).map((w) => w.name).join(', ') || '—';
     return `- ${d.label}（${conn}）\n  应用：${apps}\n  模型：${models}\n  工作区：${ws}`;
   });
-  return textResult(`${lines.join('\n')}\n\n派活到某台设备：tb_dispatch_agent(agent_id="mine:<应用>@<设备>")`);
+  return textResult(`${lines.join('\n')}\n\n派活到某台设备：tb_dispatch_agent(agent_id="<应用>@mine/<设备>")`);
 }
 
 // ── 资产 ────────────────────────────────────────────────────────────────────

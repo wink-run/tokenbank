@@ -17,8 +17,11 @@ test('重开 SQLite 后找回原任务，唯一键阻止再次插入', async t =
   t.mock.method(executor, '_executeAsync', async () => {});
   t.mock.method(executor, 'resolveAgentId', async id => id);
   const options = { workingDir: dir, httpIdempotency: { key: 'stable-request', digest: 'body-digest' } };
+  assert.equal(executor.pinMeshDevice(options.httpIdempotency,'device-a'),'device-a');
   const result = await executor.execute('codex', 'test', options);
   stats.close(); assert.ok(stats.init(dir, { force: true }));
+  assert.equal(executor.pinMeshDevice(options.httpIdempotency,'device-b'),'device-a');
+  assert.throws(()=>executor.pinMeshDevice({...options.httpIdempotency,digest:'changed'},'device-b'),e=>e.status===409);
   assert.deepEqual(executor.findHttpRequest('stable-request'), { digest: 'body-digest', taskId: result.taskId, response: null });
   await assert.rejects(executor.execute('codex', 'test', options), /UNIQUE/);
   assert.equal(stats.getDb().prepare('SELECT COUNT(*) n FROM agent_tasks').get().n, 1);
@@ -37,7 +40,7 @@ test('已退出本地执行进程标为中断，保留成果；远程与无归�
   insert.run('assistant', 'assistant:res-example', 'test', JSON.stringify({ executorPid: dead }), '{}', Date.now());
   insert.run('external', 'external:example', 'test', JSON.stringify({ executorPid: dead }), '{}', Date.now());
   insert.run('legacy', 'codex', 'test', '{}', '{}', Date.now());
-  insert.run('mesh:device:task', 'mine:codex@other', 'test', JSON.stringify({ executorPid: dead }), '{}', Date.now());
+  insert.run('mesh:device:task', 'codex@mine/other', 'test', JSON.stringify({ executorPid: dead }), '{}', Date.now());
   const task = await executor.getTaskStatus('local');
   assert.equal(task.status, 'failed'); assert.match(task.error, /中断/);
   assert.equal(task.result.cliSessionId, 'resume-id');

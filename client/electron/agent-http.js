@@ -630,6 +630,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
   // 提前声明：任务中途抛错时，catch 仍能把已解析的提示词和智能体记进明细。
   let prompt = '';
   let harnessId = '';
+  let reservedKey;
   try {
     if (route.op === 'list') {
       const all = await listHarnesses();
@@ -747,29 +748,6 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
       }
     }
     const designationMeta = designation ? { designated: designation.raw, route_id: logExtra.routeId } : null;
-    // mine:<目标>[@设备]：在本人的设备里选一台。选到别的设备就整个请求转过去，选到本机就照常往下走
-    if (String(harnessId).startsWith('mine:')) {
-      const r = await meshGlue.routeAgentCreate({ harnessId, body, req, res, extraMeta: designationMeta });
-      if (r.handled) {
-        if (r.device) logExtra = { ...logExtra, device: r.device };
-        // 本机记一行镜像：任务树里看得到它，GET 本机也能查
-        if (r.ok && r.taskId) {
-          try {
-            executor.trackMeshTask(r.taskId, {
-              agentId: `mine:${r.target}@${r.device}`,
-              device: r.device,
-              prompt,
-              parentTaskId: parentIdFromBody(body),
-              mode: 'direct',
-              response: r.response,
-            });
-          } catch { /* 镜像失败不影响任务 */ }
-        }
-        report({ ok: !!r.ok, error: r.error, prompt, harnessId });
-        return true;
-      }
-      harnessId = r.local;
-    }
     const reportTask = (task, fallbackError) => {
       const failed = task?.status === 'failed' || task?.status === 'cancelled';
       report({
@@ -831,6 +809,33 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
 
     const httpIdempotency = idem ? { key: idem, digest: crypto.createHash('sha256').update(raw).digest('hex') } : null;
     if (httpIdempotency) idempotency.set(idem, { digest: httpIdempotency.digest, taskId: '', response: null });
+    reservedKey = idem;
+    // <目标>@mine[/设备]：在本人的设备里选一台。选到别的设备就整个请求转过去，选到本机就照常往下走
+    if (require('./mesh/scheduler').parseMineHarness(harnessId)) {
+      const r = await meshGlue.routeAgentCreate({ harnessId, body, req, res, extraMeta: designationMeta,
+        pinDevice: idem ? candidate => executor.pinMeshDevice(httpIdempotency, candidate) : null });
+      if (r.handled) {
+        if (r.device) logExtra = { ...logExtra, device: r.device };
+        // 本机记一行镜像：任务树里看得到它，GET 本机也能查
+        if (r.ok && r.taskId) {
+          rememberIdempotency(idem, raw, null, r.taskId);
+          try {
+            executor.trackMeshTask(r.taskId, {
+              agentId: require('./mesh/scheduler').formatMineHarness(r.target, r.device),
+              device: r.device,
+              prompt, httpIdempotency,
+              parentTaskId: parentIdFromBody(body),
+              mode: 'direct',
+              response: r.response,
+            });
+          } catch { /* 镜像失败不影响任务 */ }
+        }
+        if (idem && !idempotency.get(idem)?.taskId) idempotency.delete(idem);
+        report({ ok: !!r.ok, error: r.error, prompt, harnessId });
+        return true;
+      }
+      harnessId = r.local;
+    }
     let continueSession = false;
     let cliSessionId = '';
     let prevContext = null;
@@ -984,8 +989,7 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
     sendJson(res, 200, response);
     return true;
   } catch (e) {
-    let failedKey = '';
-    try { failedKey = requestKey(req); } catch {}
+    const failedKey = reservedKey;
     if (failedKey && !idempotency.get(failedKey)?.taskId) idempotency.delete(failedKey);
     const message = e.message || 'agent_error';
     report({ ok: false, error: message, prompt, harnessId });
