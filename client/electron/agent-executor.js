@@ -1099,6 +1099,8 @@ class AgentExecutor extends EventEmitter {
       JSON.stringify({
         workingDir,
         httpIdempotency: options.httpIdempotency || null,
+        loopId: options.loopId || null,
+        loopRunId: options.loopRunId || null,
         executorPid: process.pid,
         assistantId,
         mcpProfile,
@@ -1417,6 +1419,9 @@ class AgentExecutor extends EventEmitter {
       previousTaskId: options.previousTaskId || null,
       delivery: options.delivery || '',
       response: r.response,
+      httpIdempotency: options.httpIdempotency || null,
+      loopId: options.loopId || null,
+      loopRunId: options.loopRunId || null,
     });
     // 在哪台设备、哪个工作区跑：写成任务的第一步，游乐场和 Trace 里都看得到
     const where = r.workspaceNote || `交给 ${r.device} 执行`;
@@ -1610,6 +1615,9 @@ class AgentExecutor extends EventEmitter {
       JSON.stringify({
         mesh: true,
         meshDevice: info.device || null,
+        httpIdempotency: info.httpIdempotency || null,
+        loopId: info.loopId || null,
+        loopRunId: info.loopRunId || null,
         workingDir: info.workingDir || null,
         mode: info.mode || 'direct',
         parentTaskId: info.parentTaskId || null,
@@ -3377,7 +3385,7 @@ class AgentExecutor extends EventEmitter {
     if (!c) return false;
     const { isInboundSessionKey } = require('./mesh-inbound');
     const { isContributeSessionKey } = require('./contribute-session');
-    return isInboundSessionKey(c.sessionKey) || c.clientId === 'contribute' || isContributeSessionKey(c.sessionKey);
+    return !!c.loopId || String(c.sessionKey || '').startsWith('loop:') || isInboundSessionKey(c.sessionKey) || c.clientId === 'contribute' || isContributeSessionKey(c.sessionKey);
   }
 
   /** 游乐场「停止」：停掉本机这边发起的所有进行中任务（其他设备派来的、社区接单不动） */
@@ -3435,7 +3443,7 @@ class AgentExecutor extends EventEmitter {
       } catch {
         continue;
       }
-      if (context.clientId === 'contribute' || isContributeSessionKey(context.sessionKey)) continue;
+      if (context.loopId || String(context.sessionKey || '').startsWith('loop:') || context.clientId === 'contribute' || isContributeSessionKey(context.sessionKey)) continue;
       tasks.push({
         id: row.id,
         agent_id: row.agent_id,
@@ -3499,7 +3507,7 @@ class AgentExecutor extends EventEmitter {
         const status = await this.getTaskStatus(row.id);
         const ctx = status.context || {};
         // 社区接单不进入本机游乐场恢复列表
-        if (ctx.clientId === 'contribute' || isContributeSessionKey(ctx.sessionKey)) continue;
+        if (ctx.loopId || String(ctx.sessionKey || '').startsWith('loop:') || ctx.clientId === 'contribute' || isContributeSessionKey(ctx.sessionKey)) continue;
         tasks.push(status);
         if (tasks.length >= 20) break;
       } catch {
@@ -3636,7 +3644,7 @@ class AgentExecutor extends EventEmitter {
 
     const owner = safeJson(task.context, {}).executorPid;
     if (['pending', 'running'].includes(task.status) && Number.isInteger(owner) && owner > 0
-      && !isMeshTaskId(taskId) && Object.prototype.hasOwnProperty.call(AGENT_CLI, task.agent_id)) {
+      && !isMeshTaskId(taskId) && (Object.prototype.hasOwnProperty.call(AGENT_CLI, task.agent_id) || String(task.agent_id).startsWith(ASSISTANT_ID_PREFIX))) {
       let dead = false;
       try { process.kill(owner, 0); } catch (e) { dead = e.code === 'ESRCH'; }
       if (dead) {

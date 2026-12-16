@@ -1,3 +1,5 @@
+import loopsZh from './locales/loops-zh.js';
+import loopsEn from './locales/loops-en.js';
 import pagesZh from './locales/pages-zh.js';
 import pagesEn from './locales/pages-en.js';
 import mobileZh from './locales/mobile-zh.js';
@@ -5,6 +7,7 @@ import mobileEn from './locales/mobile-en.js';
 
 const locales = {
   zh: {
+    ...loopsZh,
     'nav.gateway':    '网关',
     'nav.providers':  '模型',
     'nav.resources':  '资产',
@@ -370,6 +373,7 @@ const locales = {
     ...mobileZh,
   },
   en: {
+    ...loopsEn,
     'nav.gateway':    'Gateway',
     'nav.providers':  'Models',
     'nav.resources':  'Assets',

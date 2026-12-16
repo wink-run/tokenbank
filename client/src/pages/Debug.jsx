@@ -1637,6 +1637,7 @@ export default function Debug() {
       if (!res.success || !res.tasks?.length) return;
       // 其他设备派来的不自动铺进标签（在「历史会话」里点开）
       const recent = res.tasks.find(task => task?.id && !isAgentHistoryTaskHidden(task.id)
+        && !task.context?.loopId && !String(task.context?.sessionKey || '').startsWith('loop:')
         && !isInboundSessionKey(task.context?.sessionKey));
       if (!recent) return;
       // 列表只有摘要，步骤得再取这一条
@@ -4234,6 +4235,7 @@ export default function Debug() {
                   {activeAgentModelLabel}
                 </span>
               ) : null}
+              <button type="button" className={ghostBtn} disabled={!selectedAgent && !hubRouteId} onClick={() => navigate('/loops', { state: { createLoop: { target: selectedAgent?.id || hubRouteId, prompt: agentPrompt || currentUserPrompt || conversationTurns.at(-1)?.user || '', working_dir: agentWorkingDir } } })}>{t('loops.saveAs')}</button>
               <button type="button" onClick={() => setHistoryOpen(true)} className={`${ghostBtn} ml-auto`}>
                 {t('debug.agent.history')}
               </button>

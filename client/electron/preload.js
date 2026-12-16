@@ -63,6 +63,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener('agent:log', handler);
     },
     // Agent 聚合系统 API
+    loops: (action, data) => ipcRenderer.invoke('agent:loops', action, data || {}),
     listAgents: (opts) => ipcRenderer.invoke('agent:list', opts || {}),
     execute: (params) => ipcRenderer.invoke('agent:execute', params),
     cancel: (taskId) => ipcRenderer.invoke('agent:cancel', taskId),

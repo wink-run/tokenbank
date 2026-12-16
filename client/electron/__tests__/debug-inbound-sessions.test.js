@@ -12,6 +12,12 @@ test.before(async () => {
 
 const ctx = (sessionKey, extra = {}) => ({ sessionKey, workingDir: '/ws/demo', ...extra });
 
+test('例程任务和派发事件不占用交互会话', () => {
+  assert.strictEqual(S.inferSessionKeyFromTask({ id: 'loop-task', agent_id: 'codex', context: ctx('loop:example', { loopId: 'example' }) }), null);
+  assert.strictEqual(S.isUnroutedInboundEvent({ taskId: 'loop-child', sessionKey: 'loop:example' }), true);
+  assert.strictEqual(S.inferSessionKeyFromTask({ id: 'normal-task', agent_id: 'codex', context: ctx('codex') }), 'codex');
+});
+
 test('按会话号归成一场：标出派来的设备、轮数、是否在跑；本机自己的任务不算', () => {
   const tasks = [
     { id: 't3', prompt: '本机的活', status: 'completed', created_at: 30, context: ctx('claude-code') },

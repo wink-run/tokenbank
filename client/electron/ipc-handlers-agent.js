@@ -62,6 +62,7 @@ end run
  * 注册 Agent 相关的 IPC handlers
  */
 function registerAgentHandlers() {
+  ipcMain.handle('agent:loops', (_event, action, data) => require('./loops').api(action, data));
   /**
    * 获取可用的 Agent 列表
    */

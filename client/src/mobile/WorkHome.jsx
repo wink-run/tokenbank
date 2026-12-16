@@ -11,6 +11,7 @@ import { useMeshDevices, deviceLabel } from '../api/meshDevices';
 
 export const WORK_PAGES = [
   { to: '/gateway', labelKey: 'nav.gateway', descKey: 'mobile.work.desc.gateway', color: 'bg-blue-500', glyph: 'M4 6h16M4 12h16M4 18h10' },
+  { to: '/loops', labelKey: 'loops.title', descKey: 'loops.intro', color: 'bg-cyan-600', glyph: 'M20 7h-9a6 6 0 1 0 5.5 8.5M20 7l-4-4m4 4-4 4' },
   { to: '/providers', labelKey: 'nav.providers', descKey: 'mobile.work.desc.providers', color: 'bg-violet-500', glyph: 'M12 3 3 8l9 5 9-5-9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5' },
   { to: '/resources', labelKey: 'nav.resources', descKey: 'mobile.work.desc.resources', color: 'bg-amber-500', glyph: 'M6 3h9l3 3v15H6zM9 11h6M9 15h6' },
   { to: '/contribute', labelKey: 'nav.contribute', descKey: 'mobile.work.desc.contribute', color: 'bg-green-500', glyph: 'M12 3v18M16.5 6H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7' },

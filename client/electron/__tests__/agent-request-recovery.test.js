@@ -34,11 +34,18 @@ test('已退出本地执行进程标为中断，保留成果；远程与无归�
   const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }).pid;
   const insert = stats.getDb().prepare("INSERT INTO agent_tasks(id,agent_id,prompt,context,result,status,created_at) VALUES(?,?,?,?,?,'running',?)");
   insert.run('local', 'codex', 'test', JSON.stringify({ executorPid: dead }), JSON.stringify({ output: 'partial result', cliSessionId: 'resume-id' }), Date.now());
+  insert.run('assistant', 'assistant:res-example', 'test', JSON.stringify({ executorPid: dead }), '{}', Date.now());
+  insert.run('external', 'external:example', 'test', JSON.stringify({ executorPid: dead }), '{}', Date.now());
   insert.run('legacy', 'codex', 'test', '{}', '{}', Date.now());
   insert.run('mesh:device:task', 'mine:codex@other', 'test', JSON.stringify({ executorPid: dead }), '{}', Date.now());
   const task = await executor.getTaskStatus('local');
   assert.equal(task.status, 'failed'); assert.match(task.error, /中断/);
   assert.equal(task.result.cliSessionId, 'resume-id');
+  assert.equal((await executor.getTaskStatus('assistant')).status, 'failed');
+  assert.equal((await executor.getTaskStatus('external')).status, 'running');
   assert.equal((await executor.getTaskStatus('legacy')).status, 'running');
   assert.equal((await executor.getTaskStatus('mesh:device:task')).status, 'running');
+  assert.equal(executor._isOthersTask('loop-task', { loopId: 'loop-example' }), true, '游乐场停止全部不应停止例程');
+  assert.equal(executor._isOthersTask('loop-child', { sessionKey: 'loop:example' }), true, '例程派发子任务也不受游乐场停止影响');
+  assert.equal(executor._isOthersTask('normal', { sessionKey: 'codex' }), false);
 });

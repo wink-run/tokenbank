@@ -4593,6 +4593,13 @@ function handleRequest(req, res) {
   // 归一化路径：去查询串、折叠多斜杠、去尾斜杠。
   // 容忍客户端用尾斜杠 baseURL（如 http://host:11430/）拼出的 //v1/models、带 ?查询、/v1/models/ 等变体。
   const cleanPath = (url.split('?')[0] || '/').replace(/\/{2,}/g, '/').replace(/(.)\/+$/, '$1');
+  // 事件凭据不进入通用请求日志。
+  if (/^\/v1\/loops\//.test(cleanPath)) {
+    require('./loops-http').handle(req, res, { cleanPath }).then(handled => {
+      if (!handled) { res.writeHead(404); res.end(); }
+    }).catch(() => { if (!res.headersSent) { res.writeHead(500); res.end(); } });
+    return;
+  }
   // /health 是 shim 探活，正常时很密，不打请求日志
   if (!(method === 'GET' && cleanPath === '/health')) {
     console.log('[gw-req]', method, url, 'auth=' + (req.headers['authorization'] ? req.headers['authorization'].slice(0,25) : (req.headers['x-api-key'] ? 'x-api-key:'+String(req.headers['x-api-key']).slice(0,18) : 'none')));

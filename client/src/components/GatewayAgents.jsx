@@ -713,7 +713,7 @@ export function ProfessionalAgents() {
       id: a.id,
       name: a.name,
       apps: ids.map((id) => ({ id, name: appName(id) })),
-      top: rect.bottom + 4,
+      top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 240)),
       right: Math.max(8, window.innerWidth - rect.right),
     }));
   };
@@ -889,12 +889,13 @@ export function ProfessionalAgents() {
         <div
           data-try-menu
           className="fixed z-50 min-w-[11rem] max-w-[16rem] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 shadow-lg py-1 text-xs"
-          style={{ top: tryMenu.top, right: tryMenu.right }}
+          style={{ top: tryMenu.top, right: tryMenu.right, maxHeight: Math.max(80, window.innerHeight - tryMenu.top - 8), overflowY: 'auto' }}
         >
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
             onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id, newSession: true } }); }}>
             {t('reliability.newTask')}
           </button>
+          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target } } }); }}>{t('loops.createFromAgent')}</button>
           <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id, resumeSession: true } }); }}>{t('reliability.continueTask')}</button>
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
             onClick={() => { setApiFor(tryMenu.id); setTryMenu(null); }}>
@@ -939,7 +940,7 @@ export function SubTabBar({ items, value, onChange }) {
 export const MAIN_BUTTON_CLASS = BTN_MAIN;
 
 /** 「智能体」标签里的三个分组：一次只看一组，页面不会太长 */
-export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes }) {
+export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoops }) {
   const { t } = useLang();
   const location = useLocation();
   const setTab = onTab;
@@ -965,8 +966,9 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes }) {
     { id: 'apps', label: t('gw2.generic.title'), hint: t('gw2.generic.hint') },
     { id: 'pro', label: t('gw2.sub.pro', { n: counts.pro }), badge: counts.broken ? t('gw2.pro.broken', { n: counts.broken }) : '', tone: 'red' },
     { id: 'ext', label: t('gw2.sub.ext', { n: counts.ext }), badge: counts.pending ? t('gw2.ext.pendingN', { n: counts.pending }) : '', tone: 'amber' },
-    // 路由放在最右侧
+    // 桌面端的路由与例程并排靠右，手机从工作台进入例程。
     { id: 'routes', label: t('gw2.tab.routes'), right: true },
+    ...(renderLoops ? [{ id: 'loops', label: t('loops.title') }] : []),
   ];
   return (
     <div>
@@ -979,6 +981,7 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes }) {
       {tab === 'pro' && <div className="pt-1"><ProfessionalAgents /></div>}
       {tab === 'ext' && <div className="pt-1"><ExternalAgents /></div>}
       {tab === 'routes' && renderRoutes && renderRoutes()}
+      {tab === 'loops' && renderLoops?.()}
     </div>
   );
 }
@@ -1175,7 +1178,7 @@ export function ExternalAgents() {
     const rect = e.currentTarget.getBoundingClientRect();
     setTryMenu((prev) => (prev?.id === a.id ? null : {
       id: a.id,
-      top: rect.bottom + 4,
+      top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 150)),
       right: Math.max(8, window.innerWidth - rect.right),
     }));
   };
@@ -1380,12 +1383,13 @@ export function ExternalAgents() {
         <div
           data-try-menu
           className="fixed z-50 min-w-[11rem] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 shadow-lg py-1 text-xs"
-          style={{ top: tryMenu.top, right: tryMenu.right }}
+          style={{ top: tryMenu.top, right: tryMenu.right, maxHeight: Math.max(80, window.innerHeight - tryMenu.top - 8), overflowY: 'auto' }}
         >
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
             onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id } }); }}>
             {t('gw2.pro.tryPlay')}
           </button>
+          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target } } }); }}>{t('loops.createFromAgent')}</button>
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
             onClick={() => { setApiFor(tryMenu.id); setTryMenu(null); }}>
             {t('gw2.pro.tryApi')}
@@ -1876,7 +1880,7 @@ export function AgentRoutesPanel() {
               </div>
               {teamsFor === r.id && <div className="mt-1 rounded-xl border border-zinc-200 dark:border-zinc-700"><RouteTeams routeId={r.id} onOpen={setTeamOpen} t={t} /></div>}
               {apiFor === r.id && <div className="mt-2"><AgentApiInline harnessId={r.id} note={t('gw2.api.routeNote', { name: r.name })} t={t} /></div>}
-              {open && <div className="mt-2"><RouteEditor route={r} agents={agents} t={t} onSave={save} onCancel={() => setEditing(null)} /></div>}
+              {open && <div className="mt-2"><button type="button" className={`${BTN} mb-3`} onClick={() => navigate('/loops', { state: { createLoop: { target: r.id } } })}>{t('loops.createFromAgent')}</button><RouteEditor route={r} agents={agents} t={t} onSave={save} onCancel={() => setEditing(null)} /></div>}
             </div>
           );
         })}

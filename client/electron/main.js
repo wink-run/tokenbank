@@ -5625,6 +5625,7 @@ app.whenReady().then(() => {
     gateway.start(GATEWAY_PORT, readAgentConfig, writeAgentConfig, '0.0.0.0', (err) => {
       if (err && err.code === 'EADDRINUSE') gatewayPortOccupied();
     });
+    try { require('./loops').start(); } catch (e) { console.error('[loops]', e.message); }
     try { require('./guardian/ipc').startGuardian({ gateway }); } catch (e) { console.warn('[guardian] start:', e.message); }
     // 设备网络（原型）：~/.tokenbank/mesh/config.json 里 enabled 为 true 才启动，和 CLI 网关一样
     // 不把公网地址报出去：这台不当互联网中继，局域网里的设备彼此直连
@@ -5750,6 +5751,7 @@ app.on('window-all-closed', () => {});
 app.on('before-quit', () => {
   isQuitting = true;
   destroyTray();
+  require('./loops').stop();
   agent.stop(); gateway.stop(); localStats.close();
   try { require('./mesh/glue').stop().catch(() => {}); } catch { /* 没启动 */ }
   // 退出即还原所有接入：删 shim / 还原 PATH / 还原配置文件 / 停 MITM，绝不残留

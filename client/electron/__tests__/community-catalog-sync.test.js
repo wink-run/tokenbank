@@ -1,13 +1,17 @@
 'use strict';
 // 社区推荐目录:缓存优先 + 内置 MCP 永不丢失
-const { test } = require('node:test');
+const { test, after, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const yaml = require('js-yaml');
 
-const CACHE = path.join(os.homedir(), '.tokenbank', 'community-catalog.yaml');
+// 与运行中的应用隔离，避免真实目录的后台同步和其它测试覆盖本用例缓存。
+const testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-catalog-test-'));
+mock.method(os, 'homedir', () => testHome);
+after(() => { mock.restoreAll(); fs.rmSync(testHome, { recursive: true, force: true }); });
+const CACHE = path.join(testHome, '.tokenbank', 'community-catalog.yaml');
 
 function writeCache(doc) {
   fs.mkdirSync(path.dirname(CACHE), { recursive: true });

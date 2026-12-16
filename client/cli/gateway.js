@@ -148,6 +148,7 @@ async function cmdStart(port, adminPort) {
 
   // 本地统计 + 会话补录（与 Electron 共用 ~/.tokenbank/local-stats.db）
   const telemetry = initGatewayTelemetry(gateway);
+  require('../electron/loops').start();
 
   // Start admin API（传入 reporter 回调，供 Web 登录后启动心跳）
   const reporterGetStats = async () => {
@@ -268,6 +269,7 @@ async function cmdStart(port, adminPort) {
     if (_peerModelsTimer) clearInterval(_peerModelsTimer);
     agentControl.stopAgent();
     reporter.stop();
+    require('../electron/loops').stop();
     telemetry.shutdown();
     require('../electron/mesh/glue').stop().catch(() => {});
     gateway.stop();

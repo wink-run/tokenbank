@@ -1,3 +1,4 @@
+import Loops from './pages/Loops';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { MemoryRouter, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './store/index';
@@ -51,6 +52,7 @@ function initialSidebarCollapsed() {
 const KEEP_ALIVE_ROUTE_CONFIGS = [
   { path: '/circles/:circleId', Component: CircleDetail, requireLogin: true, guestPreview: 'circles' },
   { path: '/gateway', Component: Gateway, requireAuthed: true },
+  ...(isNativeApp() ? [{ path: '/loops', Component: Loops, requireAuthed: true }] : []),
   { path: '/providers', Component: Providers, requireAuthed: true },
   { path: '/resources', Component: Resources, requireAuthed: true },
   { path: '/contribute', Component: Contribute, requireLogin: true, guestPreview: 'trade' },
@@ -261,7 +263,10 @@ function Layout() {
             state={{ ...(location.state || {}), tradeTab: 'circles', circlesView: location.pathname === '/circles/browse' ? 'discover' : 'mine' }}
           />
         )}
-        {!keepAliveMatch && !isLegacyCircles && location.pathname !== '/login' && location.pathname !== '/' && !(native && (location.pathname === '/backend' || location.pathname === '/home' || location.pathname === '/debug')) && (
+        {!native && authed && location.pathname === '/loops' && (
+          <Navigate to="/gateway" replace state={{ ...location.state, gatewayTab: 'loops' }} />
+        )}
+        {!keepAliveMatch && location.pathname !== '/loops' && !isLegacyCircles && location.pathname !== '/login' && location.pathname !== '/' && !(native && (location.pathname === '/backend' || location.pathname === '/home' || location.pathname === '/debug')) && (
           <Navigate to={authed ? HOME : '/login'} replace />
         )}
         </div>
@@ -278,7 +283,7 @@ function initialEntry() {
     if (isElectron()) return '/';
     if (isNativeApp()) return '/home';
     const path = window.location.pathname || '/';
-    return findRouteConfig(KEEP_ALIVE_ROUTE_CONFIGS, path) || path === '/login' || path === '/network' ? path : '/';
+    return path === '/loops' || findRouteConfig(KEEP_ALIVE_ROUTE_CONFIGS, path) || path === '/login' || path === '/network' ? path : '/';
   } catch { return '/'; }
 }
 

@@ -11,6 +11,8 @@ import claudeDevModeImg2 from '../assets/claude-devmode-2.webp';
 import { brandIconFor, resolveBrandIcon } from '../lib/brandIcons';
 import { APP_ICONS, isAppIcon, appIconSvg } from '../lib/appIcons';
 import { useLang } from '../store/lang';
+import Loops from './Loops';
+import { isNativeApp } from '../platform/native';
 import { AgentsSubTabs, AgentRoutesPanel, SubTabBar, MAIN_BUTTON_CLASS, requestNewPro } from '../components/GatewayAgents';
 import { useAuth } from '../store/index';
 import RouteSelect, { tierOptgroups, usableSceneRoutes, formatModelDropdownLabel } from '../components/RouteSelect';
@@ -3503,7 +3505,7 @@ function AppManager({ externalRoutes, availableModels = [], onActivity }) {
                               if (menuOpen) { closeMenu(); return; }
                               const r = e.currentTarget.getBoundingClientRect();
                               // 靠窗口底部时向上展开，避免后几项被裁掉
-                              const itemCount = app.link_method === 'manual' ? 3 : 4;
+                              const itemCount = (app.link_method === 'manual' ? 3 : 4) + (harnessId ? 1 : 0);
                               const menuH = itemCount * 28 + 12;
                               const spaceBelow = window.innerHeight - r.bottom;
                               const openUp = spaceBelow < menuH + 8;
@@ -3539,6 +3541,7 @@ function AppManager({ externalRoutes, availableModels = [], onActivity }) {
                                   onClick={() => { closeMenu(); navigate('/debug', { state: harnessId ? { agentId: harnessId } : { playground: 'agent' } }); }}>
                                   {t('gateway.apps.tryAgent')}
                                 </button>
+                                {harnessId && <button type="button" className={itemCls} onClick={() => { closeMenu(); navigate('/loops', { state: { createLoop: { target: harnessId } } }); }}>{t('loops.createFromAgent')}</button>}
                                 <button type="button" className={itemCls}
                                   onClick={() => { closeMenu(); setApiAppId(id => id === app.id ? '' : app.id); }}>
                                   {t('gateway.apps.tryApi')}
@@ -4941,8 +4944,8 @@ export default function Gateway() {
   const [network, setNetwork]   = useState(null);   // /public/network 快照：路由日志把 worker_id join 成分享者
   const [selectedLog, setSelectedLog] = useState(null);
   const [restarting, setRestarting] = useState(false);
-  // 网关页只有一排标签：通用 / 专业 / 外部（智能体）……右侧「路由」
-  const [gwTab, setGwTabRaw] = useState(() => { try { return localStorage.getItem('tb.gw.agentsTab') || 'apps'; } catch { return 'apps'; } });
+  const native = isNativeApp();
+  const [gwTab, setGwTabRaw] = useState(() => { try { const saved = localStorage.getItem('tb.gw.agentsTab'); return saved === 'loops' && native ? 'apps' : saved || 'apps'; } catch { return 'apps'; } });
   const setGwTab = (v) => { setGwTabRaw(v); try { localStorage.setItem('tb.gw.agentsTab', v); } catch { /* 只在本次 */ } };
   const mainTab = gwTab === 'routes' ? 1 : 0;   // 0=智能体 1=路由
   // 「路由」里的两个分组：模型路由 / 智能体路由
@@ -4957,7 +4960,11 @@ export default function Gateway() {
   useEffect(() => {
     const want = gwLocation.state?.gatewayTab;
     if (!want) return;
-    if (want === 'routes') setMainTab(1);
+    if (want === 'loops' && !native) {
+      setGwTab('loops');
+      // 等例程面板挂载后再由它取走预填内容。
+      if (gwLocation.state.createLoop) return;
+    } else if (want === 'routes') setMainTab(1);
     else if (want === 'apps') setMainTab(0);
     else if (want === 'pro' || want === 'ext') {
       // 资产页「去网关运行」：切到专业智能体并打开新建弹窗，选好那个模板
@@ -5232,7 +5239,7 @@ export default function Gateway() {
       <div className="tb-soft-panel rounded-2xl overflow-hidden min-w-0">
         {/* Tab0: 应用列表 & 托管 */}
         {statusError && <div role="alert" className="mb-3 text-sm text-amber-700 dark:text-amber-300">{t('reliability.statusUnknown')}: {statusError}{statusUpdated ? ` · ${t('reliability.lastUpdated')} ${new Date(statusUpdated).toLocaleTimeString()}` : ''} <button type="button" className="underline" onClick={() => refresh({ models: false })}>{t('reliability.retry')}</button></div>}
-          <AgentsSubTabs tab={gwTab} onTab={setGwTab} renderApps={() => (
+          <AgentsSubTabs tab={gwTab} onTab={setGwTab} renderLoops={native ? null : () => <Loops embedded />} renderApps={() => (
             <AppManager externalRoutes={routes} availableModels={availableModels} onActivity={refresh} />
           )} renderRoutes={() => (
         <div>
