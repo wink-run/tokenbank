@@ -1,6 +1,6 @@
 import { GatewayHeader } from '../components/GatewayService';
 import { SubTabBar } from '../components/GatewayAgents';
-import { ModelRoutesPanel } from './Gateway';
+import { ModelRoutesPanel, GatewayRouteLog } from './Gateway';
 import { useDisplayPolling } from '../hooks/usePageActivity';
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
@@ -4958,7 +4958,7 @@ export default function Providers() {
   useEffect(() => {
     if (provLocation.pathname !== '/providers' || !provLocation.state?.modelRoutes) return;
     setRouteFocus(null);
-    setSourcesView('routes');
+    setSourcesView('model');
     navigate('/providers', { replace: true, state: null });
   }, [provLocation, navigate]);
 
@@ -5297,7 +5297,7 @@ export default function Providers() {
           <div className="flex flex-wrap gap-1.5">
             {routes.map(r => (
               <button key={`r-${r.id || r.model_key}`} type="button"
-                onClick={() => { setRouteFocus(r); setSourcesView(r.list_route ? 'model' : 'routes'); }}
+                onClick={() => { setRouteFocus(r); setSourcesView('model'); }}
                 title={t('providers.link.routeHint')}
                 className="text-[11px] px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:underline">
                 {t('providers.link.route')} · {r.scene_name || r.model_key || r.id}
@@ -5480,20 +5480,16 @@ export default function Providers() {
 
   return (
     <div className="px-4 py-4 space-y-3.5">
-      <GatewayHeader />
+      <GatewayHeader extra={<GatewayRouteLog />} />
       <div className="tb-soft-panel rounded-2xl overflow-hidden min-w-0">
         <SubTabBar value={sourcesView} onChange={view => { setRouteFocus(null); setSourcesView(view); }} items={[
           { id: 'model', label: t('psrc.view.model') },
           { id: 'list', label: t('psrc.view.list') },
-          { id: 'routes', label: t('gw2.model.count', { n: sceneRoutes.filter(r => !r.list_route).length }) },
         ]} />
-        {sourcesView === 'routes' ? (
-          <ModelRoutesPanel routes={sceneRoutes} loadSceneData={loadSceneRoutes} focusId={routeFocus?.id} />
-        ) : (
           <section className="space-y-3 px-2.5 py-3">
         {/* 不套外层玻璃：子卡直接浮在主区，立体与毛玻璃才看得见（Apple：勿叠浅色半透明） */}
         <div className="space-y-4">
-        {sourcesView !== 'model' && (
+        {sourcesView === 'list' && (
           <div className="flex items-center justify-between gap-x-3 gap-y-2 min-w-0 flex-wrap">
             <PersonalFilterBar value={personalFilter} onChange={setPersonalFilter} t={t} />
             <div className="flex items-center gap-2 shrink-0">
@@ -5513,25 +5509,7 @@ export default function Providers() {
         {accountSyncHint && (
           <p className="text-xs text-zinc-500">{accountSyncHint}</p>
         )}
-        {sourcesView === 'model' ? (
-          <PersonalSourceModelView
-            instances={modelViewInstances}
-            t={t}
-            modelTypeMap={personalModelTypeMap}
-            latencyMap={personalLatencyMap}
-            onRefreshLatency={loadPersonalLatency}
-            initialModel={routeFocus?.list_route ? routeFocus.model_key : null}
-            probeTargets={personalProbeTargets}
-            cooldownFor={cooldownFor}
-            sceneRoutes={sceneRoutes}
-            onSaveListRoute={saveListRoute}
-            onDeleteListRoute={deleteListRoute}
-            onEmptyAdd={() => { setSourcesView('list'); setPickerOpen(true); }}
-            onEmptySync={syncAccountsFromOtherDevices}
-            syncing={accountSyncing}
-            syncSecrets={syncAccountSecrets}
-          />
-        ) : (
+        {sourcesView === 'list' ? (
         <>
         {(() => {
           // 社区共享网络排在最后，和其它账户一样能选中看详情
@@ -5574,10 +5552,31 @@ export default function Providers() {
         })()}
         {renderAddSourcePicker()}
         </>
+        ) : (
+          <PersonalSourceModelView
+            instances={modelViewInstances}
+            t={t}
+            modelTypeMap={personalModelTypeMap}
+            latencyMap={personalLatencyMap}
+            onRefreshLatency={loadPersonalLatency}
+            initialModel={routeFocus?.list_route ? routeFocus.model_key : null}
+            probeTargets={personalProbeTargets}
+            cooldownFor={cooldownFor}
+            sceneRoutes={sceneRoutes}
+            onSaveListRoute={saveListRoute}
+            onDeleteListRoute={deleteListRoute}
+            onEmptyAdd={() => { setSourcesView('list'); setPickerOpen(true); }}
+            onEmptySync={syncAccountsFromOtherDevices}
+            syncing={accountSyncing}
+            syncSecrets={syncAccountSecrets}
+            leadingRow={(
+              <ModelRoutesPanel layout="row" routes={sceneRoutes} loadSceneData={loadSceneRoutes}
+                focusId={routeFocus && !routeFocus.list_route ? routeFocus.id : null} />
+            )}
+          />
         )}
         </div>
           </section>
-        )}
       </div>
 
       {syncDeviceChoices && (

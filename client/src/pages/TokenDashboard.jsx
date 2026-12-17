@@ -6,8 +6,8 @@ import { useAuth } from '../store/index';
 import { useLang } from '../store/lang';
 import { useCurrency } from '../store/currency';
 import { getUserDevices, deleteDevice, getInventoryStats, getProviderCatalog } from '../api/client';
-import Config, { AccountActions } from './Config';
-import { billingAccountsFromDevices } from '../lib/accountsSummary';
+import Config from './Config';
+import { billingAccountsFromDevices, collectDeviceAccounts, dedupeDeviceAccounts } from '../lib/accountsSummary';
 import { enrichBillingCost, resolveBillableSubscriptions } from '../utils/billing-cost';
 import { loadUserAccounts } from '../api/userAccounts';
 import { formatDeviceTitle, formatLegacyPlatform, effectiveDeviceType, mergeSameDevices } from '../lib/device-display';
@@ -15,6 +15,7 @@ import { getReportedDeviceId, requestAccountsHeartbeat } from '../hooks/useDevic
 import { renameDevice, deviceNameError } from '../api/deviceName';
 import SelfDeviceSettings from '../components/SelfDeviceSettings';
 import DeviceConnectionMap, { DeviceConnectionMapLoading } from '../components/DeviceConnectionMap';
+import DeleteAccount from '../components/DeleteAccount';
 import { reconnectDevices, cleanupMesh, useMeshDevices } from '../api/meshDevices';
 import { isAppIcon, appIconSvg } from '../lib/appIcons';
 import { rpcOr } from '../api/rpc';
@@ -597,16 +598,36 @@ function isCurrentDevice(device, currentId) {
   return ids.includes(currentId);
 }
 
-/** 连接图里的一张设备卡片：名字、版本、地址、系统和设备号、今日调用，带改名 / 移除。高度固定，线才对得上 */
-function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', meshName = '', platform = '', version = '', editing = false, onRename, onRemove, t }) {
+/** 连接图里的一张设备卡片。拓扑里只留名字和状态，点开后下面那张才写地址、系统和设备号 */
+function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', meshName = '', platform = '', version = '', editing = false, onRename, onRemove, t, compact = false, selected = false, onSelect = null }) {
   const name = (d && formatDeviceTitle(d)) || meshName || title;
   const on = d ? (self ? true : (online ?? !!d.online)) : !!online;
   // 合并进来的旧号只用于一次删干净，卡片上只显示当前这条
   const ids = d?.device_id || '';
   const plat = formatLegacyPlatform(d?.platform || platform);
   const ver = d?.version || version;
+  const shell = `flex items-center gap-2 rounded-xl border min-w-0 ${self
+    ? 'bg-blue-50/70 border-blue-200 dark:bg-blue-950/30 dark:border-blue-800'
+    : editing || selected ? 'bg-white border-blue-300 dark:bg-zinc-800 dark:border-blue-700'
+      : 'bg-white border-zinc-200 dark:bg-zinc-800/60 dark:border-zinc-700'} ${on ? '' : 'opacity-70'} ${selected ? 'ring-2 ring-blue-400/70' : ''}`;
+  if (compact) {
+    const inner = (
+      <>
+        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${on ? 'bg-green-500' : 'bg-zinc-400'}`} />
+        <span className="text-xs font-medium text-zinc-800 dark:text-zinc-100 truncate" title={name}>{name}</span>
+        {self && <span className="shrink-0 text-[10px] leading-4 px-1 rounded-full bg-zinc-200/80 dark:bg-zinc-600 text-zinc-600 dark:text-zinc-200">{t('profile.thisDevice')}</span>}
+        {ver && <span className="text-[10px] text-zinc-400 shrink-0">v{ver}</span>}
+      </>
+    );
+    if (!onSelect) return <div className={`h-10 px-2 ${shell}`}>{inner}</div>;
+    return (
+      <button type="button" onClick={onSelect} aria-pressed={selected} title={name} className={`h-10 w-full px-2 text-left ${shell}`}>
+        {inner}
+      </button>
+    );
+  }
   return (
-    <div className={`min-h-[100px] lg:h-[100px] py-2 lg:py-0 flex items-center gap-2 px-2.5 rounded-xl border min-w-0 ${self
+    <div className={`py-2 flex items-center gap-2 px-2.5 rounded-xl border min-w-0 ${self
       ? 'bg-blue-50/70 border-blue-200 dark:bg-blue-950/30 dark:border-blue-800'
       : editing ? 'bg-white border-blue-300 dark:bg-zinc-800 dark:border-blue-700'
         : 'bg-white border-zinc-200 dark:bg-zinc-800/60 dark:border-zinc-700'} ${on ? '' : 'opacity-70'}`}>
@@ -769,12 +790,14 @@ export function DevicesSection() {
             renderSelf={(d, info) => (
               <DeviceCard d={d} title={t('profile.thisDevice')} self serving={info.serving} ip={info.ip}
                 meshName={info.meshName} platform={info.platform} version={info.version} t={t}
+                compact={!!info.compact} selected={!!info.selected} onSelect={info.onSelect || null}
                 editing={!!d && renaming?.key === d.device_id}
                 onRename={d ? () => setRenaming({ key: d.device_id, id: d.device_id, self: true, title: formatDeviceTitle(d), draft: '', error: '', saving: false }) : null} />
             )}
             renderCard={(r) => (
               <DeviceCard d={r.device} title={r.title} online={r.online} ip={r.m?.ip || ''}
                 meshName={r.m?.label || r.m?.name || ''} platform={r.m?.platform || ''} version={r.m?.version || ''} t={t}
+                compact={!!r.compact} selected={!!r.selected} onSelect={r.onSelect || null}
                 editing={!!r.device && renaming?.key === r.key}
                 onRename={r.device ? () => setRenaming({ key: r.key, id: r.device.device_id, self: false, title: r.title, draft: '', error: '', saving: false }) : null}
                 onRemove={r.device && !r.online ? () => handleRemove(r.device) : null} />
@@ -809,13 +832,24 @@ export function DevicesSection() {
 
 export default function TokenDashboard() {
   const { user, logout } = useAuth();
-  const [manageAccount, setManageAccount] = useState(false);
   const { t } = useLang();
   const location = useLocation();
   const navigate = useNavigate();
   const active = location.pathname === '/account';
+  // 名字旁同时列出积分、订阅、API，计数与盘点页账户汇总一致
+  const [otherAccounts, setOtherAccounts] = useState(null);
   useEffect(() => {
-    setManageAccount(false);
+    if (!user) { setOtherAccounts(null); return; }
+    let alive = true;
+    getInventoryStats(1).then((r) => {
+      if (!alive) return;
+      const accounts = dedupeDeviceAccounts(collectDeviceAccounts(r.data?.devices || [], formatDeviceTitle));
+      const sub = accounts.subs.length + accounts.direct.filter((d) => d.mode !== 'api').length;
+      setOtherAccounts({ sub, payg: accounts.payg.length });
+    }).catch(() => { if (alive) setOtherAccounts({ sub: 0, payg: 0 }); });
+    return () => { alive = false; };
+  }, [user?.id]);
+  useEffect(() => {
     if (!active) return;
     const { focus, accountsTab } = location.state || {};
     if (accountsTab || focus === 'credits') {
@@ -828,6 +862,12 @@ export default function TokenDashboard() {
     }
   }, [active, location.key, navigate]);
 
+  const accountPill = 'tb-press min-h-11 sm:min-h-9 shrink-0 flex items-center gap-1.5 whitespace-nowrap bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-full px-3 py-1.5';
+  const creditsLabel = Math.floor(user?.credits_balance ?? 0).toLocaleString() + ' ' + t('credits.unit');
+  const accountLabel = otherAccounts
+    ? `${t('accounts.tab.p2p')} ${creditsLabel} · ${t('accounts.tab.billingSub')} ${otherAccounts.sub} · ${t('accounts.tab.payg')} ${otherAccounts.payg}`
+    : `${t('accounts.tab.p2p')} ${creditsLabel}`;
+
   return (
     <div className="px-4 py-4 space-y-4">
 
@@ -835,34 +875,40 @@ export default function TokenDashboard() {
       {user ? (
       <section aria-label={t('settings.account')}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <button type="button" aria-expanded={manageAccount} onClick={() => setManageAccount(open => !open)}
-            className="flex min-h-11 flex-1 basis-36 items-center gap-2 min-w-0 text-left rounded-xl">
+          <div className="flex min-h-11 min-w-0 items-center gap-2 mr-auto">
             <span aria-hidden="true" className="grid place-items-center w-9 h-9 shrink-0 rounded-full bg-zinc-800 dark:bg-zinc-600 text-white font-bold">
               {(user.nickname || user.email || '?')[0].toUpperCase()}
             </span>
             <span className="min-w-0">
-              <span className="flex flex-wrap items-center gap-x-2">
-                <span className="truncate text-base font-bold text-zinc-900 dark:text-zinc-100">{user.nickname || t('settings.account')}</span>
-                <span className="text-xs text-blue-600 dark:text-blue-400">{t('profile.manageAccount')} <span aria-hidden="true">{manageAccount ? '▴' : '▾'}</span></span>
+              <span className="block truncate text-base font-bold text-zinc-900 dark:text-zinc-100">{user.nickname || t('settings.account')}</span>
+              <span className="block truncate text-xs text-zinc-500 dark:text-zinc-400">{user.email}</span>
+            </span>
+            <button type="button" aria-label={accountLabel} onClick={() => navigate('/dashboard', { state: { accountsTab: 'subscription' } })}
+              className={accountPill}>
+              <span className="text-sm">💎</span>
+              <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums">
+                {Math.floor(user.credits_balance ?? 0).toLocaleString()}
               </span>
-              <span className={manageAccount ? 'block break-all text-xs text-zinc-500 dark:text-zinc-400' : 'block truncate text-xs text-zinc-500 dark:text-zinc-400'}>{user.email}</span>
-            </span>
-          </button>
-          <button type="button" aria-label={t('accounts.tab.p2p') + ' · ' + Math.floor(user.credits_balance ?? 0).toLocaleString() + ' ' + t('credits.unit')} onClick={() => navigate('/dashboard', { state: { accountsTab: 'p2p' } })}
-            className="tb-press min-h-11 sm:min-h-9 shrink-0 flex items-center gap-1.5 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-full px-3 py-1.5">
-            <span className="text-sm">💎</span>
-            <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums">
-              {Math.floor(user.credits_balance ?? 0).toLocaleString()}
-            </span>
-            <span className="text-xs text-zinc-400 dark:text-zinc-500">{t('credits.unit')}</span>
-            <span aria-hidden="true">›</span>
-          </button>
-        </div>
-        {manageAccount && (
-          <div className="mt-2 tb-soft-card rounded-2xl divide-y divide-zinc-200/60 dark:divide-white/10">
-            <AccountActions onLogout={() => logout()} />
+              <span className="text-xs text-zinc-400 dark:text-zinc-500">{t('credits.unit')}</span>
+              {otherAccounts && (
+                <>
+                  <span className="text-zinc-300 dark:text-zinc-600" aria-hidden="true">·</span>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">{t('accounts.tab.billingSub')}</span>
+                  <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums">{otherAccounts.sub}</span>
+                  <span className="text-zinc-300 dark:text-zinc-600" aria-hidden="true">·</span>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">{t('accounts.tab.payg')}</span>
+                  <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums">{otherAccounts.payg}</span>
+                </>
+              )}
+              <span aria-hidden="true">›</span>
+            </button>
           </div>
-        )}
+          <button type="button" onClick={logout}
+            className="shrink-0 min-h-11 sm:min-h-9 text-xs text-red-600 dark:text-red-400 hover:text-red-300 bg-red-100 dark:bg-red-900/20 border border-red-300 dark:border-red-800/50 px-3 py-1.5 rounded-lg transition-colors">
+            {t('settings.signOut')}
+          </button>
+          <DeleteAccount beside />
+        </div>
       </section>
       ) : (
       <div className="flex items-center gap-3">

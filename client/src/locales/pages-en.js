@@ -506,7 +506,11 @@ export default {
 
   // ── Route log ──
   'gateway.log.title': 'Route log',
+  'gateway.log.filter.all': 'All',
+  'gateway.log.filter.model': 'Models',
+  'gateway.log.filter.agent': 'Agents',
   'gateway.log.empty': 'No requests yet.',
+  'gateway.log.emptyKind': 'Nothing of this type yet.',
   'gateway.log.emptySuffix': ' and requests will show up here.',
   'gateway.log.claudeMap': 'Claude\'s model name is swapped for the model actually used',
   'gateway.log.direct': 'Direct',

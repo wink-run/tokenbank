@@ -3956,6 +3956,30 @@ function RuleConditionEditor({ when, onChange, categories = [] }) {
   );
 }
 
+/**
+ * 看图辅助下拉：跟网关 modelSupportsVision 同一口径。
+ * 目录标成图文，或 DeepSeek Flash 这种名字就能看图的，才列出来。
+ * 供给源里 type 仍是 chat 的（如 deepseek-v4-flash）不能只看 type。
+ */
+function modelCanSeeImages(m, sources) {
+  const id = String(m?.id || '');
+  const base = id.toLowerCase().split('/').pop();
+  if (!base) return false;
+  if (m?.type === 'image' || m?.type === 'embedding') return false;
+  if (m?.type === 'vision' || m?.vision) return true;
+  if (base === 'deepseek-flash' || base.includes('flash-vision') || /^deepseek-v4(?:[.-]1)?-flash(?:-|$)/.test(base)) return true;
+  for (const p of sources || []) {
+    for (const entry of p.models || []) {
+      if (!entry || typeof entry !== 'object') continue;
+      const mid = entry.name || entry.id;
+      if (mid !== id) continue;
+      if (entry.type === 'vision' || entry.vision) return true;
+      return false;
+    }
+  }
+  return false;
+}
+
 // 路由链编辑器（默认链 + 每条规则各一个）。每步是一个 Selector：model + 可选 strategy/sharer。
 // 分享者(sharer)化名句柄来自 /public/network（服务端带盐哈希；不含用户名）。
 function ChainEditor({ steps, setSteps, availableModels, network, sources, fScope = '', fTier = '', categories = [], softIncomplete = false }) {
@@ -3987,7 +4011,8 @@ function ChainEditor({ steps, setSteps, availableModels, network, sources, fScop
       ttft: w.last_ttft_ms,
     }));
   };
-  const add    = () => setSteps([...list, { label: '', model: '', scope: '', tier: '', strategy: '', sharer: '' }]);
+  // 新步骤先带一个条件，下面再选模型
+  const add    = () => setSteps([...list, { label: '', model: '', scope: '', tier: '', strategy: '', sharer: '', when: { type: 'input_tokens', op: 'gt', value: 50000 } }]);
   const remove = (i) => setSteps(list.filter((_, idx) => idx !== i));
   const patch  = (i, p) => setSteps(list.map((s, idx) => idx === i ? { ...s, ...p } : s));
   const updateModel = (i, val) => {
@@ -4003,8 +4028,17 @@ function ChainEditor({ steps, setSteps, availableModels, network, sources, fScop
            || availableModels.find(x => x.id === val);
     const modelId = m?.id ?? val;
     const tier = m?.tier ?? 'free';
-    patch(i, { label: modelId, model: modelId, tier, provider: undefined, sharer: undefined });   // 换模型清掉旧的源钉选(账户/节点)
+    patch(i, { label: modelId, model: modelId, tier, provider: undefined, sharer: undefined });
   };
+  // 下拉里同 tier:模型名只留一条，避免 key 重复
+  const modelOptions = [];
+  const seenModel = new Set();
+  for (const m of filteredModels) {
+    const value = modelTierKey(m);
+    if (!value || seenModel.has(value)) continue;
+    seenModel.add(value);
+    modelOptions.push(m);
+  }
   return (
     <div className="space-y-1.5">
       {list.map((step, i) => {
@@ -4033,29 +4067,33 @@ function ChainEditor({ steps, setSteps, availableModels, network, sources, fScop
               ? 'border-blue-300/70 dark:border-blue-700/50 bg-blue-50/30 dark:bg-blue-900/10'
               : 'border-zinc-200/70 dark:border-zinc-700/70'
         }`}>
-          {/* 该步的条件（可选）：带条件=命中才用，无条件=兜底 */}
-          {step.when && (
-            <div className="flex items-start gap-2 mb-1.5 pb-1.5 border-b border-blue-200/50 dark:border-blue-800/40">
-              <span className="text-[11px] text-blue-500 dark:text-blue-400 shrink-0 pt-1">{t('gateway.route.conditionLabel')}</span>
-              <div className="flex-1 min-w-0"><RuleConditionEditor when={step.when} onChange={w => patch(i, { when: w })} categories={categories} /></div>
-              <button onClick={() => patch(i, { when: undefined })} title={t('gateway.route.removeCondition')}
-                className="text-[11px] text-zinc-400 hover:text-red-500 shrink-0 pt-1 px-1">✕</button>
+          {/* 先选条件，再选模型。去掉条件后这一步是兜底 */}
+          <div className="flex items-start gap-2">
+            <span className="text-xs text-zinc-400 w-4 text-right shrink-0 pt-1">{i + 1}</span>
+            <div className="flex-1 min-w-0">
+              {step.when ? (
+                <RuleConditionEditor when={step.when} onChange={w => patch(i, { when: w })} categories={categories} />
+              ) : (
+                <button type="button" onClick={() => patch(i, { when: { type: 'input_tokens', op: 'gt', value: 50000 } })}
+                  className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline">{t('gateway.route.addCondition')}</button>
+              )}
             </div>
-          )}
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-zinc-400 w-4 text-right shrink-0">{i + 1}</span>
+            {step.when && (
+              <button type="button" onClick={() => patch(i, { when: undefined })} title={t('gateway.route.removeCondition')}
+                className="text-[11px] text-zinc-400 hover:text-red-500 shrink-0 pt-1 px-1">✕</button>
+            )}
+            <button type="button" onClick={() => remove(i)}
+              className="text-xs text-zinc-400 hover:text-red-500 dark:hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity px-1 pt-1">✕</button>
+          </div>
+          {(step.when || step.model) && (
+          <div className="flex items-center gap-2 mt-1.5 pl-6">
             <select value={modelVal} onChange={e => updateModel(i, e.target.value)}
               className="flex-1 min-w-0 bg-zinc-100 dark:bg-zinc-700 border border-zinc-300 dark:border-zinc-600 rounded-lg px-2.5 py-1.5 text-xs text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500">
               <option value="">{t('gateway.route.selectModel')}</option>
-              {tierOptgroups(filteredModels, t)}
+              {tierOptgroups(modelOptions, t)}
             </select>
-            {!step.when && (
-              <button onClick={() => patch(i, { when: { type: 'input_tokens', op: 'gt', value: 50000 } })}
-                className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline shrink-0 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity">{t('gateway.route.addCondition')}</button>
-            )}
-            <button onClick={() => remove(i)}
-              className="text-xs text-zinc-400 hover:text-red-500 dark:hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity px-1">✕</button>
           </div>
+          )}
           {/* 第二级：具体源——按所选模型动态。社区模型=共享节点(用户名)；直连模型=源账户。只在有多个源时出现 */}
           {step.model && specificOpts.length >= 2 && (
           <div className="flex items-center gap-2 mt-1 pl-6">
@@ -4095,14 +4133,12 @@ function ChainEditor({ steps, setSteps, availableModels, network, sources, fScop
               className="min-w-0 flex-1 bg-zinc-100 dark:bg-zinc-700 border border-zinc-300 dark:border-zinc-600 rounded px-1.5 py-1 text-[11px] text-zinc-700 dark:text-zinc-300 focus:outline-none">
               <option value="">{t('gateway.route.visionAssistOff')}</option>
               {tierOptgroups(
-                // 识图助手只列图文模型（type=vision / vision 标志）
                 (() => {
-                  const visionOnly = filteredModels.filter(m => m.type === 'vision' || !!m.vision);
+                  const visionOnly = modelOptions.filter(m => modelCanSeeImages(m, sources));
                   const curId = step.vision_assist?.model;
-                  // 历史已选非图文仍保留一项，避免下拉空白丢配置
                   if (curId && !visionOnly.some(m => m.id === curId)) {
                     const cur = availableModels.find(m => m.id === curId)
-                      || filteredModels.find(m => m.id === curId);
+                      || modelOptions.find(m => m.id === curId);
                     if (cur) return [cur, ...visionOnly];
                   }
                   return visionOnly;
@@ -4120,7 +4156,7 @@ function ChainEditor({ steps, setSteps, availableModels, network, sources, fScop
   );
 }
 
-function SceneRouteEditor({ route, availableModels, network, sources, onSave, onCancel }) {
+function SceneRouteEditor({ route, availableModels, network, sources, onSave, onCancel, presentation = 'inline', onDelete }) {
   const { t } = useLang();
   const [name, setName]   = useState(route.scene_name || '');
   const [icon, setIcon]   = useState(route.icon || 'icon:shuffle');
@@ -4199,8 +4235,15 @@ function SceneRouteEditor({ route, availableModels, network, sources, onSave, on
     onSave({ ...route, scene_name: name, icon, rules: undefined, steps: cleaned, classifier, caveman_level: cavemanLevel || null, flow: flow || undefined, scope: rScope || undefined, tier: rTier || undefined });
   }
 
-  return (
-    <div className="border-t border-zinc-200/60 dark:border-zinc-800/60 bg-zinc-50/50 dark:bg-zinc-800/20 px-5 py-4 space-y-3">
+  useEffect(() => {
+    if (presentation !== 'drawer') return undefined;
+    function onKey(e) { if (e.key === 'Escape') onCancel?.(); }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [presentation, onCancel]);
+
+  const form = (
+    <>
       <div className="flex gap-2 items-center">
         <input value={name} onChange={e => setName(e.target.value)}
           placeholder={t('gateway.route.namePlaceholder')}
@@ -4296,6 +4339,45 @@ function SceneRouteEditor({ route, availableModels, network, sources, onSave, on
           {t('gateway.common.cancel')}
         </button>
       </div>
+      {presentation === 'drawer' && onDelete && (
+        <button type="button" onClick={onDelete}
+          className="text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200">
+          {t('gateway.common.delete')}
+        </button>
+      )}
+    </>
+  );
+
+  // 和降级链同一个右侧抽屉：遮罩、标题、关闭
+  if (presentation === 'drawer') {
+    return (
+      <div className="fixed inset-0 z-40">
+        <button type="button" className="absolute inset-0 bg-black/20" aria-label={t('providers.list.close')} onClick={onCancel} />
+        <aside className="tb-drawer-in absolute inset-y-0 right-0 w-[min(28rem,100vw)] bg-white dark:bg-zinc-900 border-l border-zinc-200 dark:border-zinc-700 overflow-y-auto">
+          <div className="sticky top-0 z-10 bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-700 px-4 py-3 flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-zinc-800 dark:text-zinc-100 truncate" title={name}>{name || t('gateway.route.namePlaceholder')}</div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">{t('gw2.model.title')}</div>
+              {route.model_key && (
+                <button type="button" className="mt-0.5 text-[11px] font-mono text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300"
+                  onClick={() => navigator.clipboard.writeText(route.model_key)}>
+                  {route.model_key} · {t('gateway.common.copy')}
+                </button>
+              )}
+            </div>
+            <button type="button" className="electron-no-drag mt-8 text-xs text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0" onClick={onCancel}>
+              {t('providers.list.close')}
+            </button>
+          </div>
+          <div className="px-4 py-3 space-y-3">{form}</div>
+        </aside>
+      </div>
+    );
+  }
+
+  return (
+    <div className="border-t border-zinc-200/60 dark:border-zinc-800/60 bg-zinc-50/50 dark:bg-zinc-800/20 px-5 py-4 space-y-3">
+      {form}
     </div>
   );
 }
@@ -4995,19 +5077,18 @@ export default function Gateway() {
 
   return (
     <div className="px-4 py-4 space-y-3.5">
-      <GatewayHeader agent />
+      <GatewayHeader agent extra={<GatewayRouteLog />} />
       <div className="tb-soft-panel rounded-2xl overflow-hidden min-w-0">
         <AgentsSubTabs tab={gwTab} onTab={tab => { setApiTarget(null); setGwTab(tab); }}
           renderLoops={native ? null : () => <Loops embedded />}
           renderApps={() => <AppManager apiTarget={apiTarget} availableModels={availableModels} onActivity={loadAvailableModels} />}
           renderRoutes={() => <AgentRoutesPanel />} />
       </div>
-      {gwTab === 'routes' && <AgentHistory />}
     </div>
   );
 }
 
-export function ModelRoutesPanel({ routes, loadSceneData, focusId }) {
+export function ModelRoutesPanel({ routes, loadSceneData, focusId, layout = 'page' }) {
   const { t } = useLang();
   const [expandedRoute, setExpandedRoute] = useState(focusId);
   const [newRoute, setNewRoute] = useState(null);
@@ -5015,6 +5096,9 @@ export function ModelRoutesPanel({ routes, loadSceneData, focusId }) {
   const { logEntries, network } = useRouteHistory();
   const availSet = useMemo(() => new Set(availableModels.map(m => m.id)), [availableModels]);
   const focusRef = useRef(null);
+  useEffect(() => {
+    if (focusId) setExpandedRoute(focusId);
+  }, [focusId]);
   useEffect(() => {
     if (focusId) focusRef.current?.scrollIntoView({ block: 'nearest' });
   }, [focusId, routes.length]);
@@ -5066,7 +5150,11 @@ export function ModelRoutesPanel({ routes, loadSceneData, focusId }) {
 
   const removeRoute = async (id) => {
     if (!confirm(t('gateway.route.confirmDelete'))) return;
-    try { await getLocalConfig().deleteSceneRoute(id); await loadSceneData(); }
+    try {
+      await getLocalConfig().deleteSceneRoute(id);
+      setExpandedRoute(null);
+      await loadSceneData();
+    }
     catch (e) { alert(t('gateway.common.deleteFailed')); }
   };
 
@@ -5075,6 +5163,72 @@ export function ModelRoutesPanel({ routes, loadSceneData, focusId }) {
     () => (routes || []).filter(route => !route.list_route),
     [routes],
   );
+
+  // 模型页里和厂商同一行：左边标题和数量，右边是路由芯片，点开再编辑
+  if (layout === 'row') {
+    const chipMeta = (route) => {
+      const health = routeHealth[route.model_key] ?? { status: null, activeStep: null, degraded: false };
+      const steps = [...(route.steps || []), ...(route.rules || []).flatMap(r => r.steps || [])];
+      const missing = steps.some(s => (s.model || s.label) && !availSet.has(s.model || s.label));
+      const dot = speedDotClass(statusDotBucket({
+        ms: health.first_token_ms,
+        failed: missing || health.status === 'error',
+        ok: health.status === 'ok',
+      }));
+      const title = missing ? t('gateway.route.missingModels')
+        : health.status === 'error' ? t('gateway.route.recentFailed')
+        : health.status === 'ok' ? (health.degraded ? t('gateway.route.degradedShort') : t('gateway.route.runningOk'))
+        : t('gateway.route.noRequests');
+      return { dot, title };
+    };
+    const openRoute = sceneRouteRows.find(r => r.id === expandedRoute) || null;
+    return (
+      <div className="tb-table-row flex flex-col gap-2 px-3 py-2.5">
+        <div className="flex flex-col md:flex-row md:items-start gap-1.5 md:gap-3">
+          <span className="md:w-24 shrink-0 pt-1 flex items-baseline gap-1 min-w-0 text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+            <span className="truncate">{t('gw2.model.title')}</span>
+            <span className="shrink-0 font-normal text-zinc-400">{sceneRouteRows.length}</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+            {sceneRouteRows.map(route => {
+              const meta = chipMeta(route);
+              const on = expandedRoute === route.id;
+              return (
+                <button key={route.id} type="button" ref={route.id === focusId ? focusRef : null} title={meta.title}
+                  onClick={() => { setNewRoute(null); setExpandedRoute(on ? null : route.id); }}
+                  className={`inline-flex items-center gap-1.5 max-w-full min-h-[32px] md:min-h-[28px] px-2.5 rounded-lg text-xs border ${
+                    on ? 'border-[1.5px] border-blue-500 bg-blue-50/70 dark:bg-blue-950/30'
+                      : 'border-zinc-200 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800/70 hover:border-zinc-400/70'
+                  }`}>
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${meta.dot}`} />
+                  <span className="truncate text-zinc-800 dark:text-zinc-200">{route.scene_name}</span>
+                </button>
+              );
+            })}
+            <button type="button"
+              onClick={() => { if (newRoute) setNewRoute(null); else { setExpandedRoute(null); setNewRoute({ scene_name: '', icon: 'icon:shuffle', steps: [] }); } }}
+              className="min-h-[30px] md:min-h-[26px] px-2 rounded-lg text-[11px] text-blue-600 dark:text-blue-400 hover:bg-blue-50/70 dark:hover:bg-blue-950/30">
+              {t('gateway.route.new')}
+            </button>
+            <ImportConfigButton onImported={() => { loadSceneData(); loadAvailableModels(); }} endpoint="/api/config/scenes" />
+          </div>
+        </div>
+        {(newRoute || openRoute) && (
+          <SceneRouteEditor
+            key={openRoute ? 'editor-' + openRoute.id : 'new-route-editor'}
+            presentation="drawer"
+            route={openRoute || newRoute}
+            availableModels={availableModels}
+            network={network}
+            sources={sources}
+            onSave={saveRoute}
+            onCancel={() => { setNewRoute(null); setExpandedRoute(null); }}
+            onDelete={openRoute ? () => removeRoute(openRoute.id) : undefined}
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
     <>
@@ -5210,7 +5364,6 @@ export function ModelRoutesPanel({ routes, loadSceneData, focusId }) {
           )}
         </div>
         </div>
-      <RouteHistory logEntries={logEntries} network={network} />
     </>
   );
 }
@@ -5221,7 +5374,11 @@ function useRouteHistory(agent = false) {
   const [network, setNetwork] = useState(null);
   const refresh = async () => {
     const entries = await getGateway().getLog();
-    setLog((entries || []).filter(e => (e.kind === 'agent') === agent).slice(0, 50));
+    // agent 不传时网关管理要按类型筛，不能先砍成最新 50 条把智能体挤掉
+    const list = agent == null
+      ? (entries || [])
+      : (entries || []).filter(e => (e.kind === 'agent') === agent);
+    setLog(list.slice(0, agent == null ? 100 : 50));
   };
   const loadNetwork = useCallback(async () => {
     if (!user) { setNetwork(null); return; }
@@ -5234,26 +5391,55 @@ function useRouteHistory(agent = false) {
   return { logEntries, network };
 }
 
-function AgentHistory() {
-  const { logEntries, network } = useRouteHistory(true);
-  return <RouteHistory logEntries={logEntries} network={network} />;
+// 网关管理面板里的请求记录，含智能体调用。面板收起时不挂，避免空转刷新。
+export function GatewayRouteLog() {
+  const { logEntries, network } = useRouteHistory(null);
+  return <RouteHistory logEntries={logEntries} network={network} embedded filterable />;
 }
 
-function RouteHistory({ logEntries, network }) {
+function RouteHistory({ logEntries, network, embedded = false, filterable = false }) {
   const { t } = useLang();
   const [selectedLog, setSelectedLog] = useState(null);
+  const [kind, setKind] = useState('all');
   const fmtMs        = n => (n != null && n > 0) ? (n >= 1000 ? (n/1000).toFixed(1)+'s' : n+'ms') : null;
+  const counts = {
+    all: logEntries.length,
+    model: logEntries.filter(e => e.kind !== 'agent').length,
+    agent: logEntries.filter(e => e.kind === 'agent').length,
+  };
+  const shown = !filterable || kind === 'all'
+    ? logEntries
+    : logEntries.filter(e => (e.kind === 'agent') === (kind === 'agent'));
   return (
     <>
-      <div tabIndex={-1} className="tb-soft-card rounded-2xl p-5 scroll-mt-3 outline-none">
-        <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200 mb-3">{t('gateway.log.title')}</h2>
-        {logEntries.length === 0 ? (
+      <div tabIndex={-1} className={embedded
+        ? 'px-5 pb-4 pt-4 border-t border-zinc-200/60 dark:border-white/10 outline-none'
+        : 'tb-soft-card rounded-2xl p-5 scroll-mt-3 outline-none'}>
+        <div className="flex items-center gap-2 mb-3 flex-wrap">
+          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('gateway.log.title')}</h2>
+          {filterable && (
+            <div className="ml-auto flex items-center gap-1">
+              {['all', 'model', 'agent'].map(id => (
+                <button key={id} type="button" aria-pressed={kind === id} onClick={() => setKind(id)}
+                  className={`text-[11px] px-2 py-0.5 rounded-full border ${
+                    kind === id
+                      ? 'border-blue-300 bg-blue-50 text-blue-600 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300'
+                      : 'border-zinc-200 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800'
+                  }`}>
+                  {t(`gateway.log.filter.${id}`)}
+                  <span className="ml-1 tabular-nums text-zinc-400">{counts[id]}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {shown.length === 0 ? (
           <p className="text-sm text-zinc-500">
-            {t('gateway.log.empty')}
+            {t(logEntries.length === 0 ? 'gateway.log.empty' : 'gateway.log.emptyKind')}
           </p>
         ) : (
           <div className="max-h-80 overflow-y-auto space-y-1.5 pr-1">
-            {logEntries.map((e, i) => {
+            {shown.map((e, i) => {
               const isRouter = e.requested_model?.startsWith('llm-router-');
               const place = routeLogPlace(e);
               // 社区(p2p)派发：e.worker=服务/失败的 worker_id → join /public/network 显示分享者

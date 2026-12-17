@@ -5,7 +5,7 @@ import { clearLocalChats } from '../mobile/chatStore';
 import { useAuth } from '../store/index';
 import { useLang } from '../store/lang';
 
-export default function DeleteAccount({ variant = 'desktop' }) {
+export default function DeleteAccount({ variant = 'desktop', beside = false }) {
   const { t } = useLang();
   const { user, logout } = useAuth();
   const [open, setOpen] = useState(false);
@@ -84,29 +84,33 @@ export default function DeleteAccount({ variant = 'desktop' }) {
     );
   }
 
-  return (
-    <div className="px-5 py-3">
-      {!open ? (
-        <button type="button" onClick={() => setOpen(true)}
-          className="text-xs text-zinc-400 hover:text-zinc-500 dark:text-zinc-500 dark:hover:text-zinc-400">
-          {t('mobile.me.deleteAccount')}
+  const trigger = (
+    <button type="button" onClick={() => setOpen(true)}
+      className="shrink-0 text-xs text-zinc-400 hover:text-zinc-500 dark:text-zinc-500 dark:hover:text-zinc-400">
+      {t('mobile.me.deleteAccount')}
+    </button>
+  );
+  const form = open ? (
+    <form onSubmit={submit} className={beside ? 'basis-full space-y-2 pt-1' : 'space-y-2'}>
+      <p className="text-xs text-gray-500 leading-5">{t('mobile.me.deleteHint')}</p>
+      {passwordField}
+      {err && <p className="text-xs text-red-600">{err}</p>}
+      <div className="flex items-center gap-2">
+        <button type="submit" disabled={busy}
+          className="text-xs text-red-600 border border-red-200 dark:border-red-900/60 disabled:opacity-50 px-3 py-1.5 rounded-lg">
+          {busy ? t('mobile.me.deleteBusy') : t('mobile.me.deleteConfirm')}
         </button>
-      ) : (
-        <form onSubmit={submit} className="space-y-2">
-          <p className="text-xs text-gray-500 leading-5">{t('mobile.me.deleteHint')}</p>
-          {passwordField}
-          {err && <p className="text-xs text-red-600">{err}</p>}
-          <div className="flex items-center gap-2">
-            <button type="submit" disabled={busy}
-              className="text-xs text-red-600 border border-red-200 dark:border-red-900/60 disabled:opacity-50 px-3 py-1.5 rounded-lg">
-              {busy ? t('mobile.me.deleteBusy') : t('mobile.me.deleteConfirm')}
-            </button>
-            <button type="button" onClick={close} className="text-xs text-zinc-500 px-3 py-1.5">
-              {t('mobile.me.deleteCancel')}
-            </button>
-          </div>
-        </form>
-      )}
+        <button type="button" onClick={close} className="text-xs text-zinc-500 px-3 py-1.5">
+          {t('mobile.me.deleteCancel')}
+        </button>
+      </div>
+    </form>
+  ) : null;
+  // beside：触发字和退出按钮同一行，确认表单换到下一行
+  if (beside) return <>{trigger}{form}</>;
+  return (
+    <div className="pt-1 pb-2">
+      {!open ? trigger : form}
     </div>
   );
 }

@@ -64,7 +64,7 @@ function ServiceState({ status, error, t }) {
 
 const button = 'tb-press text-xs px-2.5 py-1.5 rounded-lg border border-zinc-300/70 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-500/10 disabled:opacity-50';
 
-export function GatewayHeader({ agent = false }) {
+export function GatewayHeader({ agent = false, extra = null }) {
   const { t } = useLang();
   const gateway = useGatewayStatus();
   const { status, error } = gateway;
@@ -82,7 +82,12 @@ export function GatewayHeader({ agent = false }) {
           {t('service.settings')} <span aria-hidden="true">{open ? '▴' : '▾'}</span>
         </button>
       </div>
-      {open && <div className="tb-soft-card rounded-2xl"><GatewayControls gateway={gateway} onNavigate={() => setOpen(false)} /></div>}
+      {open && (
+        <div className="tb-soft-card rounded-2xl">
+          <GatewayControls gateway={gateway} onNavigate={() => setOpen(false)} />
+          {extra}
+        </div>
+      )}
     </>
   );
 }

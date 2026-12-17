@@ -386,9 +386,21 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
   return (
     <div ref={settingsRef} className={embedded ? 'space-y-4 w-full' : 'px-4 py-4 space-y-4 w-full max-w-4xl mx-auto'}>
 
-      {/* Header：嵌在个人页时用小标题 */}
+      {/* 未登录：顶部一条登录入口，下面仍是设置。已登录才显示标题 */}
       {embedded ? (
         <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.title')}</h2>
+      ) : !user ? (
+        <div className="tb-soft-card rounded-2xl flex items-center gap-3 px-4 py-3">
+          <span aria-hidden="true" className="grid place-items-center w-8 h-8 shrink-0 rounded-full bg-zinc-200 dark:bg-zinc-700 text-sm font-bold text-zinc-600 dark:text-zinc-300">?</span>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{t('sidebar.guest')}</p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">{t('settings.loginHint')}</p>
+          </div>
+          <button type="button" onClick={() => navigate('/login')}
+            className="shrink-0 min-h-9 text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-900 text-white px-3 py-1.5 rounded-full transition-colors">
+            {t('config.login')}
+          </button>
+        </div>
       ) : (
       <div>
         <h1 className="text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('settings.title')}</h1>
@@ -448,36 +460,18 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
         </div>
       </div>
 
-      {!embedded && (
+      {!embedded && user && (
       <div className="tb-soft-card rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/40 dark:border-white/[0.06]">
-          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.account')}</h2>
+        <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-white/40 dark:border-white/[0.06]">
+          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200 mr-auto">{t('settings.account')}</h2>
+          <DeleteAccount beside />
         </div>
         <div className="divide-y divide-white/40 dark:divide-white/[0.06]">
-          {user ? (
-            <>
-              <Row label={t('config.email')} hint={user.email}>
-                <span className="text-xs text-gray-500 bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 rounded-lg">
-                  {user.nickname || '—'}
-                </span>
-              </Row>
-              <AccountActions onLogout={onLogout} />
-            </>
-          ) : (
-            <div className="px-5 py-4 flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <div className="text-sm text-zinc-800 dark:text-zinc-200">{t('sidebar.guest')}</div>
-                <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">{t('settings.loginHint')}</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => navigate('/login')}
-                className="shrink-0 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg transition-colors"
-              >
-                {t('config.login')}
-              </button>
-            </div>
-          )}
+          <Row label={t('config.email')} hint={user.email}>
+            <span className="text-xs text-gray-500 bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 rounded-lg">
+              {user.nickname || '—'}
+            </span>
+          </Row>
         </div>
       </div>
 
@@ -669,7 +663,13 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
         {saving ? t('settings.saving') : feedback?.text}
       </div>}
 
-      {/* Version footer */}
+      {user && !embedded && (
+        <div className="tb-soft-card rounded-2xl overflow-hidden">
+          <AccountActions onLogout={onLogout} />
+        </div>
+      )}
+
+      {/* 版本和联系方式放在整页最底部 */}
       <div className="text-xs text-gray-400 dark:text-gray-600 pb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
         <span>Token Bank</span>
         {window.electronAPI?.version && (
@@ -704,7 +704,6 @@ export function AccountActions({ onLogout }) {
           {t('settings.signOut')}
         </button>
       </div>
-      <DeleteAccount />
     </>
   );
 }

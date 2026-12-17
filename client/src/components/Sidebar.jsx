@@ -150,7 +150,7 @@ export default function Sidebar({ onToggleCollapse }) {
         </div>
       )}
 
-      {/* 个人页和设置是同一个按钮：点进去就是个人页，设置在页面里 */}
+      {/* 已登录进个人页；未登录进设置页，页里有登录按钮，不整页换成登录 */}
       {showUserBar && (
         <div className="electron-no-drag px-2.5">
           <button

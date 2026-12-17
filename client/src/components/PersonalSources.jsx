@@ -946,6 +946,7 @@ export function PersonalSourceModelView({
   sceneRoutes = [],
   onSaveListRoute = null,
   onDeleteListRoute = null,
+  leadingRow = null,
 }) {
   const [chainModel, setChainModel] = useState(initialModel);
   const [modelQuery, setModelQuery] = useState('');
@@ -1176,6 +1177,7 @@ export function PersonalSourceModelView({
   if (byModel.length === 0) {
     return (
       <div className="space-y-3">
+        {leadingRow && <div className="tb-table-shell rounded-xl overflow-hidden">{leadingRow}</div>}
         <div className="flex items-center justify-between gap-2 min-w-0">
           <p className="text-xs text-zinc-400">
             {t('psrc.model.empty')}
@@ -1255,6 +1257,7 @@ export function PersonalSourceModelView({
         setOpenVendors={setOpenVendors}
         onOpen={setChainModel}
         t={t}
+        leadingRow={leadingRow}
       />
       {chainModel && (
         <ChainDrawer
@@ -1295,7 +1298,7 @@ function failReasonText(code, t) {
 function ModelChipGroups({
   hiddenModels = new Set(),
   displayModels, statusModels, chainExtras = new Map(), modelTypeMap, latencyMap, probing, chainModel, isModelRoute, routeForModel,
-  query, setQuery, typeFilter, setTypeFilter, openVendors, setOpenVendors, onOpen, t,
+  query, setQuery, typeFilter, setTypeFilter,   openVendors, setOpenVendors, onOpen, t, leadingRow = null,
 }) {
   // 每个模型的状态：圆点颜色、最快速度、是否在用（进了降级链，或最近有请求/测速）
   // statusModels 含已收进链里的变体，搜索和「在用」还要看它们
@@ -1439,7 +1442,8 @@ function ModelChipGroups({
         <span className="md:ml-auto text-[11px] text-zinc-500 dark:text-zinc-400">{t('psrc.chips.summary', { used: usedTotal, all: allTotal })}<span className="hidden md:inline"> · {t('psrc.chips.usedMeans')}</span></span>
       </div>
       <div className="tb-table-shell rounded-xl overflow-hidden">
-        {groups.length === 0 && <div className="py-6 text-center text-xs text-zinc-400">{t('psrc.chips.none')}</div>}
+        {leadingRow}
+        {groups.length === 0 && !leadingRow && <div className="py-6 text-center text-xs text-zinc-400">{t('psrc.chips.none')}</div>}
         {[...activeGroups, ...((searching || idleOpen) ? idleGroups : [])].map(({ vendor, shown, rest }) => {
           const open = searching || openVendors.has(vendor) || shown.length === 0;
           return (

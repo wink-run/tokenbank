@@ -1,18 +1,19 @@
 // client/src/components/DeviceConnectionMap.jsx
 // 设置页「我的设备」：一张图里看全我的设备和它们现在怎么连的（不再另外列一份设备列表）。
-//   左边是这台电脑，右边一行一台设备（卡片里带名字、系统、设备号、改名 / 移除），
-//   中间的线和标签写这台电脑到它现在怎么连：
+//   桌面内容区够宽时画拓扑：左边这台电脑，右边每台一个小卡片，中间是连线。
+//   点一张卡片，下面才展开地址、系统、设备号、改名。窄屏仍是整张卡片上下排。
 //   直连画绿色实线（局域网 / Tailscale / IPv6 / 公网 + 延迟），经中转画紫色虚线（官方中继 / 经我另一台设备），
 //   在线但没连上设备网络、本机没开设备网络画橙色点线，离线画灰色点线。
 // 设备以云端地址簿为准。地址簿还没拉到时先显示加载，不按账号列表或 mesh 目录画。
 // 连接状态来自设备网络的 /v1/devices（connection、addr_kind、via、rtt_ms），每 10 秒刷新。
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useLang } from '../store/lang';
 import { useMeshDevices } from '../api/meshDevices';
 import { deviceIdentityKey } from '../lib/device-display';
 
-const ROW = 112;         // 每台设备一行的高度（卡片要放下名字、地址、系统、设备号，线才对得上）
-const LINK_W = 72;       // 这台电脑到标签之间画曲线的宽度
+const ROW = 52;          // 拓扑里每台设备一行的高度（小卡片，线从卡片中心连出）
+const LINK_W = 56;       // 这台电脑到连接标签之间画曲线的宽度
+const WIDE_AT = 600;     // 容器比这宽就画拓扑。按内容区宽度，不按整窗，侧栏占掉后仍能画出来
 const ADDR = { lan: 'lan', tailscale: 'tailscale', ipv6: 'ipv6', public: 'public' };
 const norm = (x) => String(x || '').trim().toLowerCase();
 /** 离线超过这么多天的收起来（重装、重建留下的旧记录），可以一键清理 */
@@ -69,6 +70,19 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
   const [why, setWhy] = useState('');          // 点开了哪一行「为什么没连上」
   const [showStale, setShowStale] = useState(false);
   const [cleaning, setCleaning] = useState(false);
+  const [openKey, setOpenKey] = useState('');  // 拓扑里点开的那台，下面展开详情
+  const boxRef = useRef(null);
+  // 先按窗口估一下，量到内容区后再改，避免先画出一列大卡片再跳成拓扑
+  const [wide, setWide] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 900);
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const apply = () => setWide(el.clientWidth >= WIDE_AT);
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mesh.loading, mesh.addressBookReady]);
   // 通路或云端地址簿还没回来：先出加载图。地址簿确定之前不按账号设备画，避免换了账号的设备闪一下。
   if (mesh.loading || mesh.addressBookReady === false) return <DeviceConnectionMapLoading />;
   const meshOthers = mesh.others || [];
@@ -217,56 +231,72 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
   const whyRow = shown.find((r) => r.key === why);
   // 已经连上就收起「为什么连不上」，避免线路恢复后还写着「还在连」
   const whyLive = whyRow && !['direct', 'official', 'device'].includes(kindOf(whyRow)) ? whyRow : null;
+  const toggleOpen = (key) => setOpenKey((cur) => (cur === key ? '' : key));
+  const selfInfo = {
+    serving,
+    ip: self?.ip || '',
+    meshName: self?.label || self?.name || '',
+    platform: self?.platform || '',
+    version: self?.version || '',
+  };
+  const openRow = openKey && openKey !== 'self' ? shown.find((r) => r.key === openKey) : null;
   return (
-    <div className="space-y-2 min-w-0">
+    <div ref={boxRef} className="space-y-2 min-w-0">
     {/* 窄屏改成上下排：横排时本机卡片和连接标签会把右边挤成一字宽 */}
-    <div className="flex flex-col gap-3 lg:flex-row lg:items-stretch lg:gap-0 min-w-0">
+    <div className={`flex min-w-0 ${wide ? 'flex-row items-stretch gap-0' : 'flex-col gap-3'}`}>
       {/* 这台电脑 */}
-      <div className="w-full lg:w-72 min-w-0 lg:shrink-0 lg:flex lg:items-center lg:min-h-[112px]">
+      <div className={`min-w-0 ${wide ? 'w-40 shrink-0 flex items-center min-h-[52px]' : 'w-full'}`}>
         <div className="w-full">{renderSelf?.(selfAcc || null, {
-          serving,
-          ip: self?.ip || '',
-          meshName: self?.label || self?.name || '',
-          platform: self?.platform || '',
-          version: self?.version || '',
+          ...selfInfo,
+          compact: wide,
+          selected: openKey === 'self',
+          onSelect: wide ? () => toggleOpen('self') : null,
         })}</div>
       </div>
       {shown.length === 0 ? (
-        <div className="flex items-center lg:pl-4 text-xs text-zinc-400 dark:text-zinc-500">{t('profile.conn.empty')}</div>
+        <div className={`flex items-center text-xs text-zinc-400 dark:text-zinc-500 ${wide ? 'pl-4' : ''}`}>{t('profile.conn.empty')}</div>
       ) : (
         <>
           {/* 从这台电脑散开的线，窄屏不画 */}
-          <svg className="hidden lg:block shrink-0" width={LINK_W} height={H} viewBox={`0 0 ${LINK_W} ${H}`} aria-hidden>
-            {shown.map((r, i) => {
-              const y = i * ROW + ROW / 2;
-              const tone = TONE[toneOf(kindOf(r))];
-              return <path key={r.key} d={`M 0 ${ySelf} C ${LINK_W * 0.55} ${ySelf}, ${LINK_W * 0.45} ${y}, ${LINK_W} ${y}`} fill="none" className={`${tone.line} stroke-[1.6]`} strokeDasharray={tone.dash} strokeLinecap="round" />;
-            })}
-          </svg>
+          {wide && (
+            <svg className="shrink-0" width={LINK_W} height={H} viewBox={`0 0 ${LINK_W} ${H}`} aria-hidden>
+              {shown.map((r, i) => {
+                const y = i * ROW + ROW / 2;
+                const tone = TONE[toneOf(kindOf(r))];
+                return <path key={r.key} d={`M 0 ${ySelf} C ${LINK_W * 0.55} ${ySelf}, ${LINK_W * 0.45} ${y}, ${LINK_W} ${y}`} fill="none" className={`${tone.line} stroke-[1.6]`} strokeDasharray={tone.dash} strokeLinecap="round" />;
+              })}
+            </svg>
+          )}
           {/* 每台设备：窄屏先写怎么连的，再放整宽卡片 */}
-          <div className="flex-1 min-w-0 flex flex-col gap-3 lg:block lg:pl-0">
+          <div className={`flex-1 min-w-0 ${wide ? '' : 'flex flex-col gap-3'}`}>
             {shown.map((r) => {
               const k = kindOf(r);
               const tone = TONE[toneOf(k)];
               const canWhy = k === 'notConnected' || k === 'offline' || k === 'meshOff' || k === 'starting';
               return (
-                <div key={r.key} className="flex flex-col gap-1 min-w-0 lg:flex-row lg:items-center lg:gap-0 lg:h-[112px]">
+                <div key={r.key} className={`min-w-0 ${wide ? 'flex flex-row items-center gap-0 h-[52px]' : 'flex flex-col gap-1'}`}>
                   {/* 宽屏标签列定宽，右边卡片才对齐 */}
-                  <span className="flex items-center max-w-full lg:shrink-0 lg:w-48">
-                    <span className={`hidden lg:block flex-1 border-t-[1.6px] ${tone.bar}`} aria-hidden />
+                  <span className={`flex items-center max-w-full ${wide ? 'shrink-0 w-40' : ''}`}>
+                    <span className={`${wide ? 'block' : 'hidden'} flex-1 border-t-[1.6px] ${tone.bar}`} aria-hidden />
                     {canWhy ? (
                       <button type="button" onClick={() => setWhy(why === r.key ? '' : r.key)} aria-expanded={why === r.key}
                         title={t('profile.conn.whyTitle')}
-                        className={`min-w-0 max-w-full lg:shrink-0 truncate text-[11px] whitespace-nowrap px-2.5 py-0.5 rounded-full border ${tone.pill} hover:brightness-95`}>
+                        className={`min-w-0 max-w-full truncate text-[11px] whitespace-nowrap px-2 py-0.5 rounded-full border ${tone.pill} hover:brightness-95 ${wide ? 'shrink-0' : ''}`}>
                         {label(r, k)} <span className="opacity-60">?</span>
                       </button>
                     ) : (
-                      <span className={`min-w-0 max-w-full lg:shrink-0 truncate text-[11px] whitespace-nowrap px-2.5 py-0.5 rounded-full border ${tone.pill}`}>{label(r, k)}</span>
+                      <span className={`min-w-0 max-w-full truncate text-[11px] whitespace-nowrap px-2 py-0.5 rounded-full border ${tone.pill} ${wide ? 'shrink-0' : ''}`}>{label(r, k)}</span>
                     )}
-                    <span className={`hidden lg:block flex-1 border-t-[1.6px] ${tone.bar}`} aria-hidden />
+                    <span className={`${wide ? 'block' : 'hidden'} flex-1 border-t-[1.6px] ${tone.bar}`} aria-hidden />
                   </span>
-                  <span className={`hidden lg:block w-4 shrink-0 border-t-[1.6px] ${tone.bar}`} aria-hidden />
-                  <div className="w-full min-w-0 lg:flex-1 lg:ml-0">{renderCard?.({ ...r, kind: k })}</div>
+                  <span className={`${wide ? 'block' : 'hidden'} w-3 shrink-0 border-t-[1.6px] ${tone.bar}`} aria-hidden />
+                  <div className={`min-w-0 ${wide ? 'w-40 shrink-0' : 'w-full'}`}>{renderCard?.({
+                    ...r,
+                    kind: k,
+                    compact: wide,
+                    selected: openKey === r.key,
+                    onSelect: wide ? () => toggleOpen(r.key) : null,
+                  })}</div>
                 </div>
               );
             })}
@@ -274,6 +304,12 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
         </>
       )}
     </div>
+    {wide && openKey === 'self' && (
+      <div className="max-w-xl">{renderSelf?.(selfAcc || null, selfInfo)}</div>
+    )}
+    {wide && openRow && (
+      <div className="max-w-xl">{renderCard?.({ ...openRow, kind: kindOf(openRow) })}</div>
+    )}
     {whyLive && (
       <div className="rounded-lg border border-zinc-200 dark:border-zinc-700 px-3 py-2 space-y-1">
         <p className="m-0 text-xs font-medium text-zinc-700 dark:text-zinc-200">{t('profile.conn.whyOf', { name: whyLive.title })}</p>

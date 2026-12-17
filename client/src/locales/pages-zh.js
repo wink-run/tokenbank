@@ -506,7 +506,11 @@ export default {
 
   // ── 路由明细 ──
   'gateway.log.title': '路由明细',
+  'gateway.log.filter.all': '全部',
+  'gateway.log.filter.model': '模型',
+  'gateway.log.filter.agent': '智能体',
   'gateway.log.empty': '还没有请求记录。',
+  'gateway.log.emptyKind': '这个类型还没有记录。',
   'gateway.log.emptySuffix': ' 就开始记录了。',
   'gateway.log.claudeMap': 'Claude 的模型名会自动换成实际用的模型',
   'gateway.log.direct': '直连',
