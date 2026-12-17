@@ -3747,7 +3747,7 @@ export default function Debug() {
             mainAgentId={mainAgentId}
             onSelect={(agent) => { if (mode !== 'agent') setMode('agent'); switchAgent(agent); }}
             modelChat={{ active: mode === 'llm', onSelect: () => setMode('llm') }}
-            onHireMore={() => navigate('/contribute', { state: { tradeTab: 'hire' } })}
+            onHireMore={() => navigate('/gateway', { state: { gatewayTab: 'community', communityMarket: true } })}
             onForgetCommunity={async (agent) => {
               try { await window.electronAPI?.agent?.forgetCommunity?.(agent.id); } catch { /* 移不掉就留着 */ }
               loadAgents();

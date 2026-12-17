@@ -1,12 +1,11 @@
 // client/src/pages/Contribute.jsx
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { getStats, getSettlements, getContributeSummary, listJoinedCircles, listMyCircles, listCommunityAgents, listPublicCommunityAgents, getNetwork } from '../api/client';
-import { normalizeNetworkPayload, workerModelNames } from '../lib/networkModelStats';
+import { getStats, getSettlements, getContributeSummary, listJoinedCircles, listMyCircles } from '../api/client';
 import { getConfig, getGateway, getLocalConfig } from '../api/adapter';
 import { deviceNameError } from '../api/deviceName';
 import { requestAccountsHeartbeat } from '../hooks/useDeviceReporter';
-import { resolveLocalGatewayBase, loadGatewayAvailableModels } from '../api/gatewayModels';
+import { resolveLocalGatewayBase } from '../api/gatewayModels';
 import { loadUserAccounts } from '../api/userAccounts';
 import { collectPersonalAvailableModels, mergeAccountsForGateway } from '../lib/personalAvailableModels';
 import {
@@ -20,17 +19,12 @@ import CommunityEarningsCard from '../components/CommunityEarningsCard';
 import { useLang } from '../store/lang';
 import { useAuth } from '../store/index';
 import { fmtContribTokens, fmtCreditCny, creditsToCny } from '../lib/credit-pricing';
-import { avatarColor } from '../components/UserAvatar';
-import {
-  LIB_LIST_CLS, libRowCls, LibraryRowTitle, LibraryInspector, InspectorSection, LibrarySectionHead, FilterMenu,
-} from '../components/LibraryControls';
-import ServiceIcon from '../components/ServiceIcon';
-import { resolveBrandIcon } from '../lib/brandIcons';
+import { LIB_LIST_CLS, LibrarySectionHead } from '../components/LibraryControls';
 import { getServerUrl } from '../config';
 import { copyText } from '../lib/resource-enable';
 
-// 交易页三栏：市场 / 出租 / 收支，桌面、网页（Docker）、iOS App 一样；iOS 没有游乐场，开始对话会转到「智能体」栏
-const DEFAULT_TRADE_TAB = 'hire';
+// 交易页两栏：出租 / 收支。社区智能体在网关里，模型在模型页
+const DEFAULT_TRADE_TAB = 'supply';
 function multiplierToStars(m) {
   const n = m >= 1.3 ? 5 : m >= 1.1 ? 4 : m >= 0.9 ? 3 : m >= 0.7 ? 2 : 1;
   return '★'.repeat(n) + '☆'.repeat(5 - n);
@@ -1188,700 +1182,6 @@ function SupplySectionHead({ n, title, hint }) {
   );
 }
 
-/** 买：社区里在供给的模型。用积分，不标价；选用就是在应用的路由里选它 */
-function CommunityModelsCard() {
-  const { t } = useLang();
-  const navigate = useNavigate();
-  const { user } = useAuth();
-  const [models, setModels] = useState(null);
-  const [onlineNodes, setOnlineNodes] = useState(0);
-  useEffect(() => {
-    let cancelled = false;
-    // 两处合起来：本机网关拉到的社区模型（要登录），和公开网络里此刻在线的节点上的模型（不用登录也能看）
-    const fromGateway = user
-      ? loadGatewayAvailableModels({ includeCommunity: true, includeHidden: true }).then(list => (list || []).filter(m => m.tier === 'p2p').map(m => m.id)).catch(() => [])
-      : Promise.resolve([]);
-    const fromNetwork = getNetwork()
-      .then(r => {
-        const net = normalizeNetworkPayload(r.data);
-        const count = {};
-        for (const w of net?.workers || []) {
-          if (w.status === 'offline') continue;
-          for (const name of workerModelNames(w)) count[name] = (count[name] || 0) + 1;
-        }
-        setOnlineNodes((net?.workers || []).filter(w => w.status !== 'offline').length);
-        return count;
-      })
-      .catch(() => ({}));
-    Promise.all([fromGateway, fromNetwork]).then(([gw, count]) => {
-      if (cancelled) return;
-      const all = new Map();
-      // 登录后以网关拿到的为准：那是你此刻真能租的（不含你自己上架的）；网关拿不到（或没登录）才看公开网络
-      if (user && gw.length) {
-        for (const id of gw) all.set(id, { id, suppliers: count[id] || 0 });
-      } else {
-        for (const [id, n] of Object.entries(count)) all.set(id, { id, suppliers: n });
-      }
-      setModels([...all.values()].sort((a, b) => (b.suppliers - a.suppliers) || a.id.localeCompare(b.id)));
-    });
-    return () => { cancelled = true; };
-  }, [user]);
-  if (!models) return null;
-  // 模型在模型页的「社区」账户里管理和选用；这里只说一句有多少，点过去用
-  const nodes = onlineNodes;
-  return (
-    <button type="button" onClick={() => navigate('/providers', { state: { focusCommunity: true } })}
-      className={`${LIB_LIST_CLS} mt-4 w-full flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-3 text-left hover:bg-white/80 dark:hover:bg-zinc-900/60`}>
-      <span className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">{t('contribute.buyModels')}</span>
-      <span className="text-xs text-zinc-500 dark:text-zinc-400">
-        {models.length ? t('contribute.buyModelsLine', { n: models.length, nodes }) : t('contribute.buyModelsEmpty')}
-      </span>
-      <span className="ml-auto text-xs text-blue-600 dark:text-blue-400">{t('contribute.buyModelsGo')} ›</span>
-    </button>
-  );
-}
-
-/** 拆分智能体名与所有者（去掉「昵称的」前缀；展示为 owner/name 以区分同名） */
-function parseCommunityAgent(a) {
-  let owner = String(a?.owner_nickname || '').trim();
-  const raw = String(a?.display_name || a?.name || '').trim();
-  let name = raw;
-  if (owner) {
-    const prefix = `${owner}的`;
-    if (name.startsWith(prefix)) name = name.slice(prefix.length).trim();
-  } else {
-    const m = raw.match(/^(.+?)的(.+)$/);
-    if (m && m[2]) {
-      owner = m[1].trim();
-      name = m[2].trim();
-    }
-  }
-  name = name || String(a?.name || '').trim() || a?.id || '智能体';
-  return { name, owner };
-}
-
-/** 名片的出租人，写法和 community:<id>@<用户名> 里的一样 */
-function cardOwner(a) {
-  return String(parseCommunityAgent(a).owner || a?.owner_nickname || '').trim().replace(/@/g, '');
-}
-
-/** @deprecated 兼容旧调用：仅返回智能体名 */
-function communityAgentTitle(a) {
-  return parseCommunityAgent(a).name;
-}
-
-/** app:claude-code / community:app:claude-code@用户 → claude-code；自定义智能体返回空 */
-function rentedAppRuntime(agent) {
-  const id = String(agent?.id || agent?.assistantId || '');
-  const m = id.match(/(?:^|:)app:([A-Za-z0-9._-]+)/);
-  return m ? m[1].split('@')[0] : '';
-}
-
-/** 社区智能体卡片左侧图标。默认出租的应用用它自己的图标，其余仍是首字。 */
-function CommunityAgentIcon({ agent, name, selected, small = false }) {
-  const rt = rentedAppRuntime(agent);
-  if (rt && resolveBrandIcon(rt)) {
-    return (
-      <ServiceIcon
-        id={rt}
-        name={name || rt}
-        boxClass={small ? 'w-9 h-9' : 'w-11 h-11'}
-        imgClass={small ? 'w-5 h-5' : 'w-6 h-6'}
-        className={`!rounded-xl ring-1 ring-black/5 dark:ring-white/10 ${selected ? 'ring-2 ring-amber-400 dark:ring-amber-500' : ''}`}
-      />
-    );
-  }
-  const label = String(name || '?').trim() || '?';
-  const initial = label[0].toUpperCase();
-  return (
-    <div
-      className={`relative ${small ? 'w-9 h-9 rounded-xl text-sm' : 'w-11 h-11 rounded-2xl text-base'} shrink-0 flex items-center justify-center text-white font-semibold shadow-sm ring-1 ring-black/5 dark:ring-white/10 ${avatarColor(label)} ${
-        selected ? 'ring-2 ring-amber-400 dark:ring-amber-500' : ''
-      }`}
-      aria-hidden
-    >
-      {/* 右下角小符号，区分「智能体」而非用户头像 */}
-      <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-md bg-white dark:bg-zinc-900 flex items-center justify-center shadow-sm">
-        <svg viewBox="0 0 16 16" className="w-2.5 h-2.5 text-zinc-600 dark:text-zinc-300" fill="currentColor">
-          <path d="M8 1.5a1 1 0 0 1 1 1V4h1.5a2 2 0 0 1 2 2v1H14a1 1 0 1 1 0 2h-1.5v1a2 2 0 0 1-2 2H9v1.5a1 1 0 1 1-2 0V12H5.5a2 2 0 0 1-2-2v-1H2a1 1 0 1 1 0-2h1.5V6a2 2 0 0 1 2-2H7V2.5a1 1 0 0 1 1-1zM5.5 6v4h5V6h-5z" />
-        </svg>
-      </span>
-      {initial}
-    </div>
-  );
-}
-
-/** 名片上的调用次数 */
-function callCount(a) {
-  return Number(a?.call_count) || 0;
-}
-
-/** 排序用：调用量 × 成功率（没有成功率按 0.9 算，新上架不至于垫底太多） */
-function callScore(a) {
-  const rate = Number(a?.success_rate);
-  return Math.log10(1 + callCount(a)) * (Number.isFinite(rate) ? rate : 0.9);
-}
-
-/** 「成功 96%」：调用够多才有成功率，没有就空 */
-function rateText(a, t) {
-  const rate = Number(a?.success_rate);
-  return a?.success_rate != null && Number.isFinite(rate) ? t('contribute.successRate', { n: Math.round(rate * 100) }) : '';
-}
-
-/** 社区智能体市场：浏览在线名片 → 点开就在游乐场里对话，按次扣积分。没有「雇佣」这一步 */
-function CommunityAgentsCard({ refreshKey = 0, circles = [], scope = 'all', onScopeChange, focusAgent = null }) {
-  const { t } = useLang();
-  const location = useLocation();
-  const navigate = useNavigate();
-  const [agents, setAgents] = useState([]);
-  // 最近用过的（本机记住的 + 任务记录里的）：assistant_id + 出租人。app:claude-code 这类 id 很多人共用，只认 id 会把别人的也算进来
-  const [recentList, setRecentList] = useState([]);
-  const [credits, setCredits] = useState(null);
-  const [selected, setSelected] = useState(null); // { id, worker_id, display_name, runtime, description }
-  const [noticeMsg, setNoticeMsg] = useState('');
-  const [err, setErr] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(''); // '' | 'open' | 'forget'
-  const [query, setQuery] = useState('');
-  const [onlyRecent, setOnlyRecent] = useState(false);
-  const [sortBy, setSortBy] = useState('popular');
-  // 本机设备号。和名片上的 device_id 相同就是自己这台，自己的智能体在「我的」里用。
-  const [myDeviceId, setMyDeviceId] = useState('');
-  // KeepAlive 下用 pathname 判断是否在交易页（再次进入需立刻刷新）
-  const pageActive = location.pathname === '/contribute';
-  const refreshRef = useRef(null);
-
-  useEffect(() => {
-    try {
-      const id = window.electronAPI?.app?.getDeviceId?.();
-      if (id) setMyDeviceId(String(id));
-    } catch { /* 浏览器里没有设备号 */ }
-  }, []);
-
-  function isSelfMachine(a) {
-    const mine = String(myDeviceId || '');
-    const dev = String(a?.device_id || '');
-    return !!(mine && dev && mine === dev);
-  }
-
-  /** 记录里没写出租人的（旧记录）只按 id 认 */
-  function isRecent(a) {
-    const who = cardOwner(a).toLowerCase();
-    return recentList.some((h) => h.aid === a?.id && (!h.owner || h.owner === who));
-  }
-
-  function refreshRecent() {
-    if (!window.electronAPI?.agent?.listRecentCommunity) return;
-    window.electronAPI.agent.listRecentCommunity()
-      .then((r) => {
-        setRecentList((r?.agents || []).filter((h) => h.assistantId)
-          .map((h) => ({ aid: h.assistantId, owner: String(h.owner || '').toLowerCase() })));
-      })
-      .catch(() => {});
-  }
-
-  /** @param {{ quiet?: boolean }} [opts] quiet=true 时不闪 skeleton（定时/事件刷新） */
-  async function refresh(opts = {}) {
-    const quiet = !!opts.quiet;
-    if (!quiet) setLoading(true);
-    try {
-      let list = [];
-      try {
-        const r = await listCommunityAgents();
-        list = r.data?.agents || [];
-        if (r.data?.credits_per_task != null) setCredits(r.data.credits_per_task);
-      } catch {
-        list = [];
-      }
-      // 登录接口只含此刻在线的名片。库里还有上架时补上，避免市场空白。
-      try {
-        const pub = await listPublicCommunityAgents();
-        const seen = new Set(list.map((a) => a && a.id).filter(Boolean));
-        for (const a of pub.data?.agents || []) {
-          if (!a?.id || seen.has(a.id)) continue;
-          seen.add(a.id);
-          list.push(a);
-        }
-      } catch { /* 公开列表失败时保留已拿到的在线名片 */ }
-      setAgents(list);
-    } finally {
-      if (!quiet) setLoading(false);
-    }
-    refreshRecent();
-  }
-  refreshRef.current = refresh;
-
-  // 进入交易页立即刷新（无定时轮询）
-  useEffect(() => {
-    if (!pageActive) return;
-    refresh({ quiet: agents.length > 0 });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅随页面可见性触发
-  }, [pageActive]);
-
-  // 保存/停止：立刻刷一次，再于 0.8s、2s 补刷（等节点重连上报名片）
-  useEffect(() => {
-    if (!refreshKey) return undefined;
-    let cancelled = false;
-    (async () => {
-      await refreshRef.current?.({ quiet: true });
-      await new Promise((r) => setTimeout(r, 800));
-      if (cancelled) return;
-      await refreshRef.current?.({ quiet: true });
-      await new Promise((r) => setTimeout(r, 1200));
-      if (cancelled) return;
-      await refreshRef.current?.({ quiet: true });
-    })();
-    return () => { cancelled = true; };
-  }, [refreshKey]);
-
-  /** 点开就用：记住名片（侧栏「最近用过」里有它），切到游乐场和它对话 */
-  async function openAgent(a) {
-    if (!a || busy) return;
-    if (isSelfMachine(a)) {
-      setErr(t('contribute.hireSelf'));
-      return;
-    }
-    const { name: title } = parseCommunityAgent(a);
-    const who = cardOwner(a);
-    let agentId = who ? `community:${a.id}@${who}` : `community:${a.id}`;
-    setErr('');
-    setBusy('open');
-    try {
-      const r = await window.electronAPI?.agent?.openCommunity?.({
-        assistant_id: a.id,
-        owner_nickname: who,
-        display_name: title || a.display_name,
-        runtime: a.runtime,
-        description: a.description,
-      });
-      if (r && r.success === false) throw new Error(r.error || 'open failed');
-      if (r?.agent?.id) agentId = r.agent.id;
-      navigate('/debug', { state: { agentId } });
-    } catch (e) {
-      setErr(e.message || String(e));
-    } finally {
-      setBusy('');
-    }
-  }
-
-  /** 移出「最近用过」：之后再用会回来 */
-  async function forgetSelected() {
-    if (!selected || busy) return;
-    const who = cardOwner(selected);
-    setErr('');
-    setNoticeMsg('');
-    setBusy('forget');
-    try {
-      const r = await window.electronAPI?.agent?.forgetCommunity?.(who ? `community:${selected.id}@${who}` : `community:${selected.id}`);
-      if (r && r.success === false) throw new Error(r.error || 'forget failed');
-      setNoticeMsg(t('contribute.forgotOk', { name: selected.display_name || selected.id }));
-      refreshRecent();
-    } catch (e) {
-      setErr(e.message || String(e));
-    } finally {
-      setBusy('');
-    }
-  }
-
-  const selectedRecent = !!selected && isRecent(selected);
-
-  // 从圈子详情 / 社区网络跳来：定位并展开该智能体
-  useEffect(() => {
-    if (focusAgent?.query) setQuery(focusAgent.query);
-  }, [focusAgent]);
-
-  useEffect(() => {
-    if (!focusAgent?.id || !agents.length) return;
-    const a = agents.find(x => x.id === focusAgent.id);
-    if (!a) return;
-    // 目标不在当前范围内时回到「全部」，避免选中了却看不到
-    if (!inScope(a)) onScopeChange?.('all');
-    selectAgent(a, { toggle: false });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅随跳转目标 / 列表就绪触发
-  }, [focusAgent, agents]);
-
-  const noticeBannerRef = useRef(null);
-
-  // 操作结果横幅：数秒后自动收起
-  useEffect(() => {
-    if (!noticeMsg) return undefined;
-    noticeBannerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-    const id = setTimeout(() => setNoticeMsg(''), 5000);
-    return () => clearTimeout(id);
-  }, [noticeMsg]);
-
-  function selectAgent(a, { toggle = true } = {}) {
-    const { name: title, owner } = parseCommunityAgent(a);
-    const same = selected && selected.id === a.id && selected.worker_id === a.worker_id;
-    setSelected(same && toggle ? null : {
-      id: a.id,
-      worker_id: a.worker_id,
-      display_name: title,
-      runtime: a.runtime,
-      description: a.description,
-      owner_nickname: owner || a.owner_nickname,
-    });
-  }
-
-  const circleName = (cid) => circles.find(c => c.id === cid)?.name || '';
-  const inScope = (a) => {
-    if (scope === 'all') return true;
-    const isCircle = (a.visibility || 'public') !== 'public';
-    if (scope === 'public') return !isCircle;
-    // 旧服务端未返回 circle_ids 时，圈内项一律归入任意圈子
-    if (!Array.isArray(a.circle_ids)) return isCircle;
-    return a.circle_ids.includes(scope);
-  };
-  const q = query.trim().toLowerCase();
-  const scoped = agents.filter(inScope);
-  const filtered = scoped.filter((a) => {
-    if (onlyRecent && !isRecent(a)) return false;
-    if (!q) return true;
-    const { name, owner } = parseCommunityAgent(a);
-    return [name, owner, a.runtime, a.description].some(v => String(v || '').toLowerCase().includes(q));
-  });
-  const shown = sortBy === 'name'
-    ? [...filtered].sort((x, y) => parseCommunityAgent(x).name.localeCompare(parseCommunityAgent(y).name))
-    : [...filtered].sort((x, y) => (Number(y.online !== false) - Number(x.online !== false)) || (callScore(y) - callScore(x)));
-  const selectedFull = selected
-    ? (selected.owner_nickname ? `${selected.owner_nickname}/${selected.display_name || selected.id}` : (selected.display_name || selected.id))
-    : '';
-  const selectedRow = selected ? agents.find(a => a.id === selected.id && a.worker_id === selected.worker_id) : null;
-  const recentCount = agents.filter(isRecent).length;
-
-  const scopeOptions = [
-    { id: 'all', label: t('contribute.scope.all') },
-    { id: 'public', label: t('contribute.scope.public') },
-    ...circles.map(c => ({ id: c.id, label: c.name, circle: true })),
-  ];
-  const countIn = (id) => agents.filter(a => {
-    if (id === 'all') return true;
-    const isCircle = (a.visibility || 'public') !== 'public';
-    if (id === 'public') return !isCircle;
-    return Array.isArray(a.circle_ids) ? a.circle_ids.includes(id) : isCircle;
-  }).length;
-
-  const chip = (on) => `inline-flex items-center gap-1 whitespace-nowrap text-xs px-2.5 py-1 rounded-full border transition-colors ${
-    on
-      ? 'border-zinc-900 dark:border-zinc-100 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
-      : 'border-zinc-200 dark:border-zinc-700 bg-white/60 dark:bg-zinc-900/30 text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-800'
-  }`;
-
-  return (
-    <div className="space-y-3">
-      {/* 筛选：范围（圈子即交易范围）· 最近用过 · 排序；市场空的时候整行不显示，刷新放进空状态 */}
-      <div className={agents.length > 0 || recentCount > 0 ? 'flex flex-wrap items-center gap-1.5' : 'hidden'}>
-        {agents.length > 0 && (circles.length > 0 ? scopeOptions : scopeOptions.slice(0, 1)).map(o => (
-          <button key={o.id} type="button" role="radio" aria-checked={scope === o.id && !onlyRecent}
-            onClick={() => { setOnlyRecent(false); onScopeChange?.(o.id); }}
-            className={chip(scope === o.id && !onlyRecent)}>
-            {o.circle && <span className="opacity-60" aria-hidden>◎</span>}
-            {o.label}
-            <span className="tabular-nums opacity-60">{countIn(o.id)}</span>
-          </button>
-        ))}
-        {recentCount > 0 && (<>
-        <span className="mx-1 w-px h-4 bg-zinc-200 dark:bg-zinc-700" aria-hidden />
-        <button type="button" aria-pressed={onlyRecent} onClick={() => setOnlyRecent(v => !v)} className={chip(onlyRecent)}>
-          {t('contribute.filterHired')}<span className="tabular-nums opacity-60">{recentCount}</span>
-        </button>
-        </>)}
-        <div className="ml-auto flex items-center gap-1 w-full sm:w-auto">
-          {agents.length > 0 && <div className="relative flex-1 min-w-0 sm:flex-none sm:w-56">
-            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" aria-hidden>
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="w-3.5 h-3.5"><circle cx="9" cy="9" r="5.5" /><path d="M13.5 13.5 17 17" strokeLinecap="round" /></svg>
-            </span>
-            <input
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder={t('contribute.searchAgents')}
-              className="w-full text-xs pl-8 pr-3 py-1.5 rounded-lg bg-white/90 dark:bg-zinc-900/70 border border-zinc-200/80 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-500/15"
-            />
-          </div>}
-          {agents.length > 0 && <FilterMenu
-            label={t('contribute.sortLabel')}
-            value={sortBy}
-            onChange={v => setSortBy(v || 'popular')}
-            clearable={false}
-            neutral
-            align="right"
-            options={[
-              { value: 'popular', label: t('contribute.sortPopular') },
-              { value: 'name', label: t('contribute.sortName') },
-            ]}
-          />}
-          <button type="button" onClick={() => refresh()} disabled={loading} title={t('contribute.refreshAgents')} aria-label={t('contribute.refreshAgents')}
-            className="w-7 h-7 rounded-lg text-sm text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-white/70 dark:hover:bg-zinc-800 disabled:opacity-40">
-            <span className={`inline-block ${loading ? 'animate-spin' : ''}`} aria-hidden>↻</span>
-          </button>
-        </div>
-      </div>
-
-      {noticeMsg && (
-        <div ref={noticeBannerRef} role="status"
-          className="flex items-start gap-2 rounded-xl border border-green-200 dark:border-green-800/60 bg-green-50 dark:bg-green-950/40 px-3 py-2">
-          <span className="text-green-600" aria-hidden>✓</span>
-          <p className="flex-1 text-xs text-green-800 dark:text-green-300 leading-snug">{noticeMsg}</p>
-          <button type="button" onClick={() => setNoticeMsg('')}
-            className="shrink-0 text-xs text-green-700/70 dark:text-green-400/70 hover:text-green-900 dark:hover:text-green-200"
-            aria-label={t('contribute.hireFeedbackDismiss')}>×</button>
-        </div>
-      )}
-      {err && <p className="text-xs text-red-600 dark:text-red-400 whitespace-pre-wrap" role="alert">{err}</p>}
-
-      <div className="flex items-start gap-4">
-        <div className="flex-1 min-w-0">
-          {loading ? (
-            <div className={`${LIB_LIST_CLS} divide-y divide-zinc-100/90 dark:divide-white/[0.05]`} aria-busy="true" aria-label={t('contribute.agentsLoading')}>
-              {[0, 1, 2, 3].map((i) => (
-                <div key={i} className="flex items-center gap-3 px-4 py-3 animate-pulse">
-                  <div className="w-9 h-9 rounded-xl bg-zinc-200/80 dark:bg-zinc-700/80" />
-                  <div className="flex-1 space-y-1.5">
-                    <div className="h-3 w-40 rounded bg-zinc-200/80 dark:bg-zinc-700/80" />
-                    <div className="h-2.5 w-72 rounded bg-zinc-200/60 dark:bg-zinc-700/60" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : shown.length === 0 ? (
-            <div className={`${LIB_LIST_CLS} px-6 py-12 text-center`}>
-              <div className="text-2xl" aria-hidden>{q || onlyRecent ? '🔍' : '🌙'}</div>
-              <p className="mt-2 text-[13px] font-medium text-zinc-700 dark:text-zinc-200">
-                {q ? t('contribute.noAgentsMatch') : onlyRecent ? t('contribute.noHiredYet') : t('contribute.noCommunityAgents')}
-              </p>
-              {(q || onlyRecent || scope !== 'all') && (
-                <button type="button" onClick={() => { setQuery(''); setOnlyRecent(false); onScopeChange?.('all'); }}
-                  className="mt-3 text-xs text-blue-600 dark:text-blue-400 hover:underline">{t('contribute.clearFilters')}</button>
-              )}
-              {!q && !onlyRecent && agents.length === 0 && (
-                <button type="button" onClick={() => refresh()} disabled={loading}
-                  className="mt-3 text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">
-                  <span className={`inline-block mr-1 ${loading ? 'animate-spin' : ''}`} aria-hidden>↻</span>{t('contribute.refreshAgents')}
-                </button>
-              )}
-            </div>
-          ) : (
-            <ul className={LIB_LIST_CLS} role="listbox" aria-label={t('contribute.communityAgents')}>
-              <li className="hidden md:grid grid-cols-[minmax(0,1fr)_8rem_9.5rem_4.5rem_4rem] gap-3 px-4 py-2 text-[11px] text-zinc-400 border-b border-zinc-100/90 dark:border-white/[0.05]">
-                <span>{t('contribute.col.agent')}</span>
-                <span>{t('contribute.col.runtime')}</span>
-                <span>{t('contribute.col.popularity')}</span>
-                <span>{t('contribute.col.status')}</span>
-                <span />
-              </li>
-              {shown.map((a) => {
-                const key = `${a.worker_id}:${a.id}`;
-                const sel = !!selected && selected.id === a.id && selected.worker_id === a.worker_id;
-                const recent = isRecent(a);
-                const offline = a.online === false;
-                const self = isSelfMachine(a);
-                const busyNow = Number(a.active_requests) > 0;
-                const calls = callCount(a);
-                const { name: title, owner } = parseCommunityAgent(a);
-                const blurb = String(a.description || '').trim();
-                return (
-                  <li
-                    key={key}
-                    role="option"
-                    aria-selected={sel}
-                    tabIndex={0}
-                    onClick={() => selectAgent(a)}
-                    onDoubleClick={() => { if (!offline && !self) openAgent(a); }}
-                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectAgent(a); } }}
-                    className={`${libRowCls(sel)} grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1fr)_8rem_9.5rem_4.5rem_4rem]`}
-                  >
-                    <LibraryRowTitle
-                      logo={<CommunityAgentIcon agent={a} name={title} small />}
-                      name={owner ? (
-                        <>
-                          <span className="text-zinc-400 dark:text-zinc-500 font-normal">{owner}</span>
-                          <span className="text-zinc-300 dark:text-zinc-600 mx-0.5">/</span>
-                          {title}
-                        </>
-                      ) : title}
-                      chips={(
-                        <>
-                          {(a.visibility || 'public') !== 'public' && (
-                            <span className="shrink-0 text-[10px] px-1.5 py-px rounded font-medium bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300">
-                              ◎ {(a.circle_ids || []).map(circleName).filter(Boolean)[0] || t('contribute.scope.circleTag')}
-                              {(a.circle_ids || []).length > 1 ? ` +${a.circle_ids.length - 1}` : ''}
-                            </span>
-                          )}
-                          {recent && (
-                            <span className="shrink-0 text-[10px] px-1.5 py-px rounded font-medium bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300">
-                              {t('contribute.hiredBadge')}
-                            </span>
-                          )}
-                        </>
-                      )}
-                      sub={blurb || t('contribute.noAgentDesc')}
-                      subClass={blurb ? undefined : 'text-zinc-400 dark:text-zinc-500 italic'}
-                    />
-                    <div className="hidden md:flex items-center gap-1.5 min-w-0 text-[11px] text-zinc-600 dark:text-zinc-300">
-                      {a.runtime ? (
-                        <>
-                          <ServiceIcon id={a.runtime} name={a.runtime} boxClass="w-5 h-5" imgClass="w-3 h-3" className="!rounded-md shrink-0" />
-                          <span className="truncate">{runtimeLabel(a.runtime)}</span>
-                        </>
-                      ) : '—'}
-                    </div>
-                    <div className="hidden md:block text-[11px] tabular-nums text-zinc-600 dark:text-zinc-300">
-                      {calls > 0
-                        ? (
-                          <div className="leading-tight">
-                            <div className="whitespace-nowrap">{t('contribute.hiresN', { n: calls })}</div>
-                            {rateText(a, t) && <div className="whitespace-nowrap text-[10px] text-zinc-400">{rateText(a, t)}</div>}
-                          </div>
-                        )
-                        : <span className="text-[10px] px-1.5 py-px rounded bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300">{t('contribute.newListing')}</span>}
-                    </div>
-                    <div className="hidden md:flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
-                      <span className={`w-1.5 h-1.5 rounded-full ${offline ? 'bg-zinc-300' : busyNow ? 'bg-amber-500' : 'bg-green-500'}`} aria-hidden />
-                      {offline ? t('network.offline') : busyNow ? t('network.busy') : t('network.idle')}
-                    </div>
-                    <div className="flex justify-end md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity" onClick={e => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        disabled={!!busy || self || offline}
-                        title={self ? t('contribute.hireSelf') : undefined}
-                        onClick={() => openAgent(a)}
-                        className="tb-press whitespace-nowrap text-[11px] px-2.5 py-1 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-45"
-                      >
-                        {self ? t('contribute.hireSelf') : t('contribute.hireShort')}
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-        {selected && (
-          <LibraryInspector
-            logo={<CommunityAgentIcon agent={selected} name={selected.display_name || selected.id} />}
-            title={selectedFull}
-            chips={(
-              <>
-                {selectedRecent && (
-                  <span className="text-[10px] px-1.5 py-px rounded font-medium bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300">{t('contribute.hiredBadge')}</span>
-                )}
-                {selectedRow && rateText(selectedRow, t) && (
-                  <span className="text-[10px] px-1.5 py-px rounded font-medium bg-green-50 dark:bg-green-950/40 text-green-700 dark:text-green-300">{rateText(selectedRow, t)}</span>
-                )}
-                {selectedRow && (selectedRow.visibility || 'public') !== 'public' && (
-                  <span className="text-[10px] px-1.5 py-px rounded font-medium bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300">
-                    ◎ {(selectedRow.circle_ids || []).map(circleName).filter(Boolean).join('、') || t('contribute.scope.circleTag')}
-                  </span>
-                )}
-              </>
-            )}
-            desc={String(selected.description || '').trim() || t('contribute.noAgentDesc')}
-            stats={[
-              [t('contribute.col.runtime'), selected.runtime ? runtimeLabel(selected.runtime) : '—'],
-              [t('contribute.col.cost'), credits != null ? t('contribute.creditsN', { n: credits }) : '—'],
-              [t('contribute.col.popularity'), selectedRow && callCount(selectedRow) > 0 ? t('contribute.hiresN', { n: callCount(selectedRow) }) : t('contribute.newListing')],
-            ]}
-            onClose={() => setSelected(null)}
-            closeLabel={t('circles.inviteClose')}
-            footer={(
-              <>
-                <button
-                  type="button"
-                  onClick={() => openAgent(selectedRow || selected)}
-                  disabled={!!busy || isSelfMachine(selectedRow) || selectedRow?.online === false}
-                  title={isSelfMachine(selectedRow) ? t('contribute.hireSelf') : undefined}
-                  className="tb-press flex-1 text-xs font-medium px-3.5 py-2 rounded-lg bg-blue-600 text-white shadow-sm shadow-blue-600/25 hover:bg-blue-500 disabled:opacity-50"
-                >
-                  {isSelfMachine(selectedRow)
-                    ? t('contribute.hireSelf')
-                    : selectedRow?.online === false ? t('contribute.offlineNow')
-                      : (busy === 'open' ? t('contribute.hiring') : t('contribute.hireBtn'))}
-                </button>
-                {selectedRecent && (
-                  <button
-                    type="button"
-                    onClick={forgetSelected}
-                    disabled={!!busy}
-                    className="text-xs px-3.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50"
-                  >
-                    {busy === 'forget' ? t('contribute.unhiring') : t('contribute.unhireBtn')}
-                  </button>
-                )}
-              </>
-            )}
-          >
-            <InspectorSection title={t('contribute.hireHowTitle')}>
-              <ol className="space-y-2.5">
-                {[t('contribute.step1'), t('contribute.step2'), t('contribute.step3')].map((txt, i) => (
-                  <li key={i} className="flex gap-2.5">
-                    <span className="w-5 h-5 rounded-full bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-300 text-[10px] font-semibold flex items-center justify-center shrink-0">{i + 1}</span>
-                    <span className="text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-300 pt-0.5">{txt}</span>
-                  </li>
-                ))}
-              </ol>
-            </InspectorSection>
-            <CommunityApiExample
-              assistantId={selected.id}
-              owner={selected.owner_nickname}
-              t={t}
-            />
-            <InspectorSection title={t('contribute.safetyTitle')}>
-              <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">🔒 {t('contribute.hireHint')}</p>
-            </InspectorSection>
-          </LibraryInspector>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** 社区智能体的调用示例。harness 用 community:<id>@<用户名>，云端自动选设备；不用先做什么，直接调 */
-function CommunityApiExample({ assistantId, owner, t }) {
-  const [copied, setCopied] = useState(false);
-  // 本机网关的调用钥匙，不是网关应用的 Key
-  const [apiKey, setApiKey] = useState('');
-  useEffect(() => {
-    let cancelled = false;
-    window.electronAPI?.agent?.httpKey?.()
-      .then((r) => { if (!cancelled && r?.api_key) setApiKey(r.api_key); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
-  const aid = String(assistantId || '').trim();
-  if (!aid) return null;
-  const who = String(owner || '').trim().replace(/@/g, '');
-  const harnessId = who ? `community:${aid}@${who}` : `community:${aid}`;
-  const origin = resolveLocalGatewayBase().replace(/\/v1\/?$/, '');
-  const body = JSON.stringify({
-    input: '请按你的职责完成这个任务',
-    stream: true,
-    metadata: { harness_id: harnessId },
-  });
-  const bearer = apiKey || '<API Key>';
-  const curl = `curl ${origin}/v1/agent/responses \\\n  -H "Authorization: Bearer ${bearer}" \\\n  -H "content-type: application/json" \\\n  -d '${body.replace(/'/g, `'\\''`)}'`;
-  return (
-    <InspectorSection title={t('contribute.apiExampleTitle')}>
-      <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400 mb-2">
-        {t('contribute.apiExampleHint')}
-      </p>
-      <div className="border border-zinc-200 dark:border-zinc-700 rounded-lg overflow-hidden">
-        <div className="flex items-center bg-zinc-50 dark:bg-zinc-800/60 border-b border-zinc-200 dark:border-zinc-700 px-2.5 py-1.5">
-          <span className="text-[10px] font-medium text-zinc-500 truncate">POST /v1/agent/responses</span>
-          <div className="flex-1" />
-          <button
-            type="button"
-            onClick={() => { copyText(curl); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
-            className="text-[10px] px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-600 text-zinc-500 shrink-0"
-          >
-            {copied ? t('gateway.common.copied') : t('gateway.common.copy')}
-          </button>
-        </div>
-        <pre className="px-2.5 py-2 text-[10px] font-mono leading-relaxed text-zinc-700 dark:text-zinc-300 overflow-x-auto whitespace-pre-wrap break-all">{curl}</pre>
-      </div>
-    </InspectorSection>
-  );
-}
-
 /** 已进行时长：m:ss，超过一小时再带上小时。 */
 function fmtTaskElapsed(ms) {
   const sec = Math.max(0, Math.floor(Number(ms) / 1000));
@@ -2016,21 +1316,19 @@ export default function Contribute() {
   const [summary,     setSummary]     = useState(null);
   const [logs,        setLogs]        = useState([]);
   const [agentError,  setAgentError]  = useState('');
-  const [agentsRefreshKey, setAgentsRefreshKey] = useState(0);
   const logRef = useRef(null);
   const location = useLocation();
+  const navigate = useNavigate();
   const pageActive = location.pathname === '/contribute';
   const [tab, setTab] = useState(() => {
     try {
       const v = localStorage.getItem('tokenbank.trade.tab') || DEFAULT_TRADE_TAB;
-      const ok = ['hire', 'supply', 'earnings'];
+      const ok = ['supply', 'earnings'];
       return ok.includes(v) ? v : DEFAULT_TRADE_TAB;
     } catch { return DEFAULT_TRADE_TAB; }
   });
   // 圈子 = 交易范围：共享给市场筛选、上架范围、圈子管理
   const [myCircles, setMyCircles] = useState(null);
-  const [scope, setScope] = useState('all');
-  const [focusAgent, setFocusAgent] = useState(null);
   const [circlesView, setCirclesView] = useState('mine');
   const [circleResult, setCircleResult] = useState(null);
   const [liveTaskCount, setLiveTaskCount] = useState(0);
@@ -2057,12 +1355,21 @@ export default function Contribute() {
   useEffect(() => {
     if (location.pathname !== '/contribute') return;
     const st = location.state || {};
+    // 原来的市场页已取消：找智能体去网关，并直接打开市场
+    if (st.focusAgent || st.agentQuery || st.tradeTab === 'hire' || st.tradeTab === 'network') {
+      navigate('/gateway', {
+        replace: true,
+        state: {
+          gatewayTab: 'community',
+          communityMarket: true,
+          focusAgent: st.focusAgent || '',
+          agentQuery: st.agentQuery || '',
+        },
+      });
+      return;
+    }
     if (st.tradeTab === 'circles') setCirclesOpen(true);
-    else if (st.tradeTab === 'network') changeTab('hire');   // 共享网络已并入「买」
     else if (st.tradeTab) changeTab(st.tradeTab);
-    if (st.scope != null) setScope(st.scope);
-    if (st.focusAgent) setFocusAgent({ id: st.focusAgent, at: Date.now() });
-    if (st.agentQuery) setFocusAgent({ query: st.agentQuery, at: Date.now() });
     if (st.circlesView) setCirclesView(st.circlesView);
     if (st.circleResult) setCircleResult({ ...st.circleResult, at: Date.now() });
     if (st.circlesChanged) setCirclesChanged(st.circlesChanged);
@@ -2071,11 +1378,6 @@ export default function Contribute() {
   function changeTab(id) {
     setTab(id);
     try { localStorage.setItem('tokenbank.trade.tab', id); } catch { /* ignore */ }
-  }
-
-  /** 触发社区智能体列表刷新（保存/停止后） */
-  function bumpAgentsRefresh() {
-    setAgentsRefreshKey((k) => k + 1);
   }
 
   useEffect(() => {
@@ -2177,8 +1479,6 @@ export default function Contribute() {
     try {
       await stopAgent();
       setRunning(false);
-      // 停止后刷新社区智能体（本机名片应尽快消失）
-      bumpAgentsRefresh();
     } catch (e) {
       setAgentError(e.message || String(e));
     }
@@ -2191,7 +1491,6 @@ export default function Contribute() {
   }, [tab, latestSettlement, earnSeen, markEarnSeen]);
 
   const TABS = [
-    { id: 'hire', label: t('contribute.tab.buy') },
     { id: 'supply', label: t('contribute.tab.sell'), count: liveTaskCount || null },
     { id: 'earnings', label: t('contribute.tab.money'), count: newSettlements || null },
   ];
@@ -2226,18 +1525,7 @@ export default function Contribute() {
       </header>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
-        {/* 三个页签常驻挂载：切换不丢未保存的上架配置 */}
-        <div className={tab === 'hire' ? '' : 'hidden'}>
-          <CommunityAgentsCard
-            refreshKey={agentsRefreshKey}
-            circles={myCircles || []}
-            scope={scope}
-            onScopeChange={setScope}
-            focusAgent={focusAgent}
-          />
-          <CommunityModelsCard />
-        </div>
-
+        {/* 页签常驻挂载：切换不丢未保存的上架配置 */}
         <div className={tab === 'supply' ? 'space-y-2' : 'hidden'}>
           <LiveRentals pageActive={pageActive && tab === 'supply'} onCount={setLiveTaskCount} refreshKey={tasksRefreshKey} />
           <ContributionConfigCard
@@ -2245,7 +1533,6 @@ export default function Contribute() {
             onStop={handleStop}
             running={running}
             agentError={agentError}
-            onAgentsRefresh={bumpAgentsRefresh}
             onRefreshLive={refreshLive}
             circles={myCircles}
             onManageCircles={() => setCirclesOpen(true)}

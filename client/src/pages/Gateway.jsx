@@ -13,7 +13,7 @@ import { APP_ICONS, isAppIcon, appIconSvg } from '../lib/appIcons';
 import { useLang } from '../store/lang';
 import Loops from './Loops';
 import { isNativeApp } from '../platform/native';
-import { AgentsSubTabs, AgentRoutesPanel, SubTabBar, MAIN_BUTTON_CLASS, requestNewPro, useAgentRouteCount } from '../components/GatewayAgents';
+import { AgentsSubTabs, AgentRoutesPanel, SubTabBar, MAIN_BUTTON_CLASS, requestNewPro, focusCommunityAgent, useAgentRouteCount } from '../components/GatewayAgents';
 import { useAuth } from '../store/index';
 import RouteSelect, { tierOptgroups, usableSceneRoutes, formatModelDropdownLabel } from '../components/RouteSelect';
 import {
@@ -4968,9 +4968,14 @@ export default function Gateway() {
       if (gwLocation.state.createLoop) return;
     } else if (want === 'routes') setMainTab(1);
     else if (want === 'apps') setMainTab(0);
-    else if (want === 'pro' || want === 'ext') {
+    else if (want === 'pro' || want === 'ext' || want === 'community') {
       // 资产页「去网关运行」：切到专业智能体并打开新建弹窗，选好那个模板
       if (want === 'pro' && gwLocation.state?.newPro !== undefined) requestNewPro(gwLocation.state.newPro);
+      // 圈子、网络里「去看看」：切到社区智能体，并展开或搜索那一条
+      if (want === 'community') {
+        const st = gwLocation.state || {};
+        if (st.focusAgent || st.agentQuery || st.communityMarket) focusCommunityAgent(st.focusAgent, st.agentQuery, true);
+      }
       setGwTab(want);
     }
     gwNavigate(gwLocation.pathname, { replace: true, state: null });

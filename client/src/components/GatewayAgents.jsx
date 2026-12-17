@@ -12,6 +12,7 @@ import { useMeshDevices, devicesHaving, remoteOnly } from '../api/meshDevices';
 import DeviceChips from './DeviceChips';
 import { getAgentStatus } from '../api/agentControl';
 import { backendLocation } from '../platform/native';
+import { listCommunityAgents, listPublicCommunityAgents } from '../api/client';
 
 const agentApi = () => window.electronAPI?.agent || {};
 
@@ -950,7 +951,7 @@ export function ProfessionalAgents() {
   );
 }
 
-/** 下划线式标签栏：网关页「智能体」三个分组和「路由」里两个分组共用 */
+/** 下划线式标签栏：网关页「智能体」分组和「路由」里两个分组共用 */
 export function SubTabBar({ items, value, onChange }) {
   return (
     <div role="tablist" className="flex gap-1 px-2.5 pt-2.5 border-b border-zinc-100 dark:border-white/[0.06] overflow-x-auto">
@@ -971,7 +972,7 @@ export function SubTabBar({ items, value, onChange }) {
 export const MAIN_BUTTON_CLASS = BTN_MAIN;
 export { Toolbar as GatewayToolbar, BTN as ROW_BUTTON_CLASS };
 
-/** 「智能体」标签里的三个分组：一次只看一组，页面不会太长 */
+/** 「智能体」标签里的分组：一次只看一组，页面不会太长 */
 export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoops, modelRoutes = 0 }) {
   const { t } = useLang();
   const location = useLocation();
@@ -981,6 +982,7 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoop
   // 通用智能体的行 id、未归档例程数。null 表示还没拉到。
   const [appsIds, setAppsIds] = useState(null);
   const [loopsN, setLoopsN] = useState(null);
+  const [communityN, setCommunityN] = useState(0);
   const { mesh, showDev } = useDeviceColumn();
   const agentRoutes = useAgentRouteCount();
   const onGateway = location.pathname === '/gateway';
@@ -999,6 +1001,16 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoop
       setLocal({ pro: [...pros], broken: blockedIds.size, ext: ext.map(a => a.id), pending: ext.filter(a => a.status === 'pending').length });
     });
     return undefined;
+  }, [tab, onGateway]);
+  useEffect(() => {
+    if (!onGateway) return undefined;
+    let alive = true;
+    // 标签上的数字跟默认列表一致：最近用过的，不是整个市场
+    Promise.resolve(agentApi().listRecentCommunity?.()).then((r) => {
+      if (!alive) return;
+      setCommunityN((r?.agents || []).length);
+    }).catch(() => {});
+    return () => { alive = false; };
   }, [tab, onGateway]);
   useEffect(() => {
     if (!onGateway) return undefined;
@@ -1035,6 +1047,7 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoop
     { id: 'apps', label: t('gw2.generic.count', { n: appsN }), hint: t('gw2.generic.hint') },
     { id: 'pro', label: t('gw2.sub.pro', { n: proN }), badge: local?.broken ? t('gw2.pro.broken', { n: local.broken }) : '', tone: 'red' },
     { id: 'ext', label: t('gw2.sub.ext', { n: extN }), badge: local?.pending ? t('gw2.ext.pendingN', { n: local.pending }) : '', tone: 'amber' },
+    { id: 'community', label: t('gw2.sub.community', { n: communityN }) },
     // 桌面端的路由与例程并排靠右，手机从工作台进入例程。路由数 = 模型路由 + 智能体路由。例程不含已归档。
     { id: 'routes', label: t('gw2.tab.routesCount', { n: routeN }), right: true },
     ...(renderLoops ? [{ id: 'loops', label: t('loops.titleCount', { n: loopsN || 0 }) }] : []),
@@ -1049,6 +1062,7 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoop
       )}
       {tab === 'pro' && <div className="pt-1"><ProfessionalAgents /></div>}
       {tab === 'ext' && <div className="pt-1"><ExternalAgents /></div>}
+      {tab === 'community' && <div className="pt-1"><CommunityAgents /></div>}
       {tab === 'routes' && renderRoutes && renderRoutes()}
       {tab === 'loops' && renderLoops?.()}
     </div>
@@ -1459,6 +1473,309 @@ export function ExternalAgents() {
             {t('gw2.pro.tryPlay')}
           </button>
           <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target } } }); }}>{t('loops.createFromAgent')}</button>
+          <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
+            onClick={() => { setApiFor(tryMenu.id); setTryMenu(null); }}>
+            {t('gw2.pro.tryApi')}
+          </button>
+        </div>
+      )}
+      {tasksFor && <TodayTaskList agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
+    </section>
+  );
+}
+
+/** 名片上的名字和出租人。展示名里的「昵称的」前缀拆开，和 community:<id>@用户名 同一套。 */
+function communityOwnerName(a) {
+  let owner = String(a?.owner_nickname || '').trim();
+  const raw = String(a?.display_name || a?.name || '').trim();
+  let name = raw;
+  if (owner) {
+    const prefix = `${owner}的`;
+    if (name.startsWith(prefix)) name = name.slice(prefix.length).trim();
+  } else {
+    const m = raw.match(/^(.+?)的(.+)$/);
+    if (m && m[2]) {
+      owner = m[1].trim();
+      name = m[2].trim();
+    }
+  }
+  name = name || String(a?.name || '').trim() || a?.id || '';
+  return { name, owner: owner.replace(/@/g, '') };
+}
+
+function communityHarness(a) {
+  const { owner } = communityOwnerName(a);
+  return owner ? `community:${a.id}@${owner}` : `community:${a.id}`;
+}
+
+// 从圈子等页面跳来时，先记下要展开的那一条（或搜索词）。这类跳转直接打开市场，否则默认只看最近用过的
+let pendingCommunityId = '';
+let pendingCommunityQuery = '';
+let pendingCommunityMarket = false;
+export function focusCommunityAgent(id, query, market) {
+  pendingCommunityId = String(id || '');
+  if (query) pendingCommunityQuery = String(query);
+  if (market || query || id) pendingCommunityMarket = true;
+  window.dispatchEvent(new Event('tb:community-focus'));
+}
+
+/** 自己这台机器上的名片不算社区智能体，本机的在专业智能体里用 */
+function isOwnCommunityCard(a) {
+  let mine = '';
+  try { mine = String(window.electronAPI?.app?.getDeviceId?.() || ''); } catch { mine = ''; }
+  const dev = String(a?.device_id || '');
+  return !!(mine && dev && mine === dev);
+}
+
+/** 在线名片和公开库合并，同一 id 只留一条 */
+async function loadCommunityCards() {
+  let list = [];
+  let credits = null;
+  try {
+    const r = await listCommunityAgents();
+    list = r.data?.agents || [];
+    if (r.data?.credits_per_task != null) credits = r.data.credits_per_task;
+  } catch { list = []; }
+  try {
+    const pub = await listPublicCommunityAgents();
+    const seen = new Set(list.map((a) => a?.id).filter(Boolean));
+    for (const a of pub.data?.agents || []) {
+      if (!a?.id || seen.has(a.id)) continue;
+      seen.add(a.id);
+      list.push(a);
+    }
+  } catch { /* 公开库失败时保留已经拿到的在线名片 */ }
+  return { list, credits };
+}
+
+/** 社区智能体：和专业、外部同一张表。点一行展开 harness_id，使用则去游乐场。 */
+export function CommunityAgents() {
+  const { t } = useLang();
+  const navigate = useNavigate();
+  const [agents, setAgents] = useState([]);
+  const [credits, setCredits] = useState(null);
+  const [stats, setStats] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState('');
+  const [query, setQuery] = useState('');
+  // 默认只看最近用过的；点「市场」才拉出全部名片
+  const [market, setMarket] = useState(false);
+  const [recent, setRecent] = useState([]);
+  const [apiFor, setApiFor] = useState('');
+  const [tasksFor, setTasksFor] = useState(null);
+  const [tryMenu, setTryMenu] = useState(null);
+  const { showDev, GRID } = useDeviceColumn();
+
+  const load = useCallback(() => {
+    setErr('');
+    if (pendingCommunityQuery) {
+      setQuery(pendingCommunityQuery);
+      pendingCommunityQuery = '';
+    }
+    if (pendingCommunityMarket) {
+      setMarket(true);
+      pendingCommunityMarket = false;
+    }
+    Promise.resolve(agentApi().listRecentCommunity?.()).then((r) => {
+      setRecent(r?.agents || []);
+    }).catch(() => setRecent([]));
+    loadCommunityCards().then(({ list, credits: cost }) => {
+      setAgents(list);
+      setCredits(cost);
+      const want = pendingCommunityId;
+      if (want) {
+        const hit = list.find((a) => a.id === want || communityHarness(a) === want);
+        if (hit) {
+          setApiFor(communityHarness(hit));
+          pendingCommunityId = '';
+        }
+      }
+    }).catch((e) => setErr(e?.message || String(e))).finally(() => setLoading(false));
+    Promise.resolve(agentApi().taskStats?.()).then((r) => {
+      if (r?.success) setStats(r.stats?.by_agent || {});
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    load();
+    const onFocus = () => load();
+    window.addEventListener('tb:community-focus', onFocus);
+    return () => window.removeEventListener('tb:community-focus', onFocus);
+  }, [load]);
+
+  useEffect(() => {
+    if (!tryMenu) return undefined;
+    const close = (e) => {
+      if (e.target?.closest?.('[data-try-menu]')) return;
+      setTryMenu(null);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') setTryMenu(null); };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [tryMenu]);
+
+  const openTryMenu = (e, harness, name) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setTryMenu((prev) => (prev?.id === harness ? null : {
+      id: harness,
+      name,
+      top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 160)),
+      right: Math.max(8, window.innerWidth - rect.right),
+    }));
+  };
+
+  const openPlayground = async (a) => {
+    const { name, owner } = communityOwnerName(a);
+    let agentId = communityHarness(a);
+    setTryMenu(null);
+    try {
+      const r = await window.electronAPI?.agent?.openCommunity?.({
+        assistant_id: a.id,
+        owner_nickname: owner,
+        display_name: name,
+        runtime: a.runtime,
+        description: a.description,
+      });
+      if (r && r.success === false) throw new Error(r.error || t('contribute.hireSelf'));
+      if (r?.agent?.id) agentId = r.agent.id;
+    } catch (e) {
+      setErr(e?.message || String(e));
+      return;
+    }
+    navigate('/debug', { state: { agentId } });
+  };
+
+  const q = query.trim().toLowerCase();
+  const marketRows = agents.filter((a) => {
+    if (isOwnCommunityCard(a)) return false;
+    if (!q) return true;
+    const { name, owner } = communityOwnerName(a);
+    return [name, owner, a.runtime, a.description].some((v) => String(v || '').toLowerCase().includes(q));
+  }).sort((x, y) => (Number(y.online !== false) - Number(x.online !== false)) || (Number(y.call_count) || 0) - (Number(x.call_count) || 0));
+  // 最近用过的顺序保持接口返回的先后。名片还在就补上在线和调用次数，不在就按离线显示
+  const recentRows = recent.map((h) => {
+    const aid = h.assistantId || h.assistant_id;
+    const owner = String(h.owner || h.owner_nickname || '').trim().toLowerCase();
+    const card = agents.find((a) => {
+      if (!aid || a.id !== aid) return false;
+      if (!owner) return true;
+      return communityOwnerName(a).owner.toLowerCase() === owner;
+    });
+    if (card) return isOwnCommunityCard(card) ? null : card;
+    return {
+      id: aid,
+      owner_nickname: h.owner || h.owner_nickname || '',
+      display_name: h.name || h.display_name || aid,
+      description: h.description || '',
+      runtime: h.runtimeAgentId || h.runtime || '',
+      online: false,
+    };
+  }).filter((a) => a && a.id);
+  const rows = market ? marketRows : recentRows;
+
+  const hint = market
+    ? (credits != null ? t('gw2.community.hintCost', { n: credits }) : t('gw2.community.hint'))
+    : t('gw2.community.recentHint');
+
+  return (
+    <section className="px-2.5 py-3 min-w-0">
+      <Toolbar
+        hint={hint}
+        main={market ? (
+          <button type="button" className={BTN} onClick={() => { setMarket(false); setQuery(''); }}>{t('gw2.community.recent')}</button>
+        ) : (
+          <button type="button" className={BTN_MAIN} onClick={() => setMarket(true)}>{t('gw2.community.market')}</button>
+        )}
+        right={market ? (
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('gw2.community.search')}
+            className="w-44 max-w-full text-xs px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100"
+          />
+        ) : null}
+      />
+      {err && <p className="m-0 mb-2 text-xs text-red-600 dark:text-red-400" role="alert">{err}</p>}
+      {loading && rows.length === 0 ? (
+        <div className="py-6 text-center text-xs text-zinc-400">{t('gw2.community.loading')}</div>
+      ) : rows.length === 0 ? (
+        <div className="py-6 text-center text-xs text-zinc-400">{!market ? t('gw2.community.recentEmpty') : (q ? t('gw2.community.none') : t('gw2.community.empty'))}</div>
+      ) : (
+        <div className={SHELL}>
+          <div className={`${HEAD} ${GRID}`}>
+            <span>{t('gw2.col.agent')}</span>
+            <span>{t('gw2.col.state')}</span>
+            {showDev && <span>{t('mesh.colDevice')}</span>}
+            <span>{t('gw2.col.today')}</span>
+            <span>{t('gw2.col.calls')}</span>
+            <span className="text-right">{t('gw2.col.actions')}</span>
+          </div>
+          {rows.map((a) => {
+            const { name, owner } = communityOwnerName(a);
+            const harness = communityHarness(a);
+            const offline = a.online === false;
+            const statKey = [harness, a.id, `community:${a.id}`].find((k) => stats[k]?.tasks) || harness;
+            const calls = Number(a.call_count) || 0;
+            const rate = Number(a.success_rate);
+            const rateLabel = a.success_rate != null && Number.isFinite(rate) ? t('contribute.successRate', { n: Math.round(rate * 100) }) : '';
+            return (
+              <React.Fragment key={`${a.worker_id || ''}:${communityHarness(a)}`}>
+                <div
+                  className={`${ROW} ${GRID} cursor-pointer`}
+                  onClick={() => setApiFor(apiFor === harness ? '' : harness)}
+                >
+                  <NameCell name={owner ? `${owner}/${name}` : name} meta={a.description || a.runtime || ''} />
+                  <span className="min-w-0">
+                    {offline ? <Status tone="off">{t('gw2.community.offline')}</Status> : <Status tone="ok">{t('gw2.community.online')}</Status>}
+                  </span>
+                  {showDev && <span className={`min-w-0 ${META}`}>{t('gw2.community.theirDevice')}</span>}
+                  <span className="min-w-0" onClick={(e) => e.stopPropagation()}>
+                    <TodayCell st={stats[statKey] || {}} onOpen={() => setTasksFor({ id: statKey, name })} t={t} />
+                  </span>
+                  <span className={`text-xs text-zinc-600 dark:text-zinc-300 min-w-0 truncate ${META}`}>
+                    {calls ? t('gw2.community.calls', { n: calls }) : '—'}
+                    {rateLabel ? ` · ${rateLabel}` : ''}
+                  </span>
+                  <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" data-try-menu className={BTN} disabled={offline} aria-expanded={tryMenu?.id === harness} onClick={(e) => openTryMenu(e, harness, name)}>
+                      {t('gw2.pro.try')}
+                    </button>
+                  </span>
+                </div>
+                {apiFor === harness && (
+                  <AgentApiInline
+                    harnessId={harness}
+                    note={t('gw2.community.note', { name, owner: owner || t('gw2.community.ownerUnknown') })}
+                    hint={t('gw2.api.hintCommunity')}
+                    t={t}
+                  />
+                )}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      )}
+      {tryMenu && (
+        <div
+          data-try-menu
+          className="fixed z-50 min-w-[11rem] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 shadow-lg py-1 text-xs"
+          style={{ top: tryMenu.top, right: tryMenu.right }}
+        >
+          <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
+            onClick={() => {
+              const a = rows.find((x) => communityHarness(x) === tryMenu.id);
+              if (a) openPlayground(a);
+            }}>
+            {t('gw2.pro.tryPlay')}
+          </button>
+          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700"
+            onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target } } }); }}>
+            {t('loops.createFromAgent')}
+          </button>
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
             onClick={() => { setApiFor(tryMenu.id); setTryMenu(null); }}>
             {t('gw2.pro.tryApi')}

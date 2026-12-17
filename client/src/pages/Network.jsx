@@ -317,7 +317,7 @@ export default function Network({ embedded = false }) {
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('network.subtitle')}</p>
           </div>
           <div className="electron-no-drag relative z-50 flex items-center gap-2">
-            <button type="button" onClick={() => navigate('/contribute', { state: { tradeTab: 'hire' } })}
+            <button type="button" onClick={() => navigate('/gateway', { state: { gatewayTab: 'community', communityMarket: true } })}
               className="text-xs px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white/70 dark:bg-zinc-900/40 text-zinc-700 dark:text-zinc-200 hover:bg-white dark:hover:bg-zinc-800">
               {t('network.goHire')}
             </button>
@@ -430,7 +430,7 @@ export default function Network({ embedded = false }) {
                       {t('network.agentProviders', { n: g.providers })} · {t('network.hiredCount', { n: g.call_count })}
                     </TruncTip>
                     <button type="button"
-                      onClick={() => navigate('/contribute', { state: { tradeTab: 'hire', scope: 'all', agentQuery: g.name } })}
+                      onClick={() => navigate('/gateway', { state: { gatewayTab: 'community', communityMarket: true, agentQuery: g.name } })}
                       className="tb-press shrink-0 whitespace-nowrap text-[11px] px-2 py-0.5 rounded-md bg-blue-600 text-white hover:bg-blue-500">
                       {t('network.viewInMarket')}
                     </button>

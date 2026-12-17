@@ -296,7 +296,7 @@ export default function CircleDetail({ routeParams }) {
                   <span className="hidden md:block text-[11px] text-zinc-500 dark:text-zinc-400 truncate">{a.runtime || '—'}</span>
                   <div className="flex justify-end">
                     <button type="button"
-                      onClick={() => navigate('/contribute', { state: { tradeTab: 'hire', scope: id, focusAgent: a.id } })}
+                      onClick={() => navigate('/gateway', { state: { gatewayTab: 'community', communityMarket: true, focusAgent: a.id } })}
                       className="tb-press whitespace-nowrap text-[11px] px-2.5 py-1 rounded-lg bg-blue-600 text-white hover:bg-blue-500">
                       {t('network.viewInMarket')}
                     </button>
