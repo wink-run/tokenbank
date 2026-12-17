@@ -162,6 +162,12 @@ export default function SelfDeviceSettings({ reloadToken = 0 }) {
   };
 
   if (!s) return null;
+  if (typeof s.enabled !== 'boolean' || (!s.enabled && typeof s.can_enable !== 'boolean')) {
+    return <div role="alert" className="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
+      <span>{t('mesh.settings.unavailable')}</span>
+      <button type="button" onClick={load} className="shrink-0 min-h-11 px-2 text-blue-500">{t('reliability.retry')}</button>
+    </div>;
+  }
   if (!s.enabled) {
     return (
       <div className="flex flex-wrap items-center gap-2">

@@ -1,9 +1,10 @@
+import { usePageActive } from '../hooks/usePageActivity';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getConfig } from '../api/adapter';
 import { loadUserAccounts, saveUserAccounts } from '../api/userAccounts';
 import { getInventoryStats } from '../api/client';
 import { formatDeviceTitle } from '../lib/device-display';
-import { formatServerTime } from '../lib/datetime';
+import CreditAccount from './CreditAccount';
 import { collectDeviceAccounts, dedupeDeviceAccounts } from '../lib/accountsSummary';
 import { useLang } from '../store/lang';
 import { useCurrency } from '../store/currency';
@@ -65,7 +66,7 @@ function DeviceTag({ labels, label }) {
   if (!text) return null;
   return (
     <span
-      className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 shrink-0 truncate max-w-[160px]"
+      className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 order-last sm:order-none basis-full sm:basis-auto break-all sm:max-w-[44%] text-xs"
       title={text}
     >
       {text}
@@ -74,25 +75,22 @@ function DeviceTag({ labels, label }) {
 }
 
 /** 个人页：积分 / 订阅 / 按量付费 三类账户
- * @param {'full'|'billing'} scope — billing 仅订阅+按量（供给页未登录可用）
+ * @param {'full'|'billing'|'overview'} scope — billing 仅订阅+按量（供给页未登录可用）
  */
 export default function UserAccountsPanel({
   user,
   scope = 'full',
-  txs = [],
-  creditsOpen,
-  onCreditsToggle,
-  onRefreshUser,
   onAccountsChanged,
   onInstanceAdded,
-  CheckinCard,
-  SpinCard,
-  purchaseForm,
   initialTab = 'p2p',
 }) {
   const { t } = useLang();
   const { fmtCost } = useCurrency();
   const billingOnly = scope === 'billing';
+  const overview = scope === 'overview';
+  const active = usePageActive();
+  const [inventoryError, setInventoryError] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [tab, setTab] = useState(() => {
     if (billingOnly) return initialTab === 'payg' ? 'payg' : 'subscription';
     return initialTab;
@@ -192,15 +190,20 @@ export default function UserAccountsPanel({
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { load(); }, [load, user?.id]);
+  useEffect(() => { if (!overview) load(); }, [load, user?.id, overview]);
 
   // 个人页：拉各端心跳上报的 accounts_summary（无凭证，单向上报）
   useEffect(() => {
-    if (billingOnly || !user) return;
+    if (!active || billingOnly || !user) return;
+    let alive = true;
+    setInventoryError(false);
+    setLoading(true);
     getInventoryStats(1)
-      .then(r => setDeviceInv(r.data?.devices || []))
-      .catch(() => setDeviceInv([]));
-  }, [billingOnly, user]);
+      .then(r => { if (alive) setDeviceInv(r.data?.devices || []); })
+      .catch(() => { if (alive) setInventoryError(true); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [active, billingOnly, user?.id, retry]);
 
   const deviceAccounts = useMemo(
     () => dedupeDeviceAccounts(collectDeviceAccounts(deviceInv, formatDeviceTitle)),
@@ -222,16 +225,17 @@ export default function UserAccountsPanel({
 
   // 供给页从卡片跳转时切换 tab（如按量配置）
   useEffect(() => {
-    if (billingOnly && (initialTab === 'subscription' || initialTab === 'payg')) {
+    if ((overview && initialTab === 'p2p') || initialTab === 'subscription' || initialTab === 'payg') {
       setTab(initialTab);
     }
-  }, [billingOnly, initialTab]);
+  }, [billingOnly, overview, initialTab]);
 
   // 服务端下发新报价后自动刷新
   useEffect(() => {
+    if (overview) return;
     const unsub = window.electronAPI?.localConfig?.onBillingChanged?.(load);
     return () => unsub?.();
-  }, [load]);
+  }, [load, overview]);
 
   useEffect(() => () => {
     if (pricingSaveTimer.current) clearTimeout(pricingSaveTimer.current);
@@ -726,7 +730,7 @@ export default function UserAccountsPanel({
     // 供给源页：按订阅 / 按量分 tab 展示账户类型模板，不在此添加供给源
     ? [billingSubTab, billingPaygTab]
     : [
-        { id: 'p2p', label: t('accounts.tab.p2p'), sub: t('accounts.tab.p2pSub'), color: 'blue' },
+        { id: 'p2p', label: t('accounts.tab.p2p'), sub: Math.floor(user?.credits_balance ?? 0).toLocaleString() + ' ' + t('credits.unit'), color: 'blue' },
         { id: 'subscription', label: t('accounts.tab.subscription'), sub: t('accounts.count', { n: subscriptionTabCount }), color: 'amber' },
         { id: 'payg', label: t('accounts.tab.payg'), sub: t('accounts.count', { n: profilePaygCount }), color: 'emerald' },
       ];
@@ -737,7 +741,7 @@ export default function UserAccountsPanel({
       {tabs.length > 1 && (
         <div className="flex border-b border-zinc-100 dark:border-zinc-800">
           {tabs.map(tabItem => (
-            <button key={tabItem.id} type="button" onClick={() => setTab(tabItem.id)}
+            <button key={tabItem.id} type="button" aria-pressed={tab === tabItem.id} onClick={() => setTab(tabItem.id)}
               className={`flex-1 min-w-0 px-2 py-3 sm:px-4 text-left transition-colors ${
                 tab === tabItem.id
                   ? 'bg-zinc-50 dark:bg-zinc-800/80 border-b-2 border-zinc-900 dark:border-zinc-100'
@@ -750,59 +754,15 @@ export default function UserAccountsPanel({
         </div>
       )}
 
-      <div className="p-5 space-y-4">
+      {inventoryError && tab !== 'p2p' ? (
+        <div role="alert" className="tb-soft-card p-4 rounded-xl text-sm">
+          {t('dashboard.inventoryError')}
+          <button className="min-h-11 px-3 text-blue-500" onClick={() => setRetry(n => n + 1)}>{t('reliability.retry')}</button>
+        </div>
+      ) : <div className="p-3 sm:p-5 space-y-4">
         {msg && <p className="text-xs text-green-600 dark:text-green-400">{msg}</p>}
 
-        {/* ── 积分账户 P2P（仅完整个人页）── */}
-        {!billingOnly && tab === 'p2p' && (
-          <>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-2xl font-bold text-zinc-900 dark:text-zinc-100 tabular-nums">
-                  💎 {Math.floor(user?.credits_balance ?? 0).toLocaleString()}
-                </p>
-                <p className="text-xs text-gray-400 mt-1">
-                  {t('accounts.totalEarned')}{' '}
-                  <span className="text-green-600">+{Math.floor(user?.credits_earned ?? 0).toLocaleString()}</span>
-                  {' / '}
-                  <span className="text-red-500">-{Math.floor(user?.credits_spent ?? 0).toLocaleString()}</span>
-                </p>
-              </div>
-              <button type="button" onClick={onCreditsToggle}
-                className="text-xs text-gray-400 hover:text-gray-600">
-                {creditsOpen ? t('accounts.collapseDetail') : t('accounts.expandDetail')}
-              </button>
-            </div>
-
-            {creditsOpen && (
-              <div className="space-y-3 pt-2 border-t border-zinc-100 dark:border-zinc-800">
-                <h3 className="text-sm font-medium text-gray-600 dark:text-gray-300">{t('accounts.creditsLedger')}</h3>
-                {txs.length === 0 ? (
-                  <p className="text-sm text-gray-400">{t('accounts.noRecords')}</p>
-                ) : txs.slice(0, 10).map(tx => (
-                  <div key={tx.id} className="flex items-center justify-between text-sm">
-                    <div>
-                      <span className="text-gray-700 dark:text-gray-300">
-                        {t(`accounts.tx.${tx.type}`) !== `accounts.tx.${tx.type}` ? t(`accounts.tx.${tx.type}`) : tx.type}{tx.model_name ? ` · ${tx.model_name}` : ''}
-                      </span>
-                      <span className="text-xs text-gray-400 ml-2">{formatServerTime(tx.created_at)}</span>
-                    </div>
-                    <span className={`font-medium ${(tx.delta ?? 0) >= 0 ? 'text-green-600' : 'text-red-500'}`}>
-                      {(tx.delta ?? 0) >= 0 ? '+' : ''}{(tx.delta ?? 0).toFixed(1)}
-                    </span>
-                  </div>
-                ))}
-                {purchaseForm}
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-3 pt-2">
-              {CheckinCard && <CheckinCard onSuccess={onRefreshUser} />}
-              {SpinCard && <SpinCard onSuccess={onRefreshUser} />}
-            </div>
-            <p className="text-xs text-gray-400">{t('accounts.p2pHint')}</p>
-          </>
-        )}
+        {!billingOnly && tab === 'p2p' && <CreditAccount user={user} />}
 
         {/* ── 供给页：订阅类账户类型（APP + API 订阅）── */}
         {billingOnly && tab === 'subscription' && (
@@ -858,11 +818,11 @@ export default function UserAccountsPanel({
                 ) : (
                   <div className="space-y-2">
                     {profileAppSubs.map(s => (
-                      <div key={s.config_fp || s.id} className="flex items-center gap-3 px-4 py-3 tb-soft-tile rounded-xl">
+                      <div key={s.config_fp || s.id} className="flex flex-wrap items-center gap-2 px-3 py-3 tb-soft-tile rounded-xl">
                         <ServiceIcon id={s.source_id} name={s.name || s.app_name} icon={s.app_icon} />
                         <div className="min-w-0 flex-1">
                           <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200 truncate">{s.name || s.app_name}</div>
-                          <div className="text-xs text-zinc-500 truncate">
+                          <div className="text-xs text-zinc-500 break-words">
                             {s.plan_label || s.plan_id}
                             {s.monthly_usd != null ? ` · ${fmtCost(s.monthly_usd)}${t('accounts.perMonth')}` : ''}
                           </div>
@@ -872,11 +832,11 @@ export default function UserAccountsPanel({
                       </div>
                     ))}
                     {profileDirectSubs.map(d => (
-                      <div key={d.config_fp || d.agent_id} className="flex items-center gap-3 px-4 py-3 tb-soft-tile rounded-xl">
+                      <div key={d.config_fp || d.agent_id} className="flex flex-wrap items-center gap-2 px-3 py-3 tb-soft-tile rounded-xl">
                         <ServiceIcon id={d.source_id || d.agent_id} name={d.name} />
                         <div className="min-w-0 flex-1">
                           <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200 truncate">{d.name || d.agent_id}</div>
-                          <div className="text-xs text-zinc-500 truncate">{t('accounts.directAppSub')}</div>
+                          <div className="text-xs text-zinc-500 break-words">{t('accounts.directAppSub')}</div>
                         </div>
                         <DeviceTag labels={d.device_labels} label={d.device_label} />
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/40 text-rose-600 dark:text-rose-300 shrink-0">{t('accounts.directAppSub')}</span>
@@ -892,11 +852,11 @@ export default function UserAccountsPanel({
                 ) : (
                   <div className="space-y-2">
                     {profileApiSubs.map(s => (
-                      <div key={s.config_fp || s.id} className="flex items-center gap-3 px-4 py-3 tb-soft-tile rounded-xl">
+                      <div key={s.config_fp || s.id} className="flex flex-wrap items-center gap-2 px-3 py-3 tb-soft-tile rounded-xl">
                         <ServiceIcon id={s.source_id} name={s.name || s.app_name} icon={s.app_icon} />
                         <div className="min-w-0 flex-1">
                           <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200 truncate">{s.name || s.app_name}</div>
-                          <div className="text-xs text-zinc-500 truncate">
+                          <div className="text-xs text-zinc-500 break-words">
                             {s.plan_label || s.plan_id}
                             {s.monthly_usd != null ? ` · ${fmtCost(s.monthly_usd)}${t('accounts.perMonth')}` : ''}
                           </div>
@@ -924,9 +884,9 @@ export default function UserAccountsPanel({
               ) : (
                 <div className="space-y-2">
                   {deviceAccounts.payg.map(p => (
-                    <div key={p.config_fp || `${p.provider_id}-${p.id}`} className="flex items-center gap-3 px-4 py-3 tb-soft-tile rounded-xl">
+                    <div key={p.config_fp || `${p.provider_id}-${p.id}`} className="flex flex-wrap items-center gap-2 px-3 py-3 tb-soft-tile rounded-xl">
                       <ServiceIcon id={p.provider_id} name={p.label || p.name} icon={p.icon} />
-                      <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200 flex-1 min-w-0 truncate">{p.label || p.name}</span>
+                      <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200 flex-1 min-w-0 break-words">{p.label || p.name}</span>
                       <span className="text-xs text-zinc-400 shrink-0 tabular-nums">{t('accounts.modelsCount', { n: p.models_count ?? 0 })}</span>
                       <DeviceTag labels={p.device_labels} label={p.device_label} />
                     </div>
@@ -937,7 +897,7 @@ export default function UserAccountsPanel({
           )
         )}
 
-      </div>
+      </div>}
     </section>
   );
 }

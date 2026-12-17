@@ -71,6 +71,14 @@ const electronAdapter = {
   config: {
     read:  ()    => window.electronAPI.config.read(),
     write: (cfg) => window.electronAPI.config.write(cfg),
+    async merge(patch) {
+      const api = window.electronAPI.config;
+      if (api.merge) return api.merge(patch);
+      // A renderer update may precede a desktop relaunch.
+      const cfg = await api.read();
+      if (!cfg) throw new Error('Configuration unavailable');
+      return api.write({ ...cfg, ...patch });
+    },
     scan:  ()    => window.electronAPI.config.scan(),
     importKeys: () => window.electronAPI.config.importKeys(),
   },
@@ -112,6 +120,7 @@ const httpAdapter = {
   },
   config: {
     read:  ()    => rpc('config:read', [], () => adminFetch('/api/config')),
+    merge: (patch) => httpAdapter.config.write(patch),
     // 网页版调用方会只传要改的字段：合并写
     write: (cfg) => rpc('config:merge', [cfg], () => adminFetch('/api/config', { method: 'POST', body: JSON.stringify(cfg) })),
     scan:  ()    => Promise.resolve([]), // no HTTP equivalent — server-side scan not available remotely

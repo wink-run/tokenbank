@@ -220,9 +220,9 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
   return (
     <div className="space-y-2 min-w-0">
     {/* 窄屏改成上下排：横排时本机卡片和连接标签会把右边挤成一字宽 */}
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch sm:gap-0 min-w-0">
+    <div className="flex flex-col gap-3 lg:flex-row lg:items-stretch lg:gap-0 min-w-0">
       {/* 这台电脑 */}
-      <div className="w-full sm:w-72 min-w-0 sm:shrink-0 sm:flex sm:items-center sm:min-h-[112px]">
+      <div className="w-full lg:w-72 min-w-0 lg:shrink-0 lg:flex lg:items-center lg:min-h-[112px]">
         <div className="w-full">{renderSelf?.(selfAcc || null, {
           serving,
           ip: self?.ip || '',
@@ -232,11 +232,11 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
         })}</div>
       </div>
       {shown.length === 0 ? (
-        <div className="flex items-center sm:pl-4 text-xs text-zinc-400 dark:text-zinc-500">{t('profile.conn.empty')}</div>
+        <div className="flex items-center lg:pl-4 text-xs text-zinc-400 dark:text-zinc-500">{t('profile.conn.empty')}</div>
       ) : (
         <>
           {/* 从这台电脑散开的线，窄屏不画 */}
-          <svg className="hidden sm:block shrink-0" width={LINK_W} height={H} viewBox={`0 0 ${LINK_W} ${H}`} aria-hidden>
+          <svg className="hidden lg:block shrink-0" width={LINK_W} height={H} viewBox={`0 0 ${LINK_W} ${H}`} aria-hidden>
             {shown.map((r, i) => {
               const y = i * ROW + ROW / 2;
               const tone = TONE[toneOf(kindOf(r))];
@@ -244,29 +244,29 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
             })}
           </svg>
           {/* 每台设备：窄屏先写怎么连的，再放整宽卡片 */}
-          <div className="flex-1 min-w-0 flex flex-col gap-3 sm:block sm:pl-0">
+          <div className="flex-1 min-w-0 flex flex-col gap-3 lg:block lg:pl-0">
             {shown.map((r) => {
               const k = kindOf(r);
               const tone = TONE[toneOf(k)];
               const canWhy = k === 'notConnected' || k === 'offline' || k === 'meshOff' || k === 'starting';
               return (
-                <div key={r.key} className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-0 sm:h-[112px]">
+                <div key={r.key} className="flex flex-col gap-1 min-w-0 lg:flex-row lg:items-center lg:gap-0 lg:h-[112px]">
                   {/* 宽屏标签列定宽，右边卡片才对齐 */}
-                  <span className="flex items-center max-w-full sm:shrink-0 sm:w-48">
-                    <span className={`hidden sm:block flex-1 border-t-[1.6px] ${tone.bar}`} aria-hidden />
+                  <span className="flex items-center max-w-full lg:shrink-0 lg:w-48">
+                    <span className={`hidden lg:block flex-1 border-t-[1.6px] ${tone.bar}`} aria-hidden />
                     {canWhy ? (
                       <button type="button" onClick={() => setWhy(why === r.key ? '' : r.key)} aria-expanded={why === r.key}
                         title={t('profile.conn.whyTitle')}
-                        className={`min-w-0 max-w-full sm:shrink-0 truncate text-[11px] whitespace-nowrap px-2.5 py-0.5 rounded-full border ${tone.pill} hover:brightness-95`}>
+                        className={`min-w-0 max-w-full lg:shrink-0 truncate text-[11px] whitespace-nowrap px-2.5 py-0.5 rounded-full border ${tone.pill} hover:brightness-95`}>
                         {label(r, k)} <span className="opacity-60">?</span>
                       </button>
                     ) : (
-                      <span className={`min-w-0 max-w-full sm:shrink-0 truncate text-[11px] whitespace-nowrap px-2.5 py-0.5 rounded-full border ${tone.pill}`}>{label(r, k)}</span>
+                      <span className={`min-w-0 max-w-full lg:shrink-0 truncate text-[11px] whitespace-nowrap px-2.5 py-0.5 rounded-full border ${tone.pill}`}>{label(r, k)}</span>
                     )}
-                    <span className={`hidden sm:block flex-1 border-t-[1.6px] ${tone.bar}`} aria-hidden />
+                    <span className={`hidden lg:block flex-1 border-t-[1.6px] ${tone.bar}`} aria-hidden />
                   </span>
-                  <span className={`hidden sm:block w-4 shrink-0 border-t-[1.6px] ${tone.bar}`} aria-hidden />
-                  <div className="w-full min-w-0 sm:flex-1 sm:ml-0">{renderCard?.({ ...r, kind: k })}</div>
+                  <span className={`hidden lg:block w-4 shrink-0 border-t-[1.6px] ${tone.bar}`} aria-hidden />
+                  <div className="w-full min-w-0 lg:flex-1 lg:ml-0">{renderCard?.({ ...r, kind: k })}</div>
                 </div>
               );
             })}

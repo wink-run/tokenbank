@@ -1,3 +1,7 @@
+import { GatewayHeader } from '../components/GatewayService';
+import { SubTabBar } from '../components/GatewayAgents';
+import { ModelRoutesPanel } from './Gateway';
+import { useDisplayPolling } from '../hooks/usePageActivity';
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -54,7 +58,7 @@ function modelListed(model, names, lower) {
 /** 一步或一条 route_id 是否落到这个供给源。钉了其它源时，不因模型重名算进来。 */
 function stepUsesSource(st, ids, names, lower) {
   if (!st) return false;
-  if (st.provider && ids.has(st.provider)) return true;
+  if (st.provider) return ids.has(st.provider);
   const raw = String(st.model || st.label || '').trim();
   if (!raw) return false;
   if (modelListed(raw, names, lower)) return true;
@@ -3711,6 +3715,7 @@ export default function Providers() {
   const [directInstances, setDirectInstances] = useState([]);   // 直连源实例（仅统计的应用）
   const [directBilling, setDirectBilling] = useState({});        // 直连源计费（按 agent_id）
   const [accountsData, setAccountsData] = useState(null);        // 完整账户快照（统计视图用）
+  const [routeFocus, setRouteFocus] = useState(null);
   const [sourcesView, setSourcesView] = useState('model');       // 个人源视图：model | list（账户）
   const [sceneRoutes, setSceneRoutes] = useState([]);            // 用户调整过的模型降级链
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -4945,21 +4950,17 @@ export default function Providers() {
     try {
       const cfg = await getLocalConfig().get();
       const all = Array.isArray(cfg?.scene_routes) ? cfg.scene_routes : [];
-      // 早期误存的「只有本模型、不指定账户」不算调整，打开时清掉
-      const stale = all.filter(r => {
-        if (!r?.list_route || !r.id) return false;
-        const steps = Array.isArray(r.steps) ? r.steps : [];
-        const key = String(r.model_key || '').trim();
-        return steps.length === 1 && String(steps[0]?.model || '').trim() === key && !String(steps[0]?.provider || '').trim();
-      });
-      for (const r of stale) {
-        try { await getLocalConfig().deleteSceneRoute(r.id); } catch { /* ignore */ }
-      }
-      const drop = new Set(stale.map(r => r.id));
-      setSceneRoutes(drop.size ? all.filter(r => !drop.has(r.id)) : all);
+      // 只读刷新，不在轮询过程中删除配置。
+      setSceneRoutes(all);
     } catch { /* 配置还没就绪 */ }
   }, []);
-  useEffect(() => { loadSceneRoutes(); }, [loadSceneRoutes]);
+  useDisplayPolling(loadSceneRoutes, 60000);
+  useEffect(() => {
+    if (provLocation.pathname !== '/providers' || !provLocation.state?.modelRoutes) return;
+    setRouteFocus(null);
+    setSourcesView('routes');
+    navigate('/providers', { replace: true, state: null });
+  }, [provLocation, navigate]);
 
   // 和场景路由同一种步骤：每步一个模型，多个账户时才写 provider。
   // 不写 provider 时网关按订阅再按量自动换，也不会套进该模型自己的下一级链。
@@ -4994,19 +4995,19 @@ export default function Providers() {
         steps: clean,
         rules: null,
       });
-    } catch { /* 离线时保持界面 */ }
+    } catch (e) { alert(t('gateway.common.saveFailed', { msg: e.message })); }
     await loadSceneRoutes();
   }
 
   async function deleteListRoute(id) {
     if (!id) return;
-    try { await getLocalConfig().deleteSceneRoute(id); } catch { /* ignore */ }
+    try { await getLocalConfig().deleteSceneRoute(id); } catch { alert(t('gateway.common.deleteFailed')); }
     await loadSceneRoutes();
   }
 
   // 打开详情时加载「谁在用它」：场景路由（本地配置）+ 绑定模型的智能体（桌面版资源库）
   useEffect(() => {
-    if (!selectedSourceKey) return undefined;
+    if (!selectedSourceKey || sourcesView !== 'list') return undefined;
     let alive = true;
     (async () => {
       let routes = [];
@@ -5039,7 +5040,15 @@ export default function Providers() {
       if (alive) setDependents({ routes, assistants, apps });
     })();
     return () => { alive = false; };
-  }, [selectedSourceKey]);
+  }, [selectedSourceKey, sourcesView]);
+
+  useEffect(() => {
+    if (provLocation.pathname !== '/providers' || !provLocation.state?.showAccounts) return;
+    setSourcesView('list');
+    setPersonalFilter('all');
+    setSelectedSourceKey(null);
+    navigate('/providers', { replace: true, state: null });
+  }, [provLocation, navigate]);
 
   // 从交易页「可以租的模型」跳来：切到账户列表并选中社区
   useEffect(() => {
@@ -5288,7 +5297,7 @@ export default function Providers() {
           <div className="flex flex-wrap gap-1.5">
             {routes.map(r => (
               <button key={`r-${r.id || r.model_key}`} type="button"
-                onClick={() => navigate('/gateway', { state: { gatewayTab: 'routes' } })}
+                onClick={() => { setRouteFocus(r); setSourcesView(r.list_route ? 'model' : 'routes'); }}
                 title={t('providers.link.routeHint')}
                 className="text-[11px] px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:underline">
                 {t('providers.link.route')} · {r.scene_name || r.model_key || r.id}
@@ -5296,7 +5305,7 @@ export default function Providers() {
             ))}
             {apps.map(a => (
               <button key={`app-${a.id}`} type="button"
-                onClick={() => navigate('/gateway', { state: { gatewayTab: 'apps' } })}
+                onClick={() => navigate('/gateway', { state: { gatewayTab: 'apps', apiAppId: a.id } })}
                 title={t('providers.link.appHint')}
                 className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:underline">
                 {t('providers.link.app')} · {a.name}
@@ -5469,31 +5478,19 @@ export default function Providers() {
     return null;
   }
 
-  function renderSourcesViewTabs() {
-    return (
-      <div className="inline-flex rounded-lg border border-zinc-300 dark:border-zinc-700 overflow-hidden text-xs shrink-0">
-        <button type="button" onClick={() => setSourcesView('model')}
-          className={`px-2.5 py-1 ${sourcesView === 'model' ? 'bg-zinc-100 dark:bg-zinc-700 font-medium' : 'text-zinc-400'}`}>{t('psrc.view.model')}</button>
-        <button type="button" onClick={() => setSourcesView('list')}
-          className={`px-2.5 py-1 ${sourcesView === 'list' ? 'bg-zinc-100 dark:bg-zinc-700 font-medium' : 'text-zinc-400'}`}>{t('psrc.view.list')}</button>
-      </div>
-    );
-  }
-
   return (
-    <div className="px-4 py-4 space-y-5">
-
-      {/* Header：与资源页同构（标题 + 副标题 + 下划线 Tab） */}
-      <div>
-        <h1 className="tb-page-title text-xl font-semibold text-zinc-900 dark:text-zinc-50 tracking-tight">{t('providers.title')}</h1>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-          {t('providers.subtitle')}
-        </p>
-      </div>
-
-      <>
-      {/* 个人源：标题独立于 panel；统计 + 已添加卡片 + 添加源 */}
-      <section className="space-y-3">
+    <div className="px-4 py-4 space-y-3.5">
+      <GatewayHeader />
+      <div className="tb-soft-panel rounded-2xl overflow-hidden min-w-0">
+        <SubTabBar value={sourcesView} onChange={view => { setRouteFocus(null); setSourcesView(view); }} items={[
+          { id: 'model', label: t('psrc.view.model') },
+          { id: 'list', label: t('psrc.view.list') },
+          { id: 'routes', label: t('gw2.model.count', { n: sceneRoutes.filter(r => !r.list_route).length }) },
+        ]} />
+        {sourcesView === 'routes' ? (
+          <ModelRoutesPanel routes={sceneRoutes} loadSceneData={loadSceneRoutes} focusId={routeFocus?.id} />
+        ) : (
+          <section className="space-y-3 px-2.5 py-3">
         {/* 不套外层玻璃：子卡直接浮在主区，立体与毛玻璃才看得见（Apple：勿叠浅色半透明） */}
         <div className="space-y-4">
         {sourcesView !== 'model' && (
@@ -5504,7 +5501,6 @@ export default function Providers() {
                 className="tb-press text-xs px-2.5 py-1 rounded-lg border border-zinc-300/80 dark:border-zinc-700 bg-white/50 dark:bg-zinc-800/60 text-zinc-600 dark:text-zinc-400 hover:bg-white/80 dark:hover:bg-zinc-700/80 transition-colors disabled:opacity-50">
                 {refreshingModels ? '…' : t('providers.billing.refreshModels')}
               </button>
-              {renderSourcesViewTabs()}
             </div>
           </div>
         )}
@@ -5524,7 +5520,7 @@ export default function Providers() {
             modelTypeMap={personalModelTypeMap}
             latencyMap={personalLatencyMap}
             onRefreshLatency={loadPersonalLatency}
-            trailing={renderSourcesViewTabs()}
+            initialModel={routeFocus?.list_route ? routeFocus.model_key : null}
             probeTargets={personalProbeTargets}
             cooldownFor={cooldownFor}
             sceneRoutes={sceneRoutes}
@@ -5580,9 +5576,9 @@ export default function Providers() {
         </>
         )}
         </div>
-      </section>
-
-      </>
+          </section>
+        )}
+      </div>
 
       {syncDeviceChoices && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setSyncDeviceChoices(null)}>

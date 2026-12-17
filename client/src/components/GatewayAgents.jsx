@@ -951,7 +951,7 @@ export function ProfessionalAgents() {
   );
 }
 
-/** 下划线式标签栏：网关页「智能体」分组和「路由」里两个分组共用 */
+/** 下划线式标签栏：智能体页和模型页共用 */
 export function SubTabBar({ items, value, onChange }) {
   return (
     <div role="tablist" className="flex gap-1 px-2.5 pt-2.5 border-b border-zinc-100 dark:border-white/[0.06] overflow-x-auto">
@@ -973,7 +973,7 @@ export const MAIN_BUTTON_CLASS = BTN_MAIN;
 export { Toolbar as GatewayToolbar, BTN as ROW_BUTTON_CLASS };
 
 /** 「智能体」标签里的分组：一次只看一组，页面不会太长 */
-export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoops, modelRoutes = 0 }) {
+export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoops }) {
   const { t } = useLang();
   const location = useLocation();
   const setTab = onTab;
@@ -1042,14 +1042,14 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoop
   const proN = (local?.pro.length || 0) + remotePro.length;
   const extN = (local?.ext.length || 0) + remoteExt.length;
   const appsN = (appsIds?.length || 0) + remoteApps.length;
-  const routeN = modelRoutes + agentRoutes;
+
   const items = [
     { id: 'apps', label: t('gw2.generic.count', { n: appsN }), hint: t('gw2.generic.hint') },
     { id: 'pro', label: t('gw2.sub.pro', { n: proN }), badge: local?.broken ? t('gw2.pro.broken', { n: local.broken }) : '', tone: 'red' },
     { id: 'ext', label: t('gw2.sub.ext', { n: extN }), badge: local?.pending ? t('gw2.ext.pendingN', { n: local.pending }) : '', tone: 'amber' },
     { id: 'community', label: t('gw2.sub.community', { n: communityN }) },
-    // 桌面端的路由与例程并排靠右，手机从工作台进入例程。路由数 = 模型路由 + 智能体路由。例程不含已归档。
-    { id: 'routes', label: t('gw2.tab.routesCount', { n: routeN }), right: true },
+    // 桌面端的路由与例程并排靠右，手机从工作台进入例程。例程不含已归档。
+    { id: 'routes', label: t('gw2.route.count', { n: agentRoutes }), right: true },
     ...(renderLoops ? [{ id: 'loops', label: t('loops.titleCount', { n: loopsN || 0 }) }] : []),
   ];
   return (

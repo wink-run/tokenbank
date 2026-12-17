@@ -1,12 +1,12 @@
+import { isNativeApp } from '../platform/native';
 import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
 import { useAuth } from '../store/index';
 import { useLang } from '../store/lang';
 import { useCurrency } from '../store/currency';
-import { getTransactions, checkin, getCheckinStatus, getPurchaseOrders, createPurchaseOrder, spin, getSpinStatus, getUserDevices, deleteDevice, getInventoryStats, getProviderCatalog } from '../api/client';
-import UserAccountsPanel from '../components/UserAccountsPanel';
-import Config from './Config';
+import { getUserDevices, deleteDevice, getInventoryStats, getProviderCatalog } from '../api/client';
+import Config, { AccountActions } from './Config';
 import { billingAccountsFromDevices } from '../lib/accountsSummary';
 import { enrichBillingCost, resolveBillableSubscriptions } from '../utils/billing-cost';
 import { loadUserAccounts } from '../api/userAccounts';
@@ -334,83 +334,6 @@ function ProviderBar({ id, calls, totalCalls, tier }) {
   );
 }
 
-function CheckinCard({ onSuccess }) {
-  const { t } = useLang();
-  const [status,   setStatus]   = useState(null);
-  const [checking, setChecking] = useState(false);
-  const [msg,      setMsg]      = useState('');
-
-  useEffect(() => { getCheckinStatus().then(r => setStatus(r.data)).catch(() => {}); }, []);
-
-  async function handleCheckin() {
-    setChecking(true); setMsg('');
-    try {
-      const r = await checkin();
-      setMsg(`+${r.data.credits} ${t('credits.unit')}`);
-      setStatus(s => ({ ...s, checked_in_today: true }));
-      onSuccess?.();
-    } catch (e) { setMsg(e.response?.data?.detail || t('profile.checkin.failed')); }
-    finally { setChecking(false); }
-  }
-
-  const done = status?.checked_in_today;
-  return (
-    <div className="tb-soft-card rounded-xl px-4 py-4 flex flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <span className="text-xl select-none">📅</span>
-        <p className="text-sm font-medium text-zinc-700 dark:text-zinc-200">{t('profile.checkin.title')}</p>
-      </div>
-      <p className="text-xs text-zinc-400 dark:text-zinc-500">
-        {status === null ? t('profile.checkin.loading') : done ? t('profile.checkin.done', { n: status.credits_today }) : t('profile.checkin.reward', { n: status.reward })}
-      </p>
-      {msg && <span className={`text-xs font-medium ${msg.startsWith('+') ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{msg}</span>}
-      <button onClick={handleCheckin} disabled={checking || done}
-        className={`py-1.5 rounded-lg text-sm font-medium transition-colors ${done ? 'bg-zinc-100 dark:bg-zinc-700 text-zinc-400 cursor-default' : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-900 text-white'} disabled:opacity-60`}>
-        {checking ? t('profile.checkin.checking') : done ? t('profile.checkin.doneBtn') : t('profile.checkin.btn')}
-      </button>
-    </div>
-  );
-}
-
-function SpinCard({ onSuccess }) {
-  const { t } = useLang();
-  const [status,  setStatus]  = useState(null);
-  const [spinning,setSpinning]= useState(false);
-  const [msg,     setMsg]     = useState('');
-
-  useEffect(() => { getSpinStatus().then(r => setStatus(r.data)).catch(() => {}); }, []);
-
-  async function handleSpin() {
-    if (spinning || status?.spins_left === 0) return;
-    setSpinning(true); setMsg('');
-    try {
-      const r = await spin();
-      setMsg(`+${r.data.credits} ${t('credits.unit')}`);
-      setStatus(s => ({ ...s, spins_left: r.data.spins_left }));
-      onSuccess?.();
-    } catch (e) { setMsg(e.response?.data?.detail || t('profile.spin.failed')); }
-    finally { setSpinning(false); }
-  }
-
-  const exhausted = status?.spins_left === 0;
-  return (
-    <div className="tb-soft-card rounded-xl px-4 py-4 flex flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <span className="text-xl select-none">🎡</span>
-        <p className="text-sm font-medium text-zinc-700 dark:text-zinc-200">{t('profile.spin.title')}</p>
-      </div>
-      <p className="text-xs text-zinc-400 dark:text-zinc-500">
-        {status === null ? t('profile.checkin.loading') : exhausted ? t('profile.spin.exhausted') : t('profile.spin.left', { n: status.spins_left })}
-      </p>
-      {msg && <span className={`text-xs font-medium ${msg.startsWith('+') ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{msg}</span>}
-      <button onClick={handleSpin} disabled={spinning || exhausted || !status}
-        className={`py-1.5 rounded-lg text-sm font-medium transition-colors ${exhausted ? 'bg-zinc-100 dark:bg-zinc-700 text-zinc-400 cursor-default' : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-900 text-white'} disabled:opacity-60`}>
-        {spinning ? t('profile.spin.spinning') : exhausted ? t('profile.spin.tomorrow') : t('profile.spin.btn')}
-      </button>
-    </div>
-  );
-}
-
 const DEVICE_ICON = { desktop: '💻', cli: '🖥' };
 const DEVICE_PIE_COLORS = ['#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#f43f5e', '#06b6d4'];
 
@@ -683,7 +606,7 @@ function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', mesh
   const plat = formatLegacyPlatform(d?.platform || platform);
   const ver = d?.version || version;
   return (
-    <div className={`h-[100px] flex items-center gap-2 px-2.5 rounded-xl border min-w-0 ${self
+    <div className={`min-h-[100px] lg:h-[100px] py-2 lg:py-0 flex items-center gap-2 px-2.5 rounded-xl border min-w-0 ${self
       ? 'bg-blue-50/70 border-blue-200 dark:bg-blue-950/30 dark:border-blue-800'
       : editing ? 'bg-white border-blue-300 dark:bg-zinc-800 dark:border-blue-700'
         : 'bg-white border-zinc-200 dark:bg-zinc-800/60 dark:border-zinc-700'} ${on ? '' : 'opacity-70'}`}>
@@ -707,12 +630,12 @@ function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', mesh
         )}
       </div>
       {onRename && (
-        <button type="button" onClick={onRename} className="shrink-0 whitespace-nowrap text-xs text-blue-600 dark:text-blue-400 hover:underline px-1">
+        <button type="button" onClick={onRename} className="shrink-0 min-h-11 whitespace-nowrap text-xs text-blue-600 dark:text-blue-400 hover:underline px-1">
           {t('dashboard.rename')}
         </button>
       )}
       {onRemove && (
-        <button type="button" onClick={onRemove} className="shrink-0 text-xs text-zinc-400 hover:text-red-500 dark:hover:text-red-400 px-1">
+        <button type="button" onClick={onRemove} className="shrink-0 min-h-11 text-xs text-zinc-400 hover:text-red-500 dark:hover:text-red-400 px-1">
           {t('dashboard.removeDevice')}
         </button>
       )}
@@ -721,7 +644,21 @@ function DeviceCard({ d, title, online, self = false, serving = 0, ip = '', mesh
 }
 
 /** 我的设备：设备管理都在这里（本机设置、改名、移除离线的）；盘点页只看统计 */
-function DevicesSection() {
+function DeviceState({ mesh }) {
+  const { t } = useLang();
+  const online = mesh.devices.filter(d => d.self || d.online).length;
+  const label = mesh.loading ? '…' : mesh.error || mesh.stale ? t('reliability.statusUnknown')
+    : !mesh.enabled ? t('service.disabled') : t('service.online', { n: online, total: mesh.devices.length });
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+      <span className={`h-2 w-2 rounded-full ${mesh.error || mesh.stale ? 'bg-amber-500' : mesh.enabled && online ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
+      {label}
+    </span>
+  );
+}
+
+export function DevicesSection() {
+  const active = useLocation().pathname === '/account';
   const { t } = useLang();
   const [devices, setDevices] = useState(null);
   const [currentId, setCurrentId] = useState(() => getReportedDeviceId());
@@ -733,7 +670,7 @@ function DevicesSection() {
 
   useEffect(() => {
     // 没开个人设备网络：不画拓扑，也不用来刷新名单。
-    if (!mesh.loading && !mesh.enabled) return undefined;
+    if (!active || (!mesh.loading && !mesh.enabled)) return undefined;
     let alive = true;
     const load = () => {
       getUserDevices()
@@ -757,7 +694,7 @@ function DevicesSection() {
     const soon = setTimeout(load, 2500);
     const timer = setInterval(load, 60000);
     return () => { alive = false; clearTimeout(soon); clearInterval(timer); };
-  }, [tick, mesh.enabled, mesh.loading]);
+  }, [active, tick, mesh.enabled, mesh.loading]);
 
   async function saveRename(e) {
     e.preventDefault();
@@ -800,18 +737,21 @@ function DevicesSection() {
   }
 
   return (
-    <section id="devices" className={`${PROFILE_CARD} p-5 space-y-3 scroll-mt-3`}>
+    <section id="devices" className={`${PROFILE_CARD} p-3 sm:p-5 space-y-3 scroll-mt-3`}>
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('profile.devicesTitle')}</h2>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('service.devices')}</h2>
+          <DeviceState mesh={mesh} />
+        </div>
         <button type="button" onClick={refreshDevices} disabled={refreshing} title={t('profile.devicesRefreshHint')}
-          className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">
+          className="shrink-0 min-h-10 sm:min-h-8 text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">
           {refreshing ? t('profile.devicesRefreshing') : t('profile.devicesRefresh')}
         </button>
       </div>
       {(refreshError || mesh.error) && <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">{refreshError || mesh.error}{mesh.lastUpdated ? ` · ${t('reliability.lastUpdated')} ${new Date(mesh.lastUpdated).toLocaleTimeString()}` : ''}</p>}
       {/* 本机：设备网络、接活、开放模型、中转、工作区 */}
       <div className="tb-soft-tile rounded-xl px-3 py-3 space-y-2">
-        <p className="m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t('profile.thisDeviceSettings')}</p>
+        <p className="m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t(isNativeApp() ? 'profile.connectedDevice' : 'profile.thisDeviceSettings')}</p>
         <SelfDeviceSettings reloadToken={tick} />
       </div>
       {/* 个人设备网络关着：云端已去掉这台，这里不画拓扑 */}
@@ -868,88 +808,62 @@ function DevicesSection() {
 // ── Main component ────────────────────────────────────────────────────────────
 
 export default function TokenDashboard() {
-  const { user, guest, refreshUser } = useAuth();
+  const { user, logout } = useAuth();
+  const [manageAccount, setManageAccount] = useState(false);
   const { t } = useLang();
-  const { fmtCost } = useCurrency();
   const location = useLocation();
   const navigate = useNavigate();
-  const accountsTab = location.state?.accountsTab;
-  const [txs,      setTxs]      = useState([]);
-  const [orders,   setOrders]   = useState([]);
-  const [adminInfo,setAdminInfo]= useState('');
-  const [contact,  setContact]  = useState('');
-  const [note,     setNote]     = useState('');
-  const [submitting,setSubmitting]=useState(false);
-  const [orderMsg, setOrderMsg] = useState('');
-  const [orderMsgOk,setOrderMsgOk]=useState(false);
-  const [creditsOpen,setCreditsOpen]=useState(false);
+  const active = location.pathname === '/account';
   useEffect(() => {
-    if (user) {   // 账号相关数据仅登录时拉取；游客跳过（统计走本地 fetchDashboardStats）
-      refreshUser();
-      getTransactions().then(r => setTxs(r.data.transactions || [])).catch(() => {});
-      getPurchaseOrders().then(r => { setOrders(r.data.orders || []); if (r.data.contact_info) setAdminInfo(String(r.data.contact_info)); }).catch(() => {});
+    setManageAccount(false);
+    if (!active) return;
+    const { focus, accountsTab } = location.state || {};
+    if (accountsTab || focus === 'credits') {
+      navigate('/dashboard', { replace: true, state: { accountsTab: accountsTab || 'p2p' } });
+      return;
     }
-    const loadCatalogMeta = async () => {
-      try {
-        const api = window.electronAPI?.localConfig;
-        const providers = api?.getProviderCatalog
-          ? (await api.getProviderCatalog())?.providers
-          : (await getProviderCatalog()).data?.providers;
-        const map = {};
-        for (const p of providers || []) map[p.id] = { label: p.label, type: p.type };
-        _catalogMeta = map;
-      } catch {}
-    };
-    loadCatalogMeta();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // 从侧栏齿轮或其它页带 focus: 'settings' / 'devices' 过来：滚到那一块
-  useEffect(() => {
-    const focus = location.state?.focus;
-    if (focus !== 'settings' && focus !== 'devices') return;
-    setTimeout(() => document.getElementById(focus)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 300);
-  }, [location.state]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  if (!user && !guest) return null;
-
-  async function handleOrder(e) {
-    e.preventDefault();
-    if (submitting || !contact.trim()) return;
-    setSubmitting(true); setOrderMsg('');
-    try {
-      const r = await createPurchaseOrder(0, `联系方式：${contact.trim()}${note.trim() ? `；${note.trim()}` : ''}`);
-      setOrderMsgOk(true); setOrderMsg(t('profile.purchase.success'));
-      if (r.data.contact_info) setAdminInfo(String(r.data.contact_info));
-      setOrders(prev => [r.data.order, ...prev]); setContact(''); setNote('');
-    } catch (err) {
-      setOrderMsgOk(false); setOrderMsg(err.response?.data?.detail || t('profile.purchase.failed'));
-    } finally { setSubmitting(false); }
-  }
+    if (focus === 'settings' || focus === 'devices') {
+      const frame = requestAnimationFrame(() => document.getElementById(focus)?.scrollIntoView({ block: 'start' }));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [active, location.key, navigate]);
 
   return (
     <div className="px-4 py-4 space-y-4">
 
       {/* Hero */}
       {user ? (
-      <div className="flex items-center gap-3">
-        <div className="w-9 h-9 rounded-full bg-zinc-800 dark:bg-zinc-600 flex items-center justify-center text-sm font-bold text-white shrink-0">
-          {(user.nickname || user.email || '?')[0].toUpperCase()}
-        </div>
-        <div className="flex-1 min-w-0">
-          <p className="text-[17px] font-bold text-zinc-900 dark:text-zinc-100 tracking-tight leading-tight">{user.nickname}</p>
-          <p className="text-xs text-zinc-400 dark:text-zinc-500 truncate mt-0.5">{user.email}</p>
-        </div>
-        {user.credits_balance != null && (
-          <div className="shrink-0 flex items-center gap-1.5 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-full px-3 py-1.5">
+      <section aria-label={t('settings.account')}>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button type="button" aria-expanded={manageAccount} onClick={() => setManageAccount(open => !open)}
+            className="flex min-h-11 flex-1 basis-36 items-center gap-2 min-w-0 text-left rounded-xl">
+            <span aria-hidden="true" className="grid place-items-center w-9 h-9 shrink-0 rounded-full bg-zinc-800 dark:bg-zinc-600 text-white font-bold">
+              {(user.nickname || user.email || '?')[0].toUpperCase()}
+            </span>
+            <span className="min-w-0">
+              <span className="flex flex-wrap items-center gap-x-2">
+                <span className="truncate text-base font-bold text-zinc-900 dark:text-zinc-100">{user.nickname || t('settings.account')}</span>
+                <span className="text-xs text-blue-600 dark:text-blue-400">{t('profile.manageAccount')} <span aria-hidden="true">{manageAccount ? '▴' : '▾'}</span></span>
+              </span>
+              <span className={manageAccount ? 'block break-all text-xs text-zinc-500 dark:text-zinc-400' : 'block truncate text-xs text-zinc-500 dark:text-zinc-400'}>{user.email}</span>
+            </span>
+          </button>
+          <button type="button" aria-label={t('accounts.tab.p2p') + ' · ' + Math.floor(user.credits_balance ?? 0).toLocaleString() + ' ' + t('credits.unit')} onClick={() => navigate('/dashboard', { state: { accountsTab: 'p2p' } })}
+            className="tb-press min-h-11 sm:min-h-9 shrink-0 flex items-center gap-1.5 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-full px-3 py-1.5">
             <span className="text-sm">💎</span>
             <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums">
               {Math.floor(user.credits_balance ?? 0).toLocaleString()}
             </span>
             <span className="text-xs text-zinc-400 dark:text-zinc-500">{t('credits.unit')}</span>
+            <span aria-hidden="true">›</span>
+          </button>
+        </div>
+        {manageAccount && (
+          <div className="mt-2 tb-soft-card rounded-2xl divide-y divide-zinc-200/60 dark:divide-white/10">
+            <AccountActions onLogout={() => logout()} />
           </div>
         )}
-      </div>
+      </section>
       ) : (
       <div className="flex items-center gap-3">
         <div className="w-9 h-9 rounded-full bg-zinc-200 dark:bg-zinc-700 flex items-center justify-center text-sm shrink-0">👤</div>
@@ -961,56 +875,10 @@ export default function TokenDashboard() {
       </div>
       )}
 
-      {/* 我的设备（仅登录） */}
       {user && <DevicesSection />}
-
-      {/* 三类账户：积分 / 订阅 / 按量付费（仅登录） */}
-      {user && (
-      <UserAccountsPanel
-        initialTab={accountsTab === 'subscription' || accountsTab === 'payg' ? accountsTab : 'p2p'}
-        user={user}
-        txs={txs}
-        creditsOpen={creditsOpen}
-        onCreditsToggle={() => setCreditsOpen(v => !v)}
-        onRefreshUser={refreshUser}
-        CheckinCard={CheckinCard}
-        SpinCard={SpinCard}
-        purchaseForm={(
-          <div className="border-t border-zinc-100 dark:border-zinc-700 pt-4 space-y-3">
-            <h3 className="text-sm font-medium text-zinc-600 dark:text-zinc-300">{t('profile.purchase.title')}</h3>
-            <form onSubmit={handleOrder} className="space-y-2">
-              <input value={contact} onChange={e => setContact(e.target.value)} placeholder={t('profile.purchase.contact')} required
-                className="w-full bg-zinc-100 dark:bg-zinc-700 border border-zinc-200 dark:border-zinc-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-100 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400" />
-              <input value={note} onChange={e => setNote(e.target.value)} placeholder={t('profile.purchase.note')}
-                className="w-full bg-zinc-100 dark:bg-zinc-700 border border-zinc-200 dark:border-zinc-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-100 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400" />
-              <button type="submit" disabled={submitting || !contact.trim()}
-                className="w-full py-2 rounded-lg text-sm font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-900 disabled:opacity-50 text-white">
-                {submitting ? t('profile.purchase.submitting') : t('profile.purchase.submit')}
-              </button>
-            </form>
-            {orderMsg && <p className={`text-sm ${orderMsgOk ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{orderMsg}</p>}
-            {adminInfo && <div className="text-xs text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-900 rounded-lg px-3 py-2 whitespace-pre-wrap">{adminInfo}</div>}
-          </div>
-        )}
-      />
-      )}
-
-      {/* 用量和花费都在「盘点」里：登录后那里是多台设备合并的数 */}
-      <div className={`${PROFILE_CARD} p-5 flex flex-wrap items-center gap-3`}>
-        <p className="text-sm text-zinc-600 dark:text-zinc-300 flex-1 min-w-0">{t('profile.usageMoved')}</p>
-        <button type="button" onClick={() => navigate('/dashboard')}
-          className="shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800">
-          {t('profile.goDashboard')}
-        </button>
-      </div>
-
-      {/* 设置：原侧栏齿轮的设置页并到这里（没登录时仍从齿轮进设置页） */}
       <section id="settings" className="scroll-mt-3">
         <Config embedded />
       </section>
-
-
-
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { GatewayHeader } from '../components/GatewayService';
 import { useDisplayPolling } from '../hooks/usePageActivity';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -13,7 +14,7 @@ import { APP_ICONS, isAppIcon, appIconSvg } from '../lib/appIcons';
 import { useLang } from '../store/lang';
 import Loops from './Loops';
 import { isNativeApp } from '../platform/native';
-import { AgentsSubTabs, AgentRoutesPanel, SubTabBar, MAIN_BUTTON_CLASS, requestNewPro, focusCommunityAgent, useAgentRouteCount } from '../components/GatewayAgents';
+import { AgentsSubTabs, AgentRoutesPanel, MAIN_BUTTON_CLASS, requestNewPro, focusCommunityAgent } from '../components/GatewayAgents';
 import { useAuth } from '../store/index';
 import RouteSelect, { tierOptgroups, usableSceneRoutes, formatModelDropdownLabel } from '../components/RouteSelect';
 import {
@@ -2683,22 +2684,7 @@ function AppDetailModal({ app, onClose }) {
 }
 
 /** 页头的地址胶囊：显示 :端口/路径，点一下复制完整地址 */
-function GatewayPill({ label, url, running, t }) {
-  const [copied, setCopied] = useState(false);
-  const short = (() => { try { const u = new URL(url); return `:${u.port || (u.protocol === 'https:' ? 443 : 80)}${u.pathname.replace(/\/$/, '')}`; } catch { return url; } })();
-  return (
-    <button type="button" title={`${label} · ${url} · ${t('gateway.common.copy')}`}
-      onClick={() => { navigator.clipboard?.writeText(url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200); }).catch(() => {}); }}
-      className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-0.5 rounded-full border font-mono transition-colors ${running
-        ? 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 border-green-300 dark:border-green-800/50 hover:bg-green-200/70 dark:hover:bg-green-900/50'
-        : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 border-zinc-300 dark:border-zinc-700'}`}>
-      <span className="font-sans">{label}</span>
-      <span>{copied ? t('gw2.copied') : short}</span>
-    </button>
-  );
-}
-
-function AppManager({ externalRoutes, availableModels = [], onActivity }) {
+function AppManager({ apiTarget, availableModels = [], onActivity }) {
   const refresh = typeof onActivity === 'function' ? onActivity : () => {};
   const { t } = useLang();
   const navigate = useNavigate();
@@ -2708,8 +2694,6 @@ function AppManager({ externalRoutes, availableModels = [], onActivity }) {
   const [claudeModels, setClaudeModels] = useState([]);  // 保留供后续 Claude 相关 UI 使用
   const [routes,   setRoutes]   = useState([]);
   const [localBase, setLocalBase] = useState('');
-  // 当 Gateway 的 routes 更新时同步进来（场景路由新建后立即可选）
-  useEffect(() => { if (externalRoutes?.length) setRoutes(externalRoutes); }, [externalRoutes]);
   const [devTipApp, setDevTipApp] = useState(null);   // 开发者模式引导弹窗对应的 app
   const [devTipMsg, setDevTipMsg] = useState('');     // 引导弹窗内「刷新检测」结果提示
   const [manualDraft, setManualDraft] = useState(null); // 手工添加的内联面板对应的 app
@@ -2749,9 +2733,6 @@ function AppManager({ externalRoutes, availableModels = [], onActivity }) {
 
   const load = useCallback(async () => {
     try {
-      const localCfg = await getLocalConfig().get().catch(() => ({}));
-      setRoutes(localCfg?.scene_routes || []);
-
       const [appList, gw] = await Promise.all([
         appsApi.list().catch(() => []),
         getGateway().status().catch(() => null),
@@ -2770,6 +2751,11 @@ function AppManager({ externalRoutes, availableModels = [], onActivity }) {
   }, [appsApi]);
 
   useEffect(() => { load(); }, [load]);
+  // Returning from Models immediately picks up edits, including deletion of the last route.
+  useDisplayPolling(async () => {
+    const cfg = await getLocalConfig().get();
+    setRoutes(cfg.scene_routes || []);
+  }, 60000);
 
   // Claude 名（Claude Desktop inferenceModels 的 name 只能用 Anthropic 名）
   useEffect(() => { appsApi.claudeModels?.().then(m => setClaudeModels(Array.isArray(m) ? m : [])).catch(() => {}); }, [appsApi]);
@@ -2933,7 +2919,14 @@ function AppManager({ externalRoutes, availableModels = [], onActivity }) {
   const [testState, setTestState] = useState({});   // appId -> {busy|ok|error|latency|mode}
   const [testMenuId, setTestMenuId] = useState(null);
   const [testMenuBox, setTestMenuBox] = useState(null);
-  const [apiAppId, setApiAppId] = useState('');   // 哪一行展开了接入说明
+  const [apiAppId, setApiAppId] = useState('');
+  const apiPanel = useRef(null);
+  useEffect(() => {
+    if (apiTarget) setApiAppId(apiTarget.id);
+  }, [apiTarget]);
+  useEffect(() => {
+    if (apiAppId && !loading) apiPanel.current?.scrollIntoView({ block: 'nearest' });
+  }, [apiAppId, loading]);   // 哪一行展开了接入说明
   useEffect(() => {
     if (!testMenuId) return undefined;
     const close = (e) => {
@@ -3636,7 +3629,7 @@ function AppManager({ externalRoutes, availableModels = [], onActivity }) {
                       <AppTestErrorFloat error={testState[app.id].error} />
                     )}
                     {apiAppId === app.id && (
-                      <AppApiInline
+                      <div ref={apiPanel}><AppApiInline
                         app={app}
                         routes={routes}
                         availableModels={availableModels}
@@ -3645,7 +3638,7 @@ function AppManager({ externalRoutes, availableModels = [], onActivity }) {
                         onRegenKey={handleRegenKey}
                         onRouteChange={(val, selected) => applyAppRouteSelection(app, val, selected)}
                         onUpdate={handleUpdateApp}
-                      />
+                      /></div>
                     )}
                     </React.Fragment>
                   );
@@ -4931,97 +4924,13 @@ function RouteLogDetailModal({ entry, onClose }) {
   );
 }
 
-// ── Main Component ────────────────────────────────────────────────────────────
 
-export default function Gateway() {
-  const { t } = useLang();
+function useRouteModels(enabled, withSources = false) {
   const { user } = useAuth();
-  const [status, setStatus]     = useState(null);
-  const [statusError, setStatusError] = useState('');
-  const [statusUpdated, setStatusUpdated] = useState(null);
-  const [agentStats, setAgentStats] = useState(null);
-  const [stats, setStats]       = useState(null);
-  const [logEntries, setLog]    = useState([]);
-  const [network, setNetwork]   = useState(null);   // /public/network 快照：路由日志把 worker_id join 成分享者
-  const [selectedLog, setSelectedLog] = useState(null);
-  const [restarting, setRestarting] = useState(false);
-  const native = isNativeApp();
-  const agentRouteCount = useAgentRouteCount();
-  const [gwTab, setGwTabRaw] = useState(() => { try { const saved = localStorage.getItem('tb.gw.agentsTab'); return saved === 'loops' && native ? 'apps' : saved || 'apps'; } catch { return 'apps'; } });
-  const setGwTab = (v) => { setGwTabRaw(v); try { localStorage.setItem('tb.gw.agentsTab', v); } catch { /* 只在本次 */ } };
-  const mainTab = gwTab === 'routes' ? 1 : 0;   // 0=智能体 1=路由
-  // 「路由」里的两个分组：模型路由 / 智能体路由
-  const [routesSub, setRoutesSubRaw] = useState(() => { try { return localStorage.getItem('tb.gw.routesTab') || 'model'; } catch { return 'model'; } });
-  const setRoutesSub = (v) => { setRoutesSubRaw(v); try { localStorage.setItem('tb.gw.routesTab', v); } catch { /* 只在本次 */ } };
-  const setMainTab = (i) => setGwTab(i === 1 ? 'routes' : 'apps');
-  const routeLogRef = useRef(null);
-  const pendingRouteLogScroll = useRef(false);
-  // 其它页跳转到场景路由：navigate('/gateway', { state: { gatewayTab: 'routes' } })
-  const gwLocation = useLocation();
-  const gwNavigate = useNavigate();
-  useEffect(() => {
-    const want = gwLocation.state?.gatewayTab;
-    if (!want) return;
-    if (want === 'loops' && !native) {
-      setGwTab('loops');
-      // 等例程面板挂载后再由它取走预填内容。
-      if (gwLocation.state.createLoop) return;
-    } else if (want === 'routes') setMainTab(1);
-    else if (want === 'apps') setMainTab(0);
-    else if (want === 'pro' || want === 'ext' || want === 'community') {
-      // 资产页「去网关运行」：切到专业智能体并打开新建弹窗，选好那个模板
-      if (want === 'pro' && gwLocation.state?.newPro !== undefined) requestNewPro(gwLocation.state.newPro);
-      // 圈子、网络里「去看看」：切到社区智能体，并展开或搜索那一条
-      if (want === 'community') {
-        const st = gwLocation.state || {};
-        if (st.focusAgent || st.agentQuery || st.communityMarket) focusCommunityAgent(st.focusAgent, st.agentQuery, true);
-      }
-      setGwTab(want);
-    }
-    gwNavigate(gwLocation.pathname, { replace: true, state: null });
-  }, [gwLocation.state]); // eslint-disable-line react-hooks/exhaustive-deps
-  // 顶部「请求 / 任务」点进来：先切到场景路由（明细只挂在这个 Tab），再滚到列表。
-  const jumpToRouteLog = () => {
-    if (mainTab === 1) {
-      routeLogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      return;
-    }
-    pendingRouteLogScroll.current = true;
-    setMainTab(1);
-  };
-  useEffect(() => {
-    if (mainTab !== 1 || !pendingRouteLogScroll.current) return;
-    pendingRouteLogScroll.current = false;
-    routeLogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [mainTab]);
-
-  // Scene routing
-  const [routes, setRoutes]               = useState([]);
-  const [expandedRoute, setExpandedRoute] = useState(null);
-  const [newRoute, setNewRoute]           = useState(null);
+  const [sources, setSources] = useState([]);
   const [availableModels, setAvailableModels] = useState(() => (
     peekGatewayAvailableModels({ includeCommunity: !!user }) || []
   ));
-  const [sources, setSources] = useState([]);   // 已启用供给源（路由里"某模型下锁具体源"用）
-  // 应用列表汇总（与表格「今日请求/Token」列求和一致）
-
-  // Keys list
-  const [keysScene, setKeysScene] = useState([]);
-  const [newKeyId,  setNewKeyId]  = useState(null);  // auto-expand after creation
-
-  // 场景应用 — new unified flow
-  const [appNote,        setAppNote]        = useState('');
-  const [appBusy,        setAppBusy]        = useState(false);
-  const [appKey,         setAppKey]         = useState(null);   // created key object
-  const [appRouteMode,   setAppRouteMode]   = useState(null);   // 'scene' | 'model'
-  const [appSceneId,     setAppSceneId]     = useState('');
-  const [appModelId,     setAppModelId]     = useState('');
-  const [appRouterModel, setAppRouterModel] = useState('');     // resolved model/router key
-
-  const localBase = resolveLocalGatewayBase(status?.port);
-
-  // ── Data loading ────────────────────────────────────────────────────────────
-
   const loadAvailableModels = useCallback(async () => {
     const opts = { includeCommunity: !!user };
     // 有上次的列表就先画出来，本机模型到了再补，最后换成含社区的完整列表
@@ -5035,91 +4944,86 @@ export default function Gateway() {
     } catch (e) {
       console.error('loadAvailableModels', e);
     }
+    if (!withSources) return;
     // 已启用供给源（供路由步"锁定某模型下的具体源"）
     try {
       const cfg = await getConfig().read();
       setSources((cfg?.providers || []).filter(p => p.enabled && p.base_url));
     } catch {}
-  }, [user]);
+  }, [user, withSources]);
 
-  const refresh = useCallback(async ({ models = true } = {}) => {
-    const [s, st, lg] = await Promise.allSettled([
-      getGateway().status(), getGateway().getDailyStats(), getGateway().getLog(),
-    ]);
-    if (s.status === 'fulfilled' && typeof s.value?.running === 'boolean') {
-      setStatus(s.value); setStatusError(''); setStatusUpdated(Date.now());
-    } else setStatusError(s.reason?.message || '状态查询失败');
-    if (st.status === 'fulfilled') setStats(st.value);
-    if (lg.status === 'fulfilled') setLog((lg.value || []).slice(0, 50));
-    try {
-      const agent = await window.electronAPI?.agent?.taskStats?.();
-      if (agent?.success) setAgentStats(agent.stats);
-    } catch { /* 桌面端未挂上时保持空 */ }
-    // 模型列表很大，状态轮询不要每次都带上
-    if (models) loadAvailableModels();
-  }, [loadAvailableModels]);
+  useDisplayPolling(loadAvailableModels, 60000, enabled);
+  return { availableModels, sources, loadAvailableModels };
+}
 
-  const loadSceneData = useCallback(async () => {
-    try {
-      const cfg = await getLocalConfig().get();
-      const localRoutes = cfg.scene_routes || [];
-      setRoutes(localRoutes);
-      // Enrich local keys with scene info
-      const enriched = (cfg.local_keys || []).map(k => {
-        const route = k.model_key ? localRoutes.find(r => r.model_key === k.model_key) : null;
-        return { ...k, scene_name: route?.scene_name, icon: route?.icon, steps: route?.steps };
-      });
-      setKeysScene(enriched);
-    } catch (e) {
-      console.error('loadSceneData', e);
+export default function Gateway() {
+  const native = isNativeApp();
+  const [apiTarget, setApiTarget] = useState(null);
+  const [gwTab, setGwTabRaw] = useState(() => { try { const saved = localStorage.getItem('tb.gw.agentsTab'); return saved === 'loops' && native ? 'apps' : saved || 'apps'; } catch { return 'apps'; } });
+  const setGwTab = (v) => { setGwTabRaw(v); try { localStorage.setItem('tb.gw.agentsTab', v); } catch { /* 只在本次 */ } };
+  const gwLocation = useLocation();
+  const gwNavigate = useNavigate();
+  useEffect(() => {
+    const want = gwLocation.state?.gatewayTab;
+    if (gwLocation.pathname !== '/gateway' || !want) return;
+    if (want === 'loops' && !native) {
+      setGwTab('loops');
+      // 等例程面板挂载后再由它取走预填内容。
+      if (gwLocation.state.createLoop) return;
+    } else if (want === 'routes') {
+      gwNavigate('/providers', { replace: true, state: { modelRoutes: true } });
+      return;
+    } else if (want === 'agentRoutes') setGwTab('routes');
+    else if (want === 'apps') {
+      setGwTab('apps');
+      setApiTarget(gwLocation.state.apiAppId ? { id: gwLocation.state.apiAppId } : null);
     }
-  }, []);
+    else if (want === 'pro' || want === 'ext' || want === 'community') {
+      // 资产页「去网关运行」：切到专业智能体并打开新建弹窗，选好那个模板
+      if (want === 'pro' && gwLocation.state?.newPro !== undefined) requestNewPro(gwLocation.state.newPro);
+      // 圈子、网络里「去看看」：切到社区智能体，并展开或搜索那一条
+      if (want === 'community') {
+        const st = gwLocation.state || {};
+        if (st.focusAgent || st.agentQuery || st.communityMarket) focusCommunityAgent(st.focusAgent, st.agentQuery, true);
+      }
+      setGwTab(want);
+    }
+    gwNavigate(gwLocation.pathname, { replace: true, state: null });
+  }, [gwLocation.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // /public/network 快照（把路由日志里的 p2p worker_id join 成分享者名/模型）。
-  // worker_id 随重连变化、网络拓扑变化慢 → 独立低频拉取（30s），仅登录后。
-  const loadNetwork = useCallback(async () => {
-    if (!user) { setNetwork(null); return; }
-    try { setNetwork(normalizeNetworkPayload(await getNetwork())); }
-    catch { /* 离线/未登录：日志侧回退成截断 worker_id */ }
-  }, [user]);
+  const { availableModels, loadAvailableModels } = useRouteModels(gwTab === 'apps');
 
-  useDisplayPolling(() => refresh({ models: false }), 15000, gwLocation.pathname === '/gateway');
-  useDisplayPolling(loadAvailableModels, 60000, gwLocation.pathname === '/gateway');
-  useDisplayPolling(loadSceneData, 60000, gwLocation.pathname === '/gateway');
-  useDisplayPolling(loadNetwork, 60000, gwLocation.pathname === '/gateway');
+  return (
+    <div className="px-4 py-4 space-y-3.5">
+      <GatewayHeader agent />
+      <div className="tb-soft-panel rounded-2xl overflow-hidden min-w-0">
+        <AgentsSubTabs tab={gwTab} onTab={tab => { setApiTarget(null); setGwTab(tab); }}
+          renderLoops={native ? null : () => <Loops embedded />}
+          renderApps={() => <AppManager apiTarget={apiTarget} availableModels={availableModels} onActivity={loadAvailableModels} />}
+          renderRoutes={() => <AgentRoutesPanel />} />
+      </div>
+      {gwTab === 'routes' && <AgentHistory />}
+    </div>
+  );
+}
 
-  // ── Computed stats ──────────────────────────────────────────────────────────
-
-  const totalCalls   = stats?.total_calls ?? 0;
-  const totalTokens  = stats?.total_tokens ?? 0;
-  // 顶部四项统一取自同一份「今日」统计（本地 0 点至今），避免与盘点页、网关占比口径不一。
-  // 不再用应用列表求和：未归属到应用的请求（或应用列表为空时）会被漏算成 0。
-  const headerCalls  = totalCalls;
-  const headerTokens = totalTokens;
-  const proxyCalls   = (stats?.agent_sources ?? []).find(s => s.source === 'proxy')?.calls ?? 0;
-  const gatewayRatio = totalCalls > 0 ? Math.round((proxyCalls / totalCalls) * 100) : null;
-  const fmtTokens    = n => n >= 1_000_000 ? (n / 1e6).toFixed(2) + 'M' : n >= 1000 ? (n / 1000).toFixed(1) + 'K' : String(n || 0);
-  const fmtMs        = n => (n != null && n > 0) ? (n >= 1000 ? (n/1000).toFixed(1)+'s' : n+'ms') : null;
-  const okLogs       = logEntries.filter(e => e.status === 'ok');
-  const recentOkLogs = okLogs.filter(e => e.ts >= Date.now() - 5 * 60 * 1000);
-  // 优先近 5 分钟；无近期成功请求时回退到内存日志全部 ok，避免刷新后显示 —
-  const logsForLatency = recentOkLogs.length > 0 ? recentOkLogs : okLogs;
-  const routeAvgLatency = logsForLatency.length > 0
-    ? Math.round(logsForLatency.reduce((s, e) => s + (e.first_token_ms ?? e.latency_ms ?? 0), 0) / logsForLatency.length)
-    : 0;
-  const dbAvgLatency = stats?.avg_latency_ms ?? 0;
-  // 网关实时日志（近 5 分钟）优先；否则用 DB 均值（含 session 补录的 OpenCode/Codex 等）
-  const avgLatency = (recentOkLogs.length > 0 && routeAvgLatency > 0)
-    ? routeAvgLatency
-    : (dbAvgLatency > 0 ? dbAvgLatency : routeAvgLatency);
-
+export function ModelRoutesPanel({ routes, loadSceneData, focusId }) {
+  const { t } = useLang();
+  const [expandedRoute, setExpandedRoute] = useState(focusId);
+  const [newRoute, setNewRoute] = useState(null);
+  const { availableModels, sources, loadAvailableModels } = useRouteModels(true, true);
+  const { logEntries, network } = useRouteHistory();
+  const availSet = useMemo(() => new Set(availableModels.map(m => m.id)), [availableModels]);
+  const focusRef = useRef(null);
+  useEffect(() => {
+    if (focusId) focusRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [focusId, routes.length]);
   // ── Route / model health: derived from recent log entries ─────────────────
   // Covers both scene-route keys (llm-router-xxx) and direct model keys
   const routeHealth = React.useMemo(() => {
     // Collect all known model_keys: from routes + from keysScene
     const allKeys = new Set([
       ...routes.map(r => r.model_key).filter(Boolean),
-      ...keysScene.map(k => k.model_key).filter(Boolean),
     ]);
     const map = {};
     for (const key of allKeys) {
@@ -5135,7 +5039,7 @@ export default function Gateway() {
       };
     }
     return map;
-  }, [logEntries, routes, keysScene]);
+  }, [logEntries, routes]);
 
   // ── Scene route actions ────────────────────────────────────────────────────
 
@@ -5166,95 +5070,14 @@ export default function Gateway() {
     catch (e) { alert(t('gateway.common.deleteFailed')); }
   };
 
-  // ── App key actions ────────────────────────────────────────────────────────
-
-  async function handleCreateAppKey() {
-    if (!appNote.trim()) return;
-    setAppBusy(true);
-    setAppKey(null);
-    setAppRouteMode(null);
-    setAppSceneId('');
-    setAppModelId('');
-    setAppRouterModel('');
-    try {
-      const key = await getLocalConfig().createKey({ note: appNote.trim() });
-      setAppKey(key);
-      setNewKeyId(key.id);
-      await loadSceneData();
-    } catch (e) {
-      alert(t('gateway.common.createFailed', { msg: e.message }));
-    } finally {
-      setAppBusy(false);
-    }
-  }
-
-  async function handleDeleteKey(keyId) {
-    if (!confirm(t('gateway.route.confirmDeleteKey'))) return;
-    try { await getLocalConfig().deleteKey(keyId); await loadSceneData(); }
-    catch (e) { alert(t('gateway.common.deleteFailed')); }
-  }
-
   // 降级链在模型列表里调整，不进场景路由。
   const sceneRouteRows = useMemo(
     () => (routes || []).filter(route => !route.list_route),
     [routes],
   );
 
-  // ── Render ──────────────────────────────────────────────────────────────────
-
   return (
-    <div className="px-4 py-4 space-y-3.5">
-
-      {/* 页头：网关名字 + 两个地址胶囊（模型 /v1、智能体 /v1/agent，点一下复制）+ 重启。
-          各智能体怎么调用、用哪个 Key，在下面各自那一行里看。 */}
-      <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-        <span className="relative flex h-2.5 w-2.5" aria-hidden>
-          <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${status?.running ? 'bg-green-500' : 'bg-zinc-400'}`} />
-        </span>
-        <h1 className="tb-page-title text-xl font-semibold text-zinc-900 dark:text-zinc-100">{t('gateway.title')}</h1>
-        {status && !status.running && (
-          <span className="text-xs px-2 py-0.5 rounded-full border bg-zinc-100 dark:bg-zinc-800 text-zinc-500 border-zinc-300 dark:border-zinc-700">{t('gateway.stopped')}</span>
-        )}
-        {[
-          [t('gateway.surface.gateway'), localBase],
-          [t('gateway.surface.agent'), `${localBase.replace(/\/$/, '')}/agent`],
-        ].map(([label, url]) => (
-          <GatewayPill key={url} label={label} url={url} running={!!status?.running} t={t} />
-        ))}
-          <button
-            onClick={async () => {
-              if (restarting) return;
-              setRestarting(true);
-              await getGateway().restart();
-              await new Promise(r => setTimeout(r, 600));
-              await refresh();
-              setRestarting(false);
-            }}
-            disabled={restarting}
-            title={t('gateway.restartTitle')}
-            className="ml-auto shrink-0 flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-600 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"
-              className={`w-3.5 h-3.5 ${restarting ? 'animate-spin' : ''}`}>
-              <path fillRule="evenodd" d="M13.836 2.477a.75.75 0 0 1 .75.75v3.182a.75.75 0 0 1-.75.75h-3.182a.75.75 0 0 1 0-1.5h1.37l-.84-.841a4.5 4.5 0 0 0-7.08 1.01.75.75 0 1 1-1.3-.75 6 6 0 0 1 9.44-1.344l.842.841V3.227a.75.75 0 0 1 .75-.75Zm-.911 7.5A.75.75 0 0 1 13.199 11a6 6 0 0 1-9.44 1.344l-.84-.841v1.371a.75.75 0 0 1-1.5 0V9.691a.75.75 0 0 1 .75-.75H5.35a.75.75 0 0 1 0 1.5H3.98l.841.841a4.5 4.5 0 0 0 7.08-1.01.75.75 0 0 1 1.025-.295Z" clipRule="evenodd" />
-            </svg>
-            {restarting ? t('gateway.restarting') : t('gateway.restart')}
-          </button>
-      </div>
-
-      {/* 应用列表 / 场景路由 Tab — 大面板用更透的 soft-panel */}
-      <div className="tb-soft-panel rounded-2xl overflow-hidden min-w-0">
-        {/* Tab0: 应用列表 & 托管 */}
-        {statusError && <div role="alert" className="mb-3 text-sm text-amber-700 dark:text-amber-300">{t('reliability.statusUnknown')}: {statusError}{statusUpdated ? ` · ${t('reliability.lastUpdated')} ${new Date(statusUpdated).toLocaleTimeString()}` : ''} <button type="button" className="underline" onClick={() => refresh({ models: false })}>{t('reliability.retry')}</button></div>}
-          <AgentsSubTabs tab={gwTab} onTab={setGwTab} modelRoutes={sceneRouteRows.length} renderLoops={native ? null : () => <Loops embedded />} renderApps={() => (
-            <AppManager externalRoutes={routes} availableModels={availableModels} onActivity={refresh} />
-          )} renderRoutes={() => (
-        <div>
-        <SubTabBar value={routesSub} onChange={setRoutesSub} items={[
-          { id: 'model', label: t('gw2.model.count', { n: sceneRouteRows.length }) },
-          { id: 'agent', label: t('gw2.route.count', { n: agentRouteCount }) },
-        ]} />
-        {routesSub === 'agent' ? <AgentRoutesPanel /> : (
+    <>
         <div className="px-2.5 py-3 min-w-0">
         {/* 操作栏：新建（蓝色，最左）｜说明｜在线同步（最右）——布局与应用列表一致 */}
         <div className="flex items-center gap-2 mb-3 flex-wrap">
@@ -5264,7 +5087,7 @@ export default function Gateway() {
           >{t('gateway.route.new')}</button>
           <span className="text-xs text-zinc-400 dark:text-zinc-500">{t('gateway.route.hint')}</span>
           <div className="ml-auto">
-            <ImportConfigButton onImported={() => { refresh(); loadSceneData(); loadAvailableModels(); }} endpoint="/api/config/scenes" />
+            <ImportConfigButton onImported={() => { loadSceneData(); loadAvailableModels(); }} endpoint="/api/config/scenes" />
           </div>
         </div>
         <div className="space-y-2">
@@ -5276,7 +5099,6 @@ export default function Gateway() {
             const health = routeHealth[route.model_key] ?? { status: null, activeStep: null, degraded: false };
             const ftMs = health.first_token_ms;
             // 本地供给源是否缺少该路由用到的模型（缺则名称前的点也标红）
-            const availSet = new Set(availableModels.map(m => m.id));
             const _allSteps = [...(route.steps || []), ...(route.rules || []).flatMap(r => r.steps || [])];
             // strategy-only 步无 model，不参与"模型缺失"判定
             const routeMissing = _allSteps.some(s => (s.model || s.label) && !availSet.has(s.model || s.label));
@@ -5295,7 +5117,7 @@ export default function Gateway() {
             // 任一步配置了识图增强 → 列表显示标识，方便一眼辨认
             const hasVisionAssist = _allSteps.some(s => s?.vision_assist?.model);
             return (
-            <div key={route.id}>
+            <div key={route.id} ref={route.id === focusId ? focusRef : null}>
               <div
                 className="tb-soft-tile flex items-center gap-3 px-4 py-3 rounded-xl cursor-pointer"
                 onClick={() => setExpandedRoute(expandedRoute === route.id ? null : route.id)}
@@ -5388,20 +5210,46 @@ export default function Gateway() {
           )}
         </div>
         </div>
-        )}
-        </div>
-        )} />
+      <RouteHistory logEntries={logEntries} network={network} />
+    </>
+  );
+}
 
-      </div>
+function useRouteHistory(agent = false) {
+  const { user } = useAuth();
+  const [logEntries, setLog] = useState([]);
+  const [network, setNetwork] = useState(null);
+  const refresh = async () => {
+    const entries = await getGateway().getLog();
+    setLog((entries || []).filter(e => (e.kind === 'agent') === agent).slice(0, 50));
+  };
+  const loadNetwork = useCallback(async () => {
+    if (!user) { setNetwork(null); return; }
+    try { setNetwork(normalizeNetworkPayload(await getNetwork())); }
+    catch { /* 离线/未登录：日志侧回退成截断 worker_id */ }
+  }, [user]);
 
-      {/* 路由明细 — 仅在「场景路由」Tab 显示，应用列表 Tab 不显示 */}
-      {mainTab === 1 && (
-      <div ref={routeLogRef} tabIndex={-1} className="tb-soft-card rounded-2xl p-5 scroll-mt-3 outline-none">
+  useDisplayPolling(refresh, 15000);
+  useDisplayPolling(loadNetwork, 60000);
+  return { logEntries, network };
+}
+
+function AgentHistory() {
+  const { logEntries, network } = useRouteHistory(true);
+  return <RouteHistory logEntries={logEntries} network={network} />;
+}
+
+function RouteHistory({ logEntries, network }) {
+  const { t } = useLang();
+  const [selectedLog, setSelectedLog] = useState(null);
+  const fmtMs        = n => (n != null && n > 0) ? (n >= 1000 ? (n/1000).toFixed(1)+'s' : n+'ms') : null;
+  return (
+    <>
+      <div tabIndex={-1} className="tb-soft-card rounded-2xl p-5 scroll-mt-3 outline-none">
         <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200 mb-3">{t('gateway.log.title')}</h2>
         {logEntries.length === 0 ? (
           <p className="text-sm text-zinc-500">
-            {t('gateway.log.empty')}{' '}
-            <code className="font-mono text-green-600 dark:text-green-400">{localBase}</code>{t('gateway.log.emptySuffix')}
+            {t('gateway.log.empty')}
           </p>
         ) : (
           <div className="max-h-80 overflow-y-auto space-y-1.5 pr-1">
@@ -5519,9 +5367,7 @@ export default function Gateway() {
           </div>
         )}
       </div>
-      )}
-
       {selectedLog && <RouteLogDetailModal entry={selectedLog} onClose={() => setSelectedLog(null)} />}
-    </div>
+    </>
   );
 }

@@ -259,6 +259,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   config: {
     read:  () => ipcRenderer.invoke('config:read'),
     write: (cfg) => ipcRenderer.invoke('config:write', cfg),
+    merge: (patch) => ipcRenderer.invoke('config:merge', patch),
     scan:  () => ipcRenderer.invoke('config:scan'),
     importKeys: () => ipcRenderer.invoke('config:importKeys'),
   },
@@ -354,6 +355,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     probeModel:      (model) => ipcRenderer.invoke('gateway:probeModel', model),
     setStrategy:     (s) => ipcRenderer.invoke('gateway:setStrategy', s),
     testProvider:    (p) => ipcRenderer.invoke('gateway:testProvider', p),
+    stop:            () => ipcRenderer.invoke('desktopGateway:stop'),
+    localOnly:       (value) => ipcRenderer.invoke('desktopGateway:localOnly', value),
     restart:         () => ipcRenderer.invoke('gateway:restart'),
     refreshPeerModels: () => ipcRenderer.invoke('gateway:refreshPeerModels'),
     setUserAuth:       (jwt) => ipcRenderer.invoke('gateway:setUserAuth', jwt),

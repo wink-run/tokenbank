@@ -28,13 +28,14 @@ export async function alignSyncAccountSecretsFromCloud(cfg) {
   const picked = pickSyncAccountSecrets(local, remotes);
   if (picked.at > local.at && picked.value !== local.value) {
     try {
-      const latest = (await getConfig().read().catch(() => null)) || current;
-      await getConfig().write({
-        ...latest,
+      // The user may have changed the switch while the inventory request was in flight.
+      const latest = syncSecretsFromConfig(await getConfig().read());
+      if (latest.at >= picked.at) return latest;
+      await getConfig().merge({
         sync_account_secrets: picked.value,
         sync_account_secrets_at: picked.at,
       });
-    } catch { /* 离线仍用刚算出的值 */ }
+    } catch { return local; }
     // 设置页若正开着，立刻把开关改过来
     try {
       window.dispatchEvent(new CustomEvent('tb-sync-secrets-changed', { detail: picked }));

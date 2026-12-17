@@ -2,14 +2,14 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../store/index';
 import { useTheme } from '../store/theme';
-import { getConfig, getGateway } from '../api/adapter';
+import { getConfig, getLocalConfig } from '../api/adapter';
 import { alignSyncAccountSecretsFromCloud } from '../lib/sync-account-secrets';
 import { requestAccountsHeartbeat } from '../hooks/useDeviceReporter';
 import { useLang } from '../store/lang';
 import { useCurrency } from '../store/currency';
 import { useUpdater } from '../store/updater';
 import { defaultCurrencyForLang, DEFAULT_USD_CNY_RATE } from '../utils/currency';
-import { SERVER_URL_PLACEHOLDER, normalizeServerBase, syncCloudConfigUrl, bootstrapServerUrl } from '../config';
+import { SERVER_URL_PLACEHOLDER, normalizeServerBase, bootstrapServerUrl } from '../config';
 import DeleteAccount from '../components/DeleteAccount';
 
 /** 切换服务器时清除旧 token，避免跨服鉴权失败 */
@@ -54,7 +54,7 @@ function RemoteAccessRow() {
   async function toggle() {
     setBusy(true);
     try { setSt(await window.electronAPI.remoteAccess.set(!st.enabled)); }
-    catch { /* 保持原状 */ }
+    catch (e) { alert(e.message); }
     finally { setBusy(false); }
   }
   let note = '';
@@ -62,9 +62,9 @@ function RemoteAccessRow() {
   else if (st.enabled && st.error) note = st.error;
   else if (st.enabled && !st.signed_in) note = t('settings.remoteAccessNeedLogin');
   return (
-    <Row label={t('settings.remoteAccess')} hint={t('settings.remoteAccessHint')}>
+    <Row label={t('settings.remoteAccess')} hint={t('settings.remoteAccessHint', { port: st.port || 11431 })}>
       <div className="flex flex-col items-end gap-1">
-        <Toggle enabled={!!st.enabled} onChange={busy ? () => {} : toggle} />
+        <Toggle enabled={!!st.enabled} disabled={busy} onChange={toggle} />
         {note && <span className="text-[11px] text-amber-600 dark:text-amber-400 max-w-[260px] text-right">{note}</span>}
         {st.running && !note && st.urls?.length > 0 && (
           <span className="text-[11px] text-zinc-500 font-mono max-w-[260px] text-right break-all">{st.urls.slice(0, 2).join('  ')}</span>
@@ -75,32 +75,46 @@ function RemoteAccessRow() {
 }
 
 // ── Toggle helper ─────────────────────────────────────────────────────────────
-function Toggle({ enabled, onChange }) {
+function Toggle({ enabled, onChange, disabled = false }) {
   return (
-    <div onClick={onChange}
-      className={`relative w-9 h-5 rounded-full cursor-pointer transition-colors shrink-0 ${enabled ? 'bg-blue-600' : 'bg-gray-600'}`}>
-      <span className={`absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${enabled ? 'translate-x-4' : 'translate-x-0.5'}`} />
+    <button type="button" role="switch" aria-checked={enabled} aria-labelledby={React.useContext(RowLabel)}
+      disabled={disabled} onClick={onChange}
+      className={`relative block disabled:opacity-50 w-9 h-5 rounded-full cursor-pointer transition-colors shrink-0 ${enabled ? 'bg-blue-600' : 'bg-gray-600'}`}>
+      <span className={`absolute left-0 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${enabled ? 'translate-x-[18px]' : 'translate-x-0.5'}`} />
+    </button>
+  );
+}
+
+const RowLabel = React.createContext(undefined);
+function Row({ label, hint, children, id }) {
+  const labelId = React.useId();
+  return (
+    <div id={id} className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5">
+      <div className="flex-1 min-w-[140px]">
+        <div id={labelId} className="text-sm text-zinc-800 dark:text-zinc-200">{label}</div>
+        {hint && <div className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400 mt-0.5 break-words">{hint}</div>}
+      </div>
+      <div className="max-w-full"><RowLabel.Provider value={labelId}>{children}</RowLabel.Provider></div>
     </div>
   );
 }
 
-// ── Row helper ────────────────────────────────────────────────────────────────
-function Row({ label, hint, children, id }) {
+function Group({ title, hint, children }) {
   return (
-    <div id={id} className="flex items-center justify-between px-5 py-4">
-      <div>
-        <div className="text-sm text-zinc-800 dark:text-zinc-200">{label}</div>
-        {hint && <div className="text-xs text-gray-500 mt-0.5">{hint}</div>}
+    <section className="tb-soft-card rounded-2xl overflow-hidden">
+      <div className="px-4 sm:px-5 py-3.5">
+        <h3 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{title}</h3>
+        {hint && <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{hint}</p>}
       </div>
-      <div className="shrink-0 ml-4">{children}</div>
-    </div>
+      <div className="border-t divide-y border-zinc-200/60 divide-zinc-200/60 dark:border-white/10 dark:divide-white/10">{children}</div>
+    </section>
   );
 }
 
 function SelectRow({ label, hint, value, onChange, options }) {
   return (
     <Row label={label} hint={hint}>
-      <select value={value} onChange={e => onChange(e.target.value)}
+      <select aria-label={label} value={value} onChange={e => onChange(e.target.value)}
         className="bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-700 dark:text-zinc-300 focus:outline-none focus:border-blue-500">
         {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
@@ -130,8 +144,8 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
   const [purgeBusy, setPurgeBusy] = useState(false);
   const [purgeMsg, setPurgeMsg] = useState('');
   async function handlePurge() {
-    const days = Math.max(1, Math.min(3650, parseInt(purgeDays, 10) || 0));
-    if (!days || !window.electronAPI?.localStats?.purgeOlder) return;
+    const days = Number(purgeDays);
+    if (!Number.isInteger(days) || days < 1 || days > 3650 || !window.electronAPI?.localStats?.purgeOlder) return;
     if (!window.confirm(t('settings.purgeConfirm', { days }))) return;
     setPurgeBusy(true);
     setPurgeMsg('');
@@ -157,20 +171,13 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
   }
 
   // 货币展示（内部仍以 USD 结算）
-  const [displayCurrency, setDisplayCurrency] = useState(currency);
   const [usdCnyRateInput, setUsdCnyRateInput] = useState(String(usdCnyRate));
 
   // Gateway settings
-  const [gatewayPort,    setGatewayPort]    = useState(11430);
-  const [autoLaunch,     setAutoLaunch]     = useState(false);
-  const [reqTimeout,     setReqTimeout]     = useState('60');
-  const [maxConcurrent,  setMaxConcurrent]  = useState('8');
-  const [logLevel,       setLogLevel]       = useState('warn');
-
-  // Routing settings
-  const [retryCount,     setRetryCount]     = useState('1');
-  const [healthInterval, setHealthInterval] = useState('60');
-  const [keepRouteLogs,  setKeepRouteLogs]  = useState(true);
+  const [localOnly, setLocalOnly] = useState(null);
+  const initialLocalOnly = useRef(null);
+  const [reqTimeout, setReqTimeout] = useState('300');
+  const [logLevel, setLogLevel] = useState('warn');
 
   // Compression settings（仅内置无损 JSON 压缩）
   const [compressEnabled, setCompressEnabled] = useState(false);
@@ -178,90 +185,94 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
   const [hideDockIcon, setHideDockIcon] = useState(false);
   // 跨终端同步时是否带上 API Key / 登录凭证（默认关）
   const [syncAccountSecrets, setSyncAccountSecrets] = useState(false);
-  // 上次对齐到的开关和时间。没改开关就保存其它设置时，不刷新时间，避免盖过其它终端
-  const syncSecretsLoaded = useRef({ value: false, at: 0 });
+  // 保存开关期间，跳过跨端刷新。
   const syncSecretsTouched = useRef(false);
+  const syncRevision = useRef(0);
   const isMac = window.electronAPI?.platform === 'darwin';
 
   const location = useLocation();
-  const [savedMsg, setSavedMsg] = useState('');
-  const [saving,   setSaving]   = useState(false);
-
+  const settingsRef = useRef(null);
+  const [feedback, setFeedback] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [serverDraft, setServerDraft] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [reload, setReload] = useState(0);
+  const active = location.pathname === (embedded ? '/account' : '/config');
+  const canMaintain = isDesktop || window.electronAPI?.diagnostics?.export || window.electronAPI?.localStats?.purgeOlder;
   // 同步全局货币设置到表单
   useEffect(() => {
-    setDisplayCurrency(currency);
     setUsdCnyRateInput(String(usdCnyRate));
-  }, [currency, usdCnyRate]);
+  }, [usdCnyRate]);
 
-  // Load saved config on mount
+  // The standalone and embedded settings pages are kept alive separately.
   useEffect(() => {
+    if (!active) return;
+    const revision = syncRevision.current;
     let cancelled = false;
-    getConfig().read().then(async (cfg) => {
-      if (!cfg || cancelled) return;
-      if (cfg.gateway_port)      setGatewayPort(cfg.gateway_port);
-      if (cfg.auto_launch != null) setAutoLaunch(!!cfg.auto_launch);
-      if (cfg.req_timeout)       setReqTimeout(String(cfg.req_timeout));
-      if (cfg.max_concurrent)    setMaxConcurrent(String(cfg.max_concurrent));
-      if (cfg.log_level)         setLogLevel(cfg.log_level);
-      if (cfg.retry_count != null) setRetryCount(String(cfg.retry_count));
-      if (cfg.health_interval)   setHealthInterval(String(cfg.health_interval));
-      if (cfg.keep_route_logs != null) setKeepRouteLogs(!!cfg.keep_route_logs);
+    getConfig().read().then(cfg => {
+      if (cancelled) return;
+      setLoadError('');
+      if (!cfg) return;
+      setReqTimeout(String(Number(cfg.req_timeout) > 0 ? Math.max(180, Number(cfg.req_timeout)) : 300));
+      if (cfg.log_level) setLogLevel(cfg.log_level);
       if (cfg.compress) setCompressEnabled(!!cfg.compress.enabled);
-      if (cfg.currency) setDisplayCurrency(cfg.currency === 'USD' ? 'USD' : 'CNY');
-      if (cfg.usd_cny_rate != null) setUsdCnyRateInput(String(cfg.usd_cny_rate));
       // 默认 false：未设置时不隐藏 Dock
       setHideDockIcon(!!cfg.hide_dock_icon);
-      const shared = await alignSyncAccountSecretsFromCloud(cfg);
-      if (cancelled || syncSecretsTouched.current) return;
-      syncSecretsLoaded.current = { value: !!shared.value, at: Number(shared.at) || 0 };
-      setSyncAccountSecrets(!!shared.value);
-    }).catch(() => {});
-    // Read live gateway port from status
-    getGateway().status().then(s => {
-      if (s?.port) setGatewayPort(s.port);
+      if (!syncSecretsTouched.current && revision === syncRevision.current) setSyncAccountSecrets(!!cfg.sync_account_secrets);
+    }).catch(e => { if (!cancelled) setLoadError(e.message); });
+    window.electronAPI?.gateway?.localOnly?.().then(value => {
+      if (!cancelled) { initialLocalOnly.current ??= value; setLocalOnly(value); }
     }).catch(() => {});
     window.electronAPI?.updater?.getSettings?.().then(s => {
       if (s?.allowPrerelease != null) setAllowPrerelease(!!s.allowPrerelease);
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, []);
+  }, [reload, active]);
 
   useEffect(() => {
-    if (location.state?.focus !== 'sync-secrets') return;
-    document.getElementById('sync-account-secrets')?.scrollIntoView({ block: 'center' });
-  }, [location.state]);
+    if (!active) return;
+    const focus = location.state?.focus;
+    if (focus === 'settings') {
+      if (!embedded) settingsRef.current?.scrollIntoView({ block: 'start' });
+    }
+    if (focus === 'sync-secrets') {
+      const frame = requestAnimationFrame(() => document.getElementById('sync-account-secrets')?.scrollIntoView({ block: 'center' }));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [active, location.key]);
 
   // 设置页开着时，跟着其它终端把开关关掉或打开（KeepAlive 不会重新挂载）
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     const pull = async () => {
       if (syncSecretsTouched.current) return;
+      const version = syncRevision.current;
       const cfg = await getConfig().read().catch(() => null);
-      if (!cfg || cancelled || syncSecretsTouched.current) return;
+      if (!cfg || cancelled || syncSecretsTouched.current || version !== syncRevision.current) return;
       const shared = await alignSyncAccountSecretsFromCloud(cfg);
-      if (cancelled || syncSecretsTouched.current) return;
-      syncSecretsLoaded.current = { value: !!shared.value, at: Number(shared.at) || 0 };
+      if (cancelled || syncSecretsTouched.current || version !== syncRevision.current) return;
       setSyncAccountSecrets(!!shared.value);
     };
     const onChanged = () => { pull(); };
     window.addEventListener('tb-sync-secrets-changed', onChanged);
     window.addEventListener('focus', onChanged);
-    const timer = location.pathname === '/config' ? setInterval(pull, 8000) : null;
-    if (location.pathname === '/config') pull();
+    const timer = setInterval(pull, 8000);
+    pull();
     return () => {
       cancelled = true;
       window.removeEventListener('tb-sync-secrets-changed', onChanged);
       window.removeEventListener('focus', onChanged);
       if (timer) clearInterval(timer);
     };
-  }, [location.pathname]);
+  }, [active]);
 
   async function handleAllowPrereleaseChange(next) {
     setAllowPrerelease(next);
     setUpdateMsg('');
     try {
       await window.electronAPI?.updater?.setAllowPrerelease?.(next);
-    } catch { /* 离线 */ }
+    } catch (e) { setAllowPrerelease(!next); setUpdateMsg(e.message); }
   }
 
   async function handleCheckUpdate() {
@@ -286,75 +297,75 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
     }
   }
 
-  async function handleSave() {
+  // Write only the preferences changed here. Other pages can update providers concurrently.
+  async function save(patch, apply) {
+    if (saving) return;
     setSaving(true);
+    setFeedback(null);
     try {
-      const base = persistServerUrl(serverUrl);
-      setServerUrl(base);
-      await syncCloudConfigUrl(base);
-      const current = (await getConfig().read().catch(() => null)) || {};
-      const rate = Math.max(0.01, Number(usdCnyRateInput) || DEFAULT_USD_CNY_RATE);
-      const secretsChanged = !!syncAccountSecrets !== !!syncSecretsLoaded.current.value;
-      const secretsAt = secretsChanged ? Date.now() : (Number(syncSecretsLoaded.current.at) || 0);
-      await getConfig().write({
-        ...current,
-        gateway_port:    Number(gatewayPort),
-        auto_launch:     autoLaunch,
-        req_timeout:     Number(reqTimeout),
-        max_concurrent:  Number(maxConcurrent),
-        log_level:       logLevel,
-        retry_count:     Number(retryCount),
-        health_interval: Number(healthInterval),
-        keep_route_logs: keepRouteLogs,
-        compress: { enabled: compressEnabled },
-        currency: displayCurrency,
-        usd_cny_rate: rate,
-        hide_dock_icon: isMac ? hideDockIcon : false,
-        sync_account_secrets: !!syncAccountSecrets,
-        sync_account_secrets_at: secretsAt,
-      });
-      syncSecretsLoaded.current = { value: !!syncAccountSecrets, at: secretsAt };
-      syncSecretsTouched.current = false;
-      // 开关变了就马上上报，另一端不用干等下一轮心跳
-      if (secretsChanged) requestAccountsHeartbeat();
-      applySettings({ currency: displayCurrency, usdCnyRate: rate });
-      if (isMac) {
-        try { await window.electronAPI?.app?.setHideDockIcon?.(hideDockIcon); } catch { /* ignore */ }
-      }
-      setSavedMsg(t('settings.saved'));
-      setTimeout(() => setSavedMsg(''), 2000);
+      const result = await getConfig().merge(patch);
+      if (result?.ok === false) throw new Error(result.error || t('settings.writeFailed'));
+      apply();
+      setFeedback({ text: t('settings.saved') });
+    } catch (e) {
+      setFeedback({ error: true, text: t('gateway.common.saveFailed', { msg: e.message }) });
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleReset() {
-    setGatewayPort(11430); setAutoLaunch(false); setReqTimeout('60');
-    setMaxConcurrent('8'); setLogLevel('warn'); setRetryCount('1');
-    setHealthInterval('60'); setKeepRouteLogs(true);
-    setCompressEnabled(false);
-    setHideDockIcon(false);
-    setSyncAccountSecrets(false);
-    const defCur = defaultCurrencyForLang(lang);
-    setDisplayCurrency(defCur);
-    setUsdCnyRateInput(String(DEFAULT_USD_CNY_RATE));
-    applySettings({ currency: defCur, usdCnyRate: DEFAULT_USD_CNY_RATE });
+  function changeSync() {
+    const next = !syncAccountSecrets;
+    if (next && !window.confirm(t('settings.enableSync'))) return;
+    const at = Date.now();
+    syncRevision.current++;
+    syncSecretsTouched.current = true;
+    save({ sync_account_secrets: next, sync_account_secrets_at: at }, () => {
+      setSyncAccountSecrets(next);
+      requestAccountsHeartbeat();
+    }).finally(() => { syncSecretsTouched.current = false; });
   }
 
-  /** 货币/汇率切换后立即全局生效（与主题、语言一致，无需等保存） */
-  function handleCurrencyChange(c) {
-    setDisplayCurrency(c);
-    applySettings({
-      currency: c,
-      usdCnyRate: Math.max(0.01, Number(usdCnyRateInput) || DEFAULT_USD_CNY_RATE),
-    });
+  function saveRate() {
+    const rate = Number(usdCnyRateInput);
+    if (!Number.isFinite(rate) || rate < 0.01) {
+      setFeedback({ error: true, text: t('settings.invalidRate') });
+      return;
+    }
+    save({ usd_cny_rate: rate }, () => applySettings({ usdCnyRate: rate }));
   }
 
-  function handleRateChange(raw) {
-    setUsdCnyRateInput(raw);
-    const rate = Math.max(0.01, Number(raw) || DEFAULT_USD_CNY_RATE);
-    applySettings({ currency: displayCurrency, usdCnyRate: rate });
+  async function changeServer() {
+    const next = normalizeServerBase(serverDraft);
+    try {
+      const url = new URL(next);
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
+    } catch {
+      setFeedback({ error: true, text: t('settings.invalidServer') });
+      return;
+    }
+    if (next === serverUrl) { setServerDraft(null); return; }
+    if (!window.confirm(t('settings.switchConfirm', { url: next }))) return;
+    setSaving(true);
+    try {
+      if (user) onLogout();
+      const result = await getLocalConfig().setCloudConfig({ url: next, token: null });
+      if (result?.ok === false) throw new Error(result.error || t('settings.writeFailed'));
+      persistServerUrl(next);
+      setServerUrl(next);
+      setServerDraft(null);
+
+      setFeedback({ text: t('settings.saved') });
+    } catch (e) {
+      setFeedback({ error: true, text: e.message });
+    } finally { setSaving(false); }
   }
+
+  useEffect(() => {
+    if (!feedback || feedback.error) return;
+    const timer = setTimeout(() => setFeedback(null), 2200);
+    return () => clearTimeout(timer);
+  }, [feedback]);
 
   const THEME_OPTIONS = [
     { value: 'light',  label: t('theme.light') },
@@ -373,7 +384,7 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
   ];
 
   return (
-    <div className={embedded ? 'space-y-4 w-full' : 'px-4 py-4 space-y-4 w-full max-w-4xl mx-auto'}>
+    <div ref={settingsRef} className={embedded ? 'space-y-4 w-full' : 'px-4 py-4 space-y-4 w-full max-w-4xl mx-auto'}>
 
       {/* Header：嵌在个人页时用小标题 */}
       {embedded ? (
@@ -385,92 +396,92 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
       </div>
       )}
 
-      {/* Gateway section */}
-      <div className="tb-soft-card rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/40 dark:border-white/[0.06]">
-          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.gateway')}</h2>
-        </div>
-        <div className="divide-y divide-white/40 dark:divide-white/[0.06]">
-          <Row label={t('settings.port')} hint={t('settings.portHint')}>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                value={gatewayPort}
-                onChange={e => setGatewayPort(e.target.value)}
-                className="w-24 bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-800 dark:text-zinc-200 text-right font-mono focus:outline-none focus:border-blue-500"
-              />
-              <span className="text-xs text-gray-600">{t('settings.restartNote')}</span>
-            </div>
-          </Row>
-          <Row label={t('settings.autoLaunch')} hint={t('settings.autoLaunchHint')}>
-            <Toggle enabled={autoLaunch} onChange={() => setAutoLaunch(v => !v)} />
+      {loadError && <p role="alert" className="text-xs text-amber-600">{loadError} <button onClick={() => setReload(n => n + 1)}>{t('reliability.retry')}</button></p>}
+      <fieldset disabled={saving} className="space-y-3 sm:space-y-4 min-w-0">
+        {(localOnly !== null || isDesktop) && <Group title={t('settings.access')}>
+          {localOnly !== null && (
+            <Row label={t('service.lan')} hint={t('service.lanHint')}>
+              <Toggle enabled={!localOnly} onChange={async () => {
+                if (localOnly && !window.confirm(t('service.confirmLan'))) return;
+                try { setLocalOnly(await window.electronAPI.gateway.localOnly(!localOnly)); }
+                catch (e) { alert(e.message); }
+              }} />
+            </Row>
+          )}
+          {isDesktop && <RemoteAccessRow />}
+          {localOnly !== initialLocalOnly.current && <p role="status" className="px-5 py-3 text-xs text-amber-600">{t('settings.relaunch')}</p>}
+        </Group>}
+        <Group title={t('settings.requests')} hint={t('settings.autoSave')}>
+          <Row label={t('settings.compression')} hint={t('settings.compressEnabledHint')}>
+            <Toggle enabled={compressEnabled} onChange={() => save({ compress: { enabled: !compressEnabled } }, () => setCompressEnabled(!compressEnabled))} />
           </Row>
           <SelectRow label={t('settings.reqTimeout')} hint={t('settings.reqTimeoutHint')}
-            value={reqTimeout} onChange={setReqTimeout}
-            options={[
-              { value: '30', label: t('settings.timeout30') },
-              { value: '60', label: t('settings.timeout60') },
-              { value: '120', label: t('settings.timeout120') },
-              { value: '0', label: t('settings.timeoutUnlimited') },
-            ]}
+            value={reqTimeout} onChange={value => save({ req_timeout: Number(value) }, () => setReqTimeout(value))}
+            options={[...new Set(['180', '300', '600', reqTimeout])].map(value => ({
+              value, label: t('settings.seconds', { n: value }),
+            }))} />
+        </Group>
+        <Group title={t('settings.deviceSync')}>
+          <Row id="sync-account-secrets" label={t('settings.syncAccountSecrets')} hint={t('settings.syncAccountSecretsHint')}>
+            <Toggle enabled={syncAccountSecrets} onChange={changeSync} />
+          </Row>
+        </Group>
+      {/* Server URL */}
+      <div className="tb-soft-card rounded-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-white/40 dark:border-white/[0.06]">
+          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.server')}</h2>
+        </div>
+        <div className="px-5 py-4">
+          <div className="text-xs text-gray-500 mb-2">{t('settings.serverUrlHint')}</div>
+          <input
+            type="text"
+            aria-label={t('settings.server')}
+            value={serverDraft ?? serverUrl}
+            onChange={e => setServerDraft(e.target.value)}
+            placeholder={SERVER_URL_PLACEHOLDER}
+            className="w-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-800 dark:text-zinc-200 placeholder-gray-400 dark:placeholder-gray-600 focus:outline-none focus:border-blue-500 font-mono"
           />
-          <SelectRow label={t('settings.maxConcurrent')} hint={t('settings.maxConcurrentHint')}
-            value={maxConcurrent} onChange={setMaxConcurrent}
-            options={[{ value: '4', label: '4' }, { value: '8', label: '8' }, { value: '16', label: '16' }, { value: '32', label: '32' }]}
-          />
-          <SelectRow label={t('settings.logLevel')} hint={t('settings.logLevelHint')}
-            value={logLevel} onChange={setLogLevel}
-            options={[
-              { value: 'error', label: 'Error' },
-              { value: 'warn', label: 'Warn' },
-              { value: 'info', label: 'Info' },
-              { value: 'debug', label: 'Debug' },
-            ]}
-          />
+          {serverDraft !== null && <div className="flex gap-4 mt-3 text-xs">
+            <button type="button" className="text-blue-500" onClick={changeServer}>{t('settings.switchServer')}</button>
+            <button type="button" onClick={() => setServerDraft(null)}>{t('gateway.common.cancel')}</button>
+          </div>}
         </div>
       </div>
 
-      {/* Routing section */}
+      {!embedded && (
       <div className="tb-soft-card rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-white/40 dark:border-white/[0.06]">
-          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.routing')}</h2>
+          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.account')}</h2>
         </div>
         <div className="divide-y divide-white/40 dark:divide-white/[0.06]">
-          <SelectRow label={t('settings.retryCount')} hint={t('settings.retryCountHint')}
-            value={retryCount} onChange={setRetryCount}
-            options={[
-              { value: '0', label: t('settings.retry0') },
-              { value: '1', label: t('settings.retry1') },
-              { value: '2', label: t('settings.retry2') },
-              { value: '3', label: t('settings.retry3') },
-            ]}
-          />
-          <SelectRow label={t('settings.healthInterval')} hint={t('settings.healthIntervalHint')}
-            value={healthInterval} onChange={setHealthInterval}
-            options={[
-              { value: '30', label: t('settings.health30') },
-              { value: '60', label: t('settings.health60') },
-              { value: '300', label: t('settings.health300') },
-              { value: '0', label: t('settings.healthOff') },
-            ]}
-          />
-          <Row label={t('settings.keepRouteLogs')} hint={t('settings.keepRouteLogsHint')}>
-            <Toggle enabled={keepRouteLogs} onChange={() => setKeepRouteLogs(v => !v)} />
-          </Row>
+          {user ? (
+            <>
+              <Row label={t('config.email')} hint={user.email}>
+                <span className="text-xs text-gray-500 bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 rounded-lg">
+                  {user.nickname || '—'}
+                </span>
+              </Row>
+              <AccountActions onLogout={onLogout} />
+            </>
+          ) : (
+            <div className="px-5 py-4 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-sm text-zinc-800 dark:text-zinc-200">{t('sidebar.guest')}</div>
+                <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">{t('settings.loginHint')}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/login')}
+                className="shrink-0 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg transition-colors"
+              >
+                {t('config.login')}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Compression section */}
-      <div className="tb-soft-card rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/40 dark:border-white/[0.06]">
-          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.compression')}</h2>
-        </div>
-        <div className="divide-y divide-white/40 dark:divide-white/[0.06]">
-          <Row label={t('settings.compressEnabled')} hint={t('settings.compressEnabledHint')}>
-            <Toggle enabled={compressEnabled} onChange={() => setCompressEnabled(v => !v)} />
-          </Row>
-        </div>
-      </div>
+      )}
 
       {/* Appearance section */}
       <div className="tb-soft-card rounded-2xl overflow-hidden">
@@ -498,25 +509,29 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
               ))}
             </div>
           </Row>
-          <SelectRow label={t('settings.currency')} hint={t('settings.currencyHint')}
-            value={displayCurrency} onChange={handleCurrencyChange}
-            options={CURRENCY_OPTIONS}
-          />
           {isMac && isDesktop && (
             <Row label={t('settings.hideDockIcon')} hint={t('settings.hideDockIconHint')}>
               <Toggle
                 enabled={hideDockIcon}
                 onChange={async () => {
                   const next = !hideDockIcon;
-                  setHideDockIcon(next);
+
                   try {
                     await window.electronAPI?.app?.setHideDockIcon?.(next);
-                  } catch { /* ignore */ }
+                    setHideDockIcon(next);
+                  } catch (e) { setFeedback({ error: true, text: e.message }); }
                 }}
               />
             </Row>
           )}
-          {isDesktop && <RemoteAccessRow />}
+
+        </div>
+      </div>
+      <Group title={t('settings.costDisplay')}>
+          <SelectRow label={t('settings.currency')} hint={t('settings.currencyHint')}
+            value={currency} onChange={value => save({ currency: value }, () => applySettings({ currency: value }))}
+            options={CURRENCY_OPTIONS}
+          />
           <Row label={t('settings.usdCnyRate')} hint={t('settings.usdCnyRateHint')}>
             <div className="flex items-center gap-2">
               <span className="text-xs text-zinc-500">1 USD =</span>
@@ -525,15 +540,24 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
                 min="0.01"
                 step="0.01"
                 value={usdCnyRateInput}
-                onChange={e => handleRateChange(e.target.value)}
+                aria-label={t('settings.usdCnyRate')}
+                onChange={e => setUsdCnyRateInput(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') saveRate(); }}
                 className="w-20 bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-800 dark:text-zinc-200 text-right font-mono focus:outline-none focus:border-blue-500"
               />
               <span className="text-xs text-zinc-500">CNY</span>
+              {String(usdCnyRate) !== usdCnyRateInput && <button className="text-xs text-blue-500" onClick={saveRate}>{t('settings.apply')}</button>}
             </div>
           </Row>
-        </div>
-      </div>
-
+        <button type="button" className="px-5 py-3 text-xs text-blue-500" onClick={() => {
+          const defaults = { currency: defaultCurrencyForLang(lang), usd_cny_rate: DEFAULT_USD_CNY_RATE };
+          save(defaults, () => {
+            setUsdCnyRateInput(String(DEFAULT_USD_CNY_RATE));
+            applySettings({ currency: defaults.currency, usdCnyRate: DEFAULT_USD_CNY_RATE });
+          });
+        }}>{t('settings.resetCosts')}</button>
+      </Group>
+      {canMaintain && <>
       {/* 应用更新（仅桌面端） */}
       {isDesktop && (
         <div className="tb-soft-card rounded-2xl overflow-hidden">
@@ -579,28 +603,35 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
         </div>
       )}
 
-      {/* Server URL */}
+      {isDesktop && <Group title={t('settings.logLevel')}>
+        <Row label={t('settings.debugCursor')} hint={t('settings.logLevelHint')}>
+          <Toggle enabled={logLevel === 'debug'} onChange={() => {
+            const value = logLevel === 'debug' ? 'warn' : 'debug';
+            save({ log_level: value }, () => setLogLevel(value));
+          }} />
+        </Row>
+      </Group>}
+      {window.electronAPI?.diagnostics?.export && (
       <div className="tb-soft-card rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-white/40 dark:border-white/[0.06]">
-          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.server')}</h2>
+          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.diagnostics')}</h2>
+          <p className="text-xs text-gray-500 mt-0.5">{t('settings.diagnosticsHint')}</p>
         </div>
-        <div className="px-5 py-4">
-          <div className="text-xs text-gray-500 mb-2">{t('settings.serverUrlHint')}</div>
-          <input
-            type="text"
-            value={serverUrl}
-            onChange={e => setServerUrl(e.target.value)}
-            onBlur={async e => {
-              const v = persistServerUrl(e.target.value);
-              setServerUrl(v);
-              await syncCloudConfigUrl(v);
-            }}
-            placeholder={SERVER_URL_PLACEHOLDER}
-            className="w-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-800 dark:text-zinc-200 placeholder-gray-400 dark:placeholder-gray-600 focus:outline-none focus:border-blue-500 font-mono"
-          />
+        <div className="px-5 py-4 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={handleExportDiagnostics}
+            disabled={diagBusy}
+            className="text-sm px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-medium transition-colors"
+          >
+            {diagBusy ? t('settings.diagExporting') : t('settings.diagExport')}
+          </button>
+          {diagMsg && <span className="text-xs text-zinc-500 dark:text-zinc-400">{diagMsg}</span>}
+          <span className="text-xs text-gray-400 dark:text-gray-500 w-full">{t('settings.diagRedactNote')}</span>
         </div>
       </div>
 
+      )}
       {/* 历史 Trace：用量和任务明细 */}
       {window.electronAPI?.localStats?.purgeOlder && (
         <div className="tb-soft-card rounded-2xl overflow-hidden">
@@ -621,7 +652,7 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
             <button
               type="button"
               onClick={handlePurge}
-              disabled={purgeBusy}
+              disabled={purgeBusy || !Number.isInteger(Number(purgeDays)) || Number(purgeDays) < 1 || Number(purgeDays) > 3650}
               className="text-sm px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 dark:bg-zinc-700 dark:hover:bg-zinc-600 disabled:opacity-50 text-white font-medium transition-colors"
             >
               {purgeBusy ? t('settings.purgeBusy') : t('settings.purgeBtn')}
@@ -631,87 +662,12 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
         </div>
       )}
 
-      {/* Diagnostics / troubleshooting section */}
-      <div className="tb-soft-card rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/40 dark:border-white/[0.06]">
-          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.diagnostics')}</h2>
-          <p className="text-xs text-gray-500 mt-0.5">{t('settings.diagnosticsHint')}</p>
-        </div>
-        <div className="px-5 py-4 flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={handleExportDiagnostics}
-            disabled={diagBusy}
-            className="text-sm px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-medium transition-colors"
-          >
-            {diagBusy ? t('settings.diagExporting') : t('settings.diagExport')}
-          </button>
-          {diagMsg && <span className="text-xs text-zinc-500 dark:text-zinc-400">{diagMsg}</span>}
-          <span className="text-xs text-gray-400 dark:text-gray-500 w-full">{t('settings.diagRedactNote')}</span>
-        </div>
-      </div>
-
-      {/* Account section */}
-      <div className="tb-soft-card rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/40 dark:border-white/[0.06]">
-          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('settings.account')}</h2>
-        </div>
-        <div className="divide-y divide-white/40 dark:divide-white/[0.06]">
-          <Row id="sync-account-secrets" label={t('settings.syncAccountSecrets')} hint={t('settings.syncAccountSecretsHint')}>
-            <Toggle enabled={syncAccountSecrets} onChange={() => {
-              syncSecretsTouched.current = true;
-              setSyncAccountSecrets(v => !v);
-            }} />
-          </Row>
-          {user ? (
-            <>
-              <Row label={t('config.email')} hint={user.email}>
-                <span className="text-xs text-gray-500 bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 rounded-lg">
-                  {user.nickname || '—'}
-                </span>
-              </Row>
-              <div className="flex items-center justify-between px-5 py-4">
-                <div>
-                  <div className="text-sm text-red-600 dark:text-red-400">{t('settings.logout')}</div>
-                  <div className="text-xs text-gray-500 mt-0.5">{t('settings.logoutHint')}</div>
-                </div>
-                <button onClick={onLogout}
-                  className="text-xs text-red-600 dark:text-red-400 hover:text-red-300 bg-red-100 dark:bg-red-900/20 border border-red-300 dark:border-red-800/50 px-3 py-1.5 rounded-lg transition-colors">
-                  {t('settings.signOut')}
-                </button>
-              </div>
-              <DeleteAccount />
-            </>
-          ) : (
-            <div className="px-5 py-4 flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <div className="text-sm text-zinc-800 dark:text-zinc-200">{t('sidebar.guest')}</div>
-                <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">{t('settings.loginHint')}</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => navigate('/login')}
-                className="shrink-0 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg transition-colors"
-              >
-                {t('config.login')}
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Save row */}
-      <div className="flex items-center gap-3">
-        <button onClick={handleSave} disabled={saving}
-          className="px-6 py-2.5 bg-blue-600 hover:bg-blue-500 dark:bg-[#3f6699] dark:hover:bg-[#4a73a8] disabled:opacity-50 text-white text-sm font-semibold rounded-xl transition-colors">
-          {saving ? t('settings.saving') : t('settings.save')}
-        </button>
-        <button onClick={handleReset}
-          className="px-4 py-2.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-zinc-700 dark:text-zinc-300 text-sm rounded-xl border border-zinc-300 dark:border-zinc-700 transition-colors">
-          {t('settings.reset')}
-        </button>
-        {savedMsg && <span className="text-xs text-green-600 dark:text-green-400">✓ {savedMsg}</span>}
-      </div>
+      </>}
+      </fieldset>
+      {(saving || feedback) && <div role={feedback?.error ? 'alert' : 'status'}
+        className={`sticky bottom-3 z-10 w-fit mx-auto rounded-lg px-4 py-2 text-xs shadow-md ${feedback?.error ? 'bg-red-700' : 'bg-zinc-800'} text-white`}>
+        {saving ? t('settings.saving') : feedback?.text}
+      </div>}
 
       {/* Version footer */}
       <div className="text-xs text-gray-400 dark:text-gray-600 pb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -730,5 +686,25 @@ function Settings({ user, onLogout, serverUrl, setServerUrl, embedded = false })
         <span>{t('settings.contact')}</span>
       </div>
     </div>
+  );
+}
+
+
+export function AccountActions({ onLogout }) {
+  const { t } = useLang();
+  return (
+    <>
+      <div className="flex items-center justify-between px-5 py-4">
+        <div>
+          <div className="text-sm text-red-600 dark:text-red-400">{t('settings.logout')}</div>
+          <div className="text-xs text-gray-500 mt-0.5">{t('settings.logoutHint')}</div>
+        </div>
+        <button type="button" onClick={onLogout}
+          className="shrink-0 min-h-11 sm:min-h-9 text-xs text-red-600 dark:text-red-400 hover:text-red-300 bg-red-100 dark:bg-red-900/20 border border-red-300 dark:border-red-800/50 px-3 py-1.5 rounded-lg transition-colors">
+          {t('settings.signOut')}
+        </button>
+      </div>
+      <DeleteAccount />
+    </>
   );
 }

@@ -5586,6 +5586,14 @@ app.whenReady().then(() => {
   require('../shared/shim-linker-bootstrap').installShimLinkerResolvers(readLocalConfig);
   // 端口占用检测：被占则弹框提示 + 退出，避免网关静默起不来后 app 假装在运行。
   const GATEWAY_PORT = 11430;
+  // Desktop-only preference, independent of account sync and the phone management port.
+  const localOnlyFile = path.join(app.getPath('userData'), 'gateway-local-only');
+  ipcMain.handle('desktopGateway:localOnly', (_event, value) => {
+    if (value === true) fs.writeFileSync(localOnlyFile, '1');
+    if (value === false) fs.rmSync(localOnlyFile, { force: true });
+    return fs.existsSync(localOnlyFile);
+  });
+  ipcMain.handle('desktopGateway:stop', () => gateway.stop());
   // 允许手机连接：管理口 = 网关端口 + 1（11431），开关在设置里
   try {
     remoteAccess.setup({
@@ -5621,8 +5629,8 @@ app.whenReady().then(() => {
     });
     if (!free) { gatewayPortOccupied(); return; }
     // 探测与真正 bind 之间存在竞态：listen 若仍 EADDRINUSE，由回调兜底
-    // 听在所有网卡上，局域网才能直连设备网络（仍是 11430，不另开端口）
-    gateway.start(GATEWAY_PORT, readAgentConfig, writeAgentConfig, '0.0.0.0', (err) => {
+    const bindHost = fs.existsSync(localOnlyFile) ? '127.0.0.1' : '0.0.0.0';
+    gateway.start(GATEWAY_PORT, readAgentConfig, writeAgentConfig, bindHost, (err) => {
       if (err && err.code === 'EADDRINUSE') gatewayPortOccupied();
     });
     try { require('./loops').start(); } catch (e) { console.error('[loops]', e.message); }

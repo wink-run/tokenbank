@@ -142,6 +142,7 @@ let _getConfig   = null;     // () => config object (set at start)
 let _saveConfig  = null;     // (config) => void  写回配置（OAuth 刷新后回写凭证）
 let _server      = null;
 let _port        = 11430;
+let _bindHost    = '127.0.0.1';
 // 'llm-router-{id}' → { steps: [{model, tier, ...}], scene_name }
 let _routerModelMap = {};
 // P2P models with active workers (for UI display only, not used in routing)
@@ -5061,9 +5062,10 @@ function start(port, getConfig, saveConfig, bindHost = '127.0.0.1', onListenErro
     if (!process.stderr.__tbEpipeGuard) { process.stderr.on('error', () => {}); process.stderr.__tbEpipeGuard = true; }
   } catch {}
   _port       = port || 11430;
+  _bindHost   = bindHost;
   _getConfig  = getConfig;
   _saveConfig = saveConfig || null;
-  _server     = http.createServer(handleRequest);
+  const server = _server = http.createServer(handleRequest);
   // 设备网络的 WebSocket（仅 /mesh/ws），和网关同一个端口
   _server.on('upgrade', (req, socket, head) => {
     try { require('./mesh/glue').handleUpgrade(req, socket, head); } catch { try { socket.destroy(); } catch { /* 已经断了 */ } }
@@ -5077,6 +5079,7 @@ function start(port, getConfig, saveConfig, bindHost = '127.0.0.1', onListenErro
     try { require('./mcp-gateway-server').attachToGateway({ port: _port }); } catch (e) { console.warn('[mcp] attach:', e.message); }
   });
   _server.on('error', (err) => {
+    if (_server === server && !server.listening) _server = null;
     console.error('[gateway] server error:', err.message);
     // 监听失败（主要是 EADDRINUSE 端口占用）上报给调用方处理（弹框 + 退出）
     if (typeof onListenError === 'function') { try { onListenError(err); } catch {} }
@@ -5095,28 +5098,18 @@ function stop() {
 }
 
 function restart() {
-  return new Promise((resolve) => {
-    const port = _port;
-    const getConfig = _getConfig;
-    if (_server) {
-      const s = _server;
-      _server = null;
-      s.close(() => {
-        console.log('[gateway] restarting...');
-        start(port, getConfig);
-        resolve({ ok: true });
-      });
-    } else {
-      start(port, getConfig);
-      resolve({ ok: true });
-    }
+  // close() releases the listener immediately. Existing streams may still be draining.
+  stop();
+  return new Promise((resolve, reject) => {
+    start(_port, _getConfig, _saveConfig, _bindHost, reject);
+    _server.once('listening', () => resolve({ ok: true }));
   });
 }
 
 function setStrategy() { /* deprecated */ }
 
 function getStatus() {
-  return { running: !!_server, port: _port, peerModels: [..._peerModels] };
+  return { running: !!_server?.listening, port: _port, peerModels: [..._peerModels] };
 }
 
 function getLog() {

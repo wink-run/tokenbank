@@ -936,6 +936,7 @@ function chainServingLater(head, srcs, route, latencyMap) {
 }
 
 export function PersonalSourceModelView({
+  initialModel = null,
   instances, t, trailing = null, onEmptyAdd = null, onEmptySync = null, syncing = false,
   syncSecrets = false,
   modelTypeMap = {},
@@ -946,7 +947,7 @@ export function PersonalSourceModelView({
   onSaveListRoute = null,
   onDeleteListRoute = null,
 }) {
-  const [chainModel, setChainModel] = useState(null);
+  const [chainModel, setChainModel] = useState(initialModel);
   const [modelQuery, setModelQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [openVendors, setOpenVendors] = useState(() => new Set());   // 展开了「其余」的厂商
