@@ -13,6 +13,7 @@ import DeviceChips from './DeviceChips';
 import { getAgentStatus } from '../api/agentControl';
 import { backendLocation } from '../platform/native';
 import { listCommunityAgents, listPublicCommunityAgents } from '../api/client';
+import { useDisplayPolling } from '../hooks/usePageActivity';
 
 const agentApi = () => window.electronAPI?.agent || {};
 
@@ -203,7 +204,7 @@ function gatewayBase() {
 }
 
 /** 某一行怎么从接口调用：在它下面展开。调用一律用网关 Key。hint 只写当前这个 tab 的写法。 */
-function AgentApiInline({ harnessId, note, hint, t }) {
+export function AgentApiInline({ harnessId, note, hint, t }) {
   const gw = gatewayBase();
   const [key, setKey] = useState('');
   useEffect(() => {
@@ -839,8 +840,8 @@ export function ProfessionalAgents() {
                   return (
                     <React.Fragment key={a.id}>
                     <div
-                      className={`${ROW} ${GRID} ${b ? 'bg-red-50/50 dark:bg-red-950/10' : 'cursor-pointer'}`}
-                      onClick={b ? undefined : () => setApiFor(apiFor === a.id ? '' : a.id)}
+                      className={`${ROW} ${GRID} cursor-pointer ${b ? 'bg-red-50/50 dark:bg-red-950/10' : ''}`}
+                      onClick={() => setApiFor(apiFor === a.id ? '' : a.id)}
                     >
                       {/* 投射到多个应用时，名称下面只留「默认在哪跑」 */}
                       <NameCell name={a.name} meta={(a.projectedRuntimes || []).length > 1 ? (
@@ -890,24 +891,28 @@ export function ProfessionalAgents() {
                         )}
                       </span>
                     </div>
-                    {apiFor === a.id && !b && <AgentApiInline harnessId={a.id} note={t('gw2.proApi.runsOn', { name: a.name, app: appName(a.runtimeAgentId) })} hint={t('gw2.api.hintPro')} t={t} />}
+                    {apiFor === a.id && <AgentApiInline harnessId={a.id} note={t('gw2.proApi.runsOn', { name: a.name, app: appName(a.runtimeAgentId) })} hint={t('gw2.api.hintPro')} t={t} />}
                     </React.Fragment>
                   );
                 })}
                 {remotes.map(({ ra }) => {
                   const anyOnline = ra.devices.some(d => d.online);
                   const target = ra.devices.length === 1 ? `${ra.id}@mine/${ra.devices[0].label}` : `${ra.id}@mine`;
+                  const meshKey = `mesh:${ra.id}`;
                   return (
-                    <div key={'mesh-' + ra.id} className={`${ROW} ${GRID}`}>
+                    <React.Fragment key={'mesh-' + ra.id}>
+                    <div className={`${ROW} ${GRID} cursor-pointer`} onClick={() => setApiFor(apiFor === meshKey ? '' : meshKey)}>
                       <NameCell name={ra.name} />
                       <span className="min-w-0">{anyOnline ? <Status tone="ok">{t('mesh.statusRemote')}</Status> : <Status tone="off">{t('mesh.statusOffline')}</Status>}</span>
                       <span className="min-w-0"><DeviceChips devices={ra.devices} /></span>
-                      <span className="min-w-0"><TodayCell st={stats[ra.id] || {}} onOpen={() => setTasksFor({ id: ra.id, name: ra.name })} t={t} /></span>
+                      <span className="min-w-0" onClick={e => e.stopPropagation()}><TodayCell st={stats[ra.id] || {}} onOpen={() => setTasksFor({ id: ra.id, name: ra.name })} t={t} /></span>
                       <span className={META}>{t('mesh.routeOnDevice')}</span>
-                      <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none">
+                      <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
                         <button type="button" className={BTN} disabled={!anyOnline} onClick={() => navigate('/debug', { state: { agentId: target } })}>{t('gw2.pro.tryPlay')}</button>
                       </span>
                     </div>
+                    {apiFor === meshKey && <AgentApiInline harnessId={target} note={t('gw2.proApi.runsOn', { name: ra.name, app: appName(ra.app) })} hint={t('gw2.api.hintPro')} t={t} />}
+                    </React.Fragment>
                   );
                 })}
               </React.Fragment>
@@ -954,10 +959,10 @@ export function ProfessionalAgents() {
 /** 下划线式标签栏：智能体页和模型页共用 */
 export function SubTabBar({ items, value, onChange }) {
   return (
-    <div role="tablist" className="flex gap-1 px-2.5 pt-2.5 border-b border-zinc-100 dark:border-white/[0.06] overflow-x-auto">
+    <div role="tablist" className="flex gap-1 px-2.5 pt-2.5 border-b border-zinc-100 dark:border-white/[0.06] overflow-x-auto overflow-y-hidden">
       {items.map(it => (
         <button key={it.id} type="button" role="tab" aria-selected={value === it.id} onClick={() => onChange(it.id)}
-          className={`${it.right ? 'ml-auto ' : ''}shrink-0 inline-flex items-center gap-1.5 min-h-[44px] md:min-h-[36px] px-3 -mb-px border-b-2 text-xs font-medium ${value === it.id
+          className={`${it.right ? 'ml-auto ' : ''}shrink-0 inline-flex items-center gap-1.5 min-h-[44px] md:min-h-[36px] px-3 border-b-2 text-xs font-medium ${value === it.id
             ? 'border-blue-500 text-zinc-900 dark:text-white'
             : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
           {it.label}
@@ -1378,8 +1383,8 @@ export function ExternalAgents() {
             return (
               <React.Fragment key={a.id}>
               <div
-                className={`${ROW} ${GRID} ${pending ? 'bg-amber-50/50 dark:bg-amber-950/10' : ''} ${a.status === 'active' ? 'cursor-pointer' : ''}`}
-                onClick={a.status === 'active' ? () => setApiFor(apiFor === a.id ? '' : a.id) : undefined}
+                className={`${ROW} ${GRID} cursor-pointer ${pending ? 'bg-amber-50/50 dark:bg-amber-950/10' : ''}`}
+                onClick={() => setApiFor(apiFor === a.id ? '' : a.id)}
               >
                 <NameCell name={a.name} meta={pending ? t('gw2.ext.applied', { code: a.pairingCode || '' }) : t('gw2.ext.since', { when: new Date(a.createdAt).toLocaleDateString() })} />
                 <span className="min-w-0 text-xs">
@@ -1438,8 +1443,8 @@ export function ExternalAgents() {
                 </span>
               </div>
               {apiFor === a.id && <AgentApiInline harnessId={a.id} note={t('gw2.api.extNote', { name: a.name })} hint={t('gw2.api.hintExt')} t={t} />}
-              {apiFor === a.id && <WebhookInline agent={a} gateway={gateway} t={t} onSaved={load} />}
-              {apiFor === a.id && <McpInline agent={a} gateway={gateway} t={t} onSaved={load} />}
+              {apiFor === a.id && !pending && <WebhookInline agent={a} gateway={gateway} t={t} onSaved={load} />}
+              {apiFor === a.id && !pending && <McpInline agent={a} gateway={gateway} t={t} onSaved={load} />}
               </React.Fragment>
             );
           })}
@@ -1447,17 +1452,21 @@ export function ExternalAgents() {
           {remoteExternals.map(ra => {
             const anyOnline = ra.devices.some(d => d.online);
             const target = ra.devices.length === 1 ? `${ra.id}@mine/${ra.devices[0].label}` : `${ra.id}@mine`;
+            const meshKey = `mesh:${ra.id}`;
             return (
-              <div key={'mesh-' + ra.id} className={`${ROW} ${GRID}`}>
+              <React.Fragment key={'mesh-' + ra.id}>
+              <div className={`${ROW} ${GRID} cursor-pointer`} onClick={() => setApiFor(apiFor === meshKey ? '' : meshKey)}>
                 <NameCell name={ra.name} meta={t('mesh.otherDevices')} />
                 <span className="min-w-0">{anyOnline ? <Status tone="ok">{t('mesh.statusRemote')}</Status> : <Status tone="off">{t('mesh.statusOffline')}</Status>}</span>
                 <span className="min-w-0"><DeviceChips devices={ra.devices} /></span>
                 <span className={META}>—</span>
                 <span className={META}>{t('mesh.routeOnDevice')}</span>
-                <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none">
+                <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
                   <button type="button" className={BTN} disabled={!anyOnline} onClick={() => navigate('/debug', { state: { agentId: target } })}>{t('gw2.pro.tryPlay')}</button>
                 </span>
               </div>
+              {apiFor === meshKey && <AgentApiInline harnessId={target} note={t('gw2.api.extNote', { name: ra.name })} hint={t('gw2.api.hintExt')} t={t} />}
+              </React.Fragment>
             );
           })}
         </div>
@@ -1527,25 +1536,25 @@ function isOwnCommunityCard(a) {
   return !!(mine && dev && mine === dev);
 }
 
-/** 在线名片和公开库合并，同一 id 只留一条 */
+/** 在线名片和公开库合并，同一 id 只留一条。在线的盖过库里那份离线名片。 */
 async function loadCommunityCards() {
-  let list = [];
+  let live = [];
   let credits = null;
   try {
     const r = await listCommunityAgents();
-    list = r.data?.agents || [];
+    // 这个接口只返回当前连着的节点，响应里往往不带 online。
+    live = (r.data?.agents || []).filter((a) => a?.id).map((a) => ({ ...a, online: a.online !== false }));
     if (r.data?.credits_per_task != null) credits = r.data.credits_per_task;
-  } catch { list = []; }
+  } catch { live = []; }
+  const byId = new Map(live.map((a) => [a.id, a]));
   try {
     const pub = await listPublicCommunityAgents();
-    const seen = new Set(list.map((a) => a?.id).filter(Boolean));
     for (const a of pub.data?.agents || []) {
-      if (!a?.id || seen.has(a.id)) continue;
-      seen.add(a.id);
-      list.push(a);
+      if (!a?.id || byId.has(a.id)) continue;
+      byId.set(a.id, a);
     }
   } catch { /* 公开库失败时保留已经拿到的在线名片 */ }
-  return { list, credits };
+  return { list: [...byId.values()], credits };
 }
 
 /** 社区智能体：和专业、外部同一张表。点一行展开 harness_id，使用则去游乐场。 */
@@ -1576,10 +1585,10 @@ export function CommunityAgents() {
       setMarket(true);
       pendingCommunityMarket = false;
     }
-    Promise.resolve(agentApi().listRecentCommunity?.()).then((r) => {
+    const recentJob = Promise.resolve(agentApi().listRecentCommunity?.()).then((r) => {
       setRecent(r?.agents || []);
     }).catch(() => setRecent([]));
-    loadCommunityCards().then(({ list, credits: cost }) => {
+    const cardsJob = loadCommunityCards().then(({ list, credits: cost }) => {
       setAgents(list);
       setCredits(cost);
       const want = pendingCommunityId;
@@ -1591,13 +1600,15 @@ export function CommunityAgents() {
         }
       }
     }).catch((e) => setErr(e?.message || String(e))).finally(() => setLoading(false));
-    Promise.resolve(agentApi().taskStats?.()).then((r) => {
+    const statsJob = Promise.resolve(agentApi().taskStats?.()).then((r) => {
       if (r?.success) setStats(r.stats?.by_agent || {});
     }).catch(() => {});
+    return Promise.all([recentJob, cardsJob, statsJob]);
   }, []);
 
+  // 对方上下线不会推过来，页面停在这里时隔一会儿重新拉。离开页面就停。
+  useDisplayPolling(load, 10000);
   useEffect(() => {
-    load();
     const onFocus = () => load();
     window.addEventListener('tb:community-focus', onFocus);
     return () => window.removeEventListener('tb:community-focus', onFocus);

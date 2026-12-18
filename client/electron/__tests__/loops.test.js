@@ -21,6 +21,7 @@ function setup(t) {
     cancel: async id=>{tasks.set(id,{status:'cancelled'});return {success:true};},
   };
   const deps={db,executor,resolveHarness:async target=>({agentId:target,options:{}}),now:()=>clock};
+  db.exec('CREATE TABLE agent_tasks(id TEXT PRIMARY KEY, agent_id TEXT, prompt TEXT, context TEXT, status TEXT, result TEXT, error TEXT)');
   const s=new LoopService(deps);
   t.after(()=>{s.stop();db.close();fs.rmSync(dir,{recursive:true,force:true});});
   const create=(extra={})=>s.save({target:'codex',prompt:'Summarize this project',trigger:{kind:'manual'},...extra});
@@ -236,4 +237,78 @@ test('停止本次不暂停自动触发，设备未确认前保留跟踪',async 
   assert.equal(detail.enabled,true);
   assert.equal(detail.next_run,row.next_run);
   assert.equal(detail.needs_attention,false);
+});
+
+function sourceTask(f,id,status,context={},agent='codex') {
+  f.db.prepare('INSERT INTO agent_tasks VALUES(?,?,?,?,?,?,?)').run(id,agent,'Check my build',JSON.stringify(context),status,
+    JSON.stringify({summary:'build results '+id}),status==='failed'?'dependency missing':null);
+}
+async function settle(f) {
+  await f.s.tick(); await drain();
+  await f.s.tick(); await drain();
+}
+test('completion and failure match the right agents and deliver task data once',async t=>{
+  const f=setup(t);
+  sourceTask(f,'old','completed');
+  const review=f.create({trigger:{kind:'taskCompleted',agentId:'codex'}});
+  const analyze=f.create({trigger:{kind:'taskFailed',agentId:'*'}});
+  sourceTask(f,'skip','completed',{},'other');
+  sourceTask(f,'cancel','cancelled');
+  sourceTask(f,'ok','running');
+  const finish=f.db.prepare("UPDATE agent_tasks SET status='completed' WHERE id='ok'");
+  finish.run(); finish.run();
+  sourceTask(f,'bad','failed',{},'other');
+  await settle(f);
+  assert.equal(f.calls.length,2);
+  assert.match(f.calls.find(c=>c.options.loopId===review.id).prompt,/build results ok/);
+  assert.match(f.calls.find(c=>c.options.loopId===analyze.id).prompt,/dependency missing/);
+  assert.match(f.calls[0].prompt,/Check my build/);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM loop_inbox').get().n,0);
+});
+test('no feedback from routine tasks, subtasks, incoming work or paused listeners',async t=>{
+  const f=setup(t),listener=f.create({trigger:{kind:'taskCompleted',agentId:'*'}});
+  const excluded=[{loopId:listener.id},{loopRunId:'r'},{parentTaskId:'p'},{sessionKey:'loop:old'},
+    {clientId:'contribute'},{callContext:'hired'},{meshFrom:'peer'}];
+  excluded.forEach((ctx,i)=>sourceTask(f,'task-'+i,'completed',ctx));
+  f.s.pause(listener.id,false);sourceTask(f,'paused','completed');f.s.pause(listener.id,true);
+  await settle(f);assert.equal(f.calls.length,0);
+});
+test('busy subscriptions drain in order across restart and competing schedulers',async t=>{
+  const f=setup(t),row=f.create({trigger:{kind:'taskCompleted',agentId:'*'}});
+  sourceTask(f,'first','completed');sourceTask(f,'second','completed');
+  assert.equal(f.s.get(row.id).queued,2);
+  const other=new LoopService(f.deps);
+  await Promise.all([f.s.tick(),other.tick()]);await drain();
+  assert.equal(f.calls.length,1);assert.match(f.calls[0].prompt,/build results first/);
+  f.tasks.set('task-0',{status:'completed',result:{summary:'reviewed'}});
+  await settle(f);
+  const detail=f.s.get(row.id);
+  assert.equal(detail.queued,0);
+  assert.deepEqual(detail.runs.map(r=>r.source_id),['second','first']);
+  assert.match(f.calls[1].prompt,/build results second/);
+});
+test('three-stage handoff forwards summaries, rejects cycles and stops on failure',async t=>{
+  const f=setup(t),a=f.create(),after=row=>({kind:'loopCompleted',loopId:row.id});
+  const b=f.create({trigger:after(a)}),c=f.create({trigger:after(b)});
+  f.create({trigger:after(c)});
+  assert.throws(()=>f.s.save({id:a.id,trigger:after(c)}),/触发自己/);
+  assert.throws(()=>f.s.save({id:b.id,trigger:after(b)}),/触发自己/);
+  await f.s.run(a.id);await drain();
+  for(const [index,target] of [b,c].entries()){
+    f.tasks.set('task-'+index,{status:'completed',result:{summary:'stage-'+index}});
+    await settle(f);
+    assert.equal(f.calls[index+1].options.loopId,target.id);
+    assert.ok(f.calls[index+1].prompt.includes('stage-'+index));
+  }
+  f.tasks.set('task-2',{status:'failed',error:'oops'});await settle(f);
+  assert.equal(f.calls.length,3);
+  f.s.archive(a.id,true);assert.throws(()=>f.s.remove(a.id),/下游/);
+});
+test('editing a subscription cannot forward queued data to a different executor',async t=>{
+  const f=setup(t),r=f.create({trigger:{kind:'taskFailed',agentId:'codex'}});
+  sourceTask(f,'private','failed');
+  f.s.save({id:r.id,target:'other'});
+  await settle(f);assert.equal(f.calls.length,0);
+  assert.throws(()=>normalizeTrigger({kind:'taskFailed'}));
+  assert.throws(()=>normalizeTrigger({kind:'loopCompleted'}));
 });

@@ -1,0 +1,185 @@
+'use strict';
+const { createHash } = require('crypto');
+const { realpathSync, statSync } = require('fs');
+const { isAbsolute } = require('path');
+
+const hash = (value) => createHash('sha256').update(value).digest('hex');
+function keyOf(row) {
+  const text = row.content
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:以后|今后|往后)[, ]*/, '')
+    .replace(/[。.!！]+$/, '');
+  return hash(JSON.stringify([row.scope, row.target || '', text]));
+}
+
+// Extract user statements locally. Never parse model responses or tool output.
+function extract(prompt, workingDir) {
+  if (
+    typeof prompt !== 'string' ||
+    prompt.length > 3000 ||
+    /[`]|<\/?\w|password|secret|token\s*[:=]|api[_ -]?key|密码|密钥|验证码|身份证|sk-[\w-]{12}|tbk_/i.test(
+      prompt,
+    )
+  )
+    return [];
+  const rows = [];
+  for (let content of prompt.split(/[\n；;。]+/)) {
+    content = content.replace(/^\s*(?:[-*•]|\d+[.)、])?\s*/, '').trim();
+    if (
+      content.length < 4 ||
+      content.length > 300 ||
+      /[?？]|(?:这次|本次|仅此|暂时|不要记住|别记住|忘掉|just this time)/i.test(content)
+    )
+      continue;
+    const explicit = /^(?:请)?(?:帮我)?(?:记住|牢记|remember\b)[，,：:\s]*/i;
+    const requested = explicit.test(content);
+    content = content.replace(explicit, '').trim();
+    const project =
+      /(?:本项目|这个项目|当前项目|此项目|本仓库|项目中|项目约定|this (?:repo|project)\b|(?:网关|管理|服务|API).{0,10}端口|端口.{0,10}\d{2,5})/i.test(
+        content,
+      );
+    if (
+      content.length < 3 ||
+      (!project &&
+        !requested &&
+        !/^(?:以后|今后|默认|始终|每次|请始终|我(?:更|比较)?(?:喜欢|习惯|偏好|希望以后)|我的(?:偏好|习惯)|写文章时|回答时|请优先|(?:写文章|回答问题|修改代码|提交代码|生成图片|做设计)(?:尽量|不要|少用|优先|一律|必须|请)|i (?:prefer|always|like)\b|always\b|from now on\b)/i.test(
+          content,
+        ))
+    )
+      continue;
+    let target = '';
+    if (project) {
+      if (!workingDir || !isAbsolute(workingDir)) continue;
+      try {
+        target = realpathSync(workingDir);
+        if (!statSync(target).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+    }
+    rows.push({ scope: project ? 'project' : 'personal', target, content });
+    if (rows.length >= 6) break;
+  }
+  return rows;
+}
+
+function initialize(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS memory_suggestions (
+      owner TEXT NOT NULL, digest TEXT NOT NULL, body TEXT, updated INTEGER NOT NULL,
+      PRIMARY KEY(owner,digest)
+    );
+    CREATE TABLE IF NOT EXISTS memory_organizer (
+      owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+}
+function organizer(db, owner) {
+  const enabled = () =>
+    !!db.prepare('SELECT enabled FROM memory_organizer WHERE owner=?').get(owner)?.enabled;
+  function suppress(row) {
+    if (!row) return;
+    // Keep only a fingerprint after edit, rejection or deletion.
+    db.prepare('INSERT OR REPLACE INTO memory_suggestions VALUES(?,?,NULL,?)').run(
+      owner,
+      keyOf(row),
+      Date.now(),
+    );
+  }
+  function saveCandidates(items) {
+    if (!items.length) return 0;
+    const insert = db.prepare('INSERT OR IGNORE INTO memory_suggestions VALUES(?,?,?,?)');
+    const known = new Set(
+      db.prepare('SELECT scope,target,content FROM agent_memories WHERE owner=?').all(owner).map(keyOf),
+    );
+    let added = 0;
+    for (const item of items) {
+      const digest = keyOf(item);
+      if (!known.has(digest)) added += insert.run(owner, digest, JSON.stringify(item), Date.now()).changes;
+    }
+    return added;
+  }
+  function collect(tasks) {
+    const items = tasks.flatMap((task) =>
+      extract(task.prompt, task.workingDir).map((row) => ({
+        ...row,
+        source: task.source,
+        origin: task.created_at,
+      })),
+    );
+    return { scanned: tasks.length, added: saveCandidates(items) };
+  }
+  const profile = hash(owner);
+  function eligible(row) {
+    let ctx;
+    try {
+      ctx = JSON.parse(row.context || '{}');
+    } catch {
+      return false;
+    }
+    if (
+      !ctx ||
+      ctx.clientId ||
+      ctx.parentTaskId ||
+      ctx.meshFrom ||
+      ctx.callContext ||
+      ctx.loopId ||
+      ctx.httpIdempotency ||
+      (ctx.memoryProfile && ctx.memoryProfile !== profile) ||
+      /^(community:|external:|contribute:|loop:)|@mine/.test(row.agent_id) ||
+      /^(contribute:|loop:|inbound:)/.test(ctx.sessionKey)
+    )
+      return false;
+    return ctx;
+  }
+  function scan(hidden = new Set()) {
+    const sid = db
+      .prepare('PRAGMA table_info(agent_tasks)')
+      .all()
+      .some((r) => r.name === 'result')
+      ? "CASE WHEN json_valid(result) THEN json_extract(result,'$.cliSessionId') END"
+      : 'NULL';
+    const rows = db.prepare(`SELECT substr(prompt,1,3001) AS prompt,context,agent_id,created_at,${sid} AS sid
+      FROM agent_tasks WHERE status IN ('completed','cancelled','failed') ORDER BY created_at DESC`);
+    const tasks = [];
+    let legacy = 0;
+    for (const row of rows.iterate()) {
+      const ctx = eligible(row);
+      if (!ctx || hidden.has(row.sid)) continue;
+      if (!ctx.memoryProfile) legacy++;
+      tasks.push({
+        prompt: row.prompt,
+        workingDir: ctx.workingDir,
+        source: ctx.agentRouteId || row.agent_id,
+        created_at: row.created_at,
+      });
+    }
+    return { ...db.transaction(collect)(tasks), legacy };
+  }
+  function pending() {
+    return db
+      .prepare(
+        'SELECT digest,body,updated FROM memory_suggestions WHERE owner=? AND body IS NOT NULL ORDER BY updated DESC',
+      )
+      .all(owner)
+      .map(({ digest, body, updated }) => ({ ...JSON.parse(body), digest, updated }));
+  }
+  function resolve(digests, save) {
+    const keys = new Set(digests);
+    return db.transaction(() => {
+      let count = 0;
+      for (const row of pending()) {
+        if (!keys.has(row.digest)) continue;
+        if (save) save(row);
+        suppress(row);
+        count++;
+      }
+      return count;
+    })();
+  }
+  return { enabled, eligible, scan, collect, saveCandidates, suppress, pending, resolve };
+}
+module.exports = { initialize, organizer, extract, hash };

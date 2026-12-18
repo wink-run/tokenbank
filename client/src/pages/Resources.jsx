@@ -1,3 +1,4 @@
+import MemoryLibrary, { useMemoryCount } from '../components/MemoryLibrary';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -149,7 +150,7 @@ function readViewTab() {
     const v = localStorage.getItem(VIEW_TAB_KEY);
     // 未选过时先显示「为你推荐」，加载后若本机已有资产再切到「已纳管」；旧 portrait 并入 recommend
     if (v === 'catalog' || v === 'portrait') return 'recommend';
-    if (v === 'managed' || v === 'recommend') return v;
+    if (v === 'managed' || v === 'recommend' || (v === 'memory' && window.electronAPI?.agent?.memory)) return v;
     if (v === 'discovered' || v === 'agents') return 'managed';
     return 'recommend';
   } catch { return 'recommend'; }
@@ -461,6 +462,10 @@ export default function Resources() {
   // 资产列表和发现页各记各的类型，互不影响
   const [typeFilter, setTypeFilter] = useState(() => (readViewTab() === 'recommend' ? readDiscoverType() : readTypeFilter()));
   const [query, setQuery] = useState('');
+  const memoryCount = useMemoryCount(pageActive);
+  const [memoryQuery, setMemoryQuery] = useState('');
+  const [memoryAdd, setMemoryAdd] = useState(0);
+  const memoryTab = viewTab === 'memory';
   // 说一句话就办：搜索框回车时，管理类指令弹确认
   const searchInputRef = useRef(null);
   /** 选中行（右侧详情面板）：资产库 r-/d-，社区 cat:，推荐 reco: */
@@ -1101,7 +1106,8 @@ export default function Resources() {
     const wantCreate = location.state?.create;
     if (!want && !selectKey && !wantTab && wantQuery == null && !wantApp && !wantCreate) return;
     // 看护「能力缺口」跳来：打开发现页，并按推荐条目名搜索
-    if (wantTab === 'recommend' || wantTab === 'managed') changeViewTab(wantTab);
+    if (wantTab === 'recommend' || wantTab === 'managed' || wantTab === 'memory') changeViewTab(wantTab);
+    else if (memoryTab && (want || wantCreate)) changeViewTab('managed');
     // 要选中某条 / 按应用筛：先切到资产库，再设类型（切页签会重置类型，顺序不能反）
     if (selectKey || wantApp) changeViewTab('managed');
     if (typeof wantQuery === 'string') setQuery(wantQuery);
@@ -4126,6 +4132,7 @@ export default function Resources() {
               const busyEdit = busy === 'editor' || busy === 'cleanup';
               const primaryCls = 'tb-press text-xs font-medium px-3.5 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 shadow-sm shadow-blue-600/20 disabled:opacity-50 whitespace-nowrap';
               const ghostCls = 'tb-press text-xs px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white/70 dark:bg-zinc-900/50 text-zinc-700 dark:text-zinc-200 hover:bg-white dark:hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap';
+              if (memoryTab) return <button type="button" className={ghostCls} onClick={() => setMemoryAdd(n => n + 1)}>{lang === 'en' ? '+ Add memory' : '＋ 添加记忆'}</button>;
               const typed = ['prompt', 'skill', 'assistant'].includes(typeFilter);
               // 所有「加东西」的入口收进一个「添加」，不再随类型换按钮
               const items = [
@@ -4176,7 +4183,7 @@ export default function Resources() {
         {/* 主导航：资产类型直接作为一级 Tab（带数量），「发现」与之以竖线分隔 */}
         <div className="tb-tabrow mt-4 flex flex-wrap items-end gap-x-6 gap-y-1 border-b border-zinc-200/80 dark:border-white/[0.08]" role="tablist">
           {TYPE_OPTIONS.map(opt => {
-            const active = viewTab !== 'recommend' && typeFilter === opt.id;
+            const active = viewTab === 'managed' && typeFilter === opt.id;
             const n = typeCounts[opt.id || 'all'];
             return (
               <button
@@ -4200,44 +4207,40 @@ export default function Resources() {
               </button>
             );
           })}
-          {/* 社区推荐放在类型标签右侧，不用点开「添加」才能找到 */}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewTab === 'recommend'}
-            onClick={() => { if (viewTab !== 'recommend') changeViewTab('recommend'); }}
-            className={`md:ml-auto -mb-px pb-2.5 text-[13px] border-b-2 transition-colors whitespace-nowrap ${
-              viewTab === 'recommend'
-                ? 'border-zinc-900 dark:border-zinc-100 text-zinc-900 dark:text-zinc-50 font-semibold'
-                : 'border-transparent text-blue-600 dark:text-blue-400 hover:text-blue-500'
-            }`}
-          >
-            {t('resources.tab.recommend')}
-          </button>
-          <div className="relative w-full md:w-64 md:max-w-[40vw] mb-1.5 self-center">
+          {window.electronAPI?.agent?.memory && <button type="button" role="tab" aria-selected={memoryTab}
+            onClick={() => changeViewTab('memory')}
+            className={`-mb-px pb-2.5 text-[13px] border-b-2 transition-colors ${memoryTab
+              ? 'border-zinc-900 dark:border-zinc-100 text-zinc-900 dark:text-zinc-50 font-semibold'
+              : 'border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
+            {lang === 'en' ? 'Memory' : '记忆'}
+            {memoryCount != null && <span className="ml-1.5 text-[11px] font-normal text-zinc-400 tabular-nums">{memoryCount}</span>}
+          </button>}
+          {/* 搜索和社区推荐靠右，固定在这一行，不落到标签下面 */}
+          <div className="ml-auto flex shrink-0 flex-nowrap items-end gap-4 whitespace-nowrap">
+          <div className="relative mb-1.5 w-64 shrink-0 self-center">
             <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" aria-hidden>
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="w-3.5 h-3.5"><circle cx="9" cy="9" r="5.5" /><path d="M13.5 13.5 17 17" strokeLinecap="round" /></svg>
             </span>
             <input
               ref={searchInputRef}
               type="text"
-              value={query}
-              onChange={e => setQuery(e.target.value)}
+              value={memoryTab ? memoryQuery : query}
+              onChange={e => (memoryTab ? setMemoryQuery : setQuery)(e.target.value)}
               onKeyDown={e => {
-                if (e.key === 'Escape') { setQuery(''); e.currentTarget.blur(); }
+                if (e.key === 'Escape') { (memoryTab ? setMemoryQuery : setQuery)(''); e.currentTarget.blur(); }
               }}
-              placeholder={t('resources.searchPlaceholder')}
+              placeholder={memoryTab ? (lang === 'en' ? 'Search memories or sources' : '搜索记忆、目录或来源') : t('resources.searchPlaceholder')}
               className="tb-soft-field w-full text-xs pl-8 pr-8 py-1.5 rounded-lg text-zinc-900 dark:text-zinc-100"
             />
-            {searching ? (
+            {!memoryTab && searching ? (
               <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-zinc-400 pointer-events-none">
                 {t('resources.searching')}
               </span>
-            ) : query ? (
+            ) : (memoryTab ? memoryQuery : query) ? (
               <button
                 type="button"
                 aria-label={t('resources.clearSearch')}
-                onClick={() => setQuery('')}
+                onClick={() => (memoryTab ? setMemoryQuery : setQuery)('')}
                 className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
               >
                 <span className="text-sm leading-none" aria-hidden>×</span>
@@ -4246,10 +4249,25 @@ export default function Resources() {
               <kbd className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] px-1.5 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-400 font-sans pointer-events-none">/</kbd>
             )}
           </div>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewTab === 'recommend'}
+            onClick={() => { if (viewTab !== 'recommend') changeViewTab('recommend'); }}
+            className={`-mb-px pb-2.5 text-[13px] border-b-2 transition-colors whitespace-nowrap ${
+              viewTab === 'recommend'
+                ? 'border-zinc-900 dark:border-zinc-100 text-zinc-900 dark:text-zinc-50 font-semibold'
+                : 'border-transparent text-blue-600 dark:text-blue-400 hover:text-blue-500'
+            }`}
+          >
+            {t('resources.tab.recommend')}
+          </button>
+          </div>
         </div>
       </header>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3">
+        {memoryTab ? <MemoryLibrary query={memoryQuery} active={pageActive} addSignal={memoryAdd} /> : <>
         {viewTab === 'recommend' && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">{t('resources.tab.recommend')}</span>
@@ -4529,7 +4547,7 @@ export default function Resources() {
             </div>
           </div>
         ) : null}
-
+        </>}
       </div>
 
       {renderProjectMenu()}

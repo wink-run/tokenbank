@@ -560,7 +560,7 @@ async function handleExternal(req, res, method, cleanPath) {
   }
 }
 
-async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
+async function handle(req, res, { method, cleanPath, knownKey, isAgentGatewayKey, onCall }) {
   const started = Date.now();
   if (await handleExternal(req, res, method, cleanPath)) return true;
   // 取成品：只认网关签名，不要接口密钥（地址要能直接放进 <img>、<video>）
@@ -900,7 +900,10 @@ async function handle(req, res, { method, cleanPath, knownKey, onCall }) {
       try { meshBefore = require('./contribute-session').snapshotWorkspace(workingDir); } catch { meshBefore = null; }
       meshGlue.logLine(`[mesh] 其他设备派来的任务在 ${workingDir || '（没有工作目录）'} 执行${continueSession ? '，续上一轮' : ''}`);
     }
+    const useMemory = body.metadata?.use_memory === true && !boundAgent && !fromMesh &&
+      !callContext && !parentIdFromBody(body) && isAgentGatewayKey?.(key);
     const { taskId } = await executor.execute(resolved.agentId, prompt, {
+      ...(useMemory ? { [require('./agent-memory').access]: 'api' } : {}),
       ...resolved.options,
       httpIdempotency,
       ...(meshImages ? { images: [...(resolved.options.images || []), ...meshImages] } : {}),

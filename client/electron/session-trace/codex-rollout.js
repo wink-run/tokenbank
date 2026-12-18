@@ -234,7 +234,7 @@ function findSessionFile(sessionId) {
   return found;
 }
 
-function list({ limit = 50, sinceDays = 30 } = {}) {
+function list({ indexTrace, limit = 50, sinceDays = 30 } = {}) {
   const root = ROOT();
   const threadNames = loadCodexThreadNames();
   const since = Date.now() / 1000 - (sinceDays || 30) * 86400;
@@ -269,6 +269,7 @@ function list({ limit = 50, sinceDays = 30 } = {}) {
   }
 
   const out = [...bySid.values()].map(p => {
+    if (typeof indexTrace === 'function') indexTrace(AGENT_ID, p.sid, () => traceFile(p.sid,p.filePath));
     const { project, project_path } = resolveProjectName({
       projectPath: root,
       sessionFile: p.filePath,
@@ -287,7 +288,10 @@ function list({ limit = 50, sinceDays = 30 } = {}) {
 }
 
 function trace(sessionId) {
-  const file = findSessionFile(sessionId);
+  return traceFile(sessionId, findSessionFile(sessionId));
+}
+
+function traceFile(sessionId, file) {
   if (!file) return { error: 'not_found', steps: [], stats: {} };
 
   let st;

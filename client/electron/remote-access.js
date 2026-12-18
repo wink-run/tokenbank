@@ -68,11 +68,11 @@ const remoteSender = {
   isDestroyed() { return false; },
 };
 
-async function call(channel, args = []) {
+async function call(channel, args = [], memoryOwner = false) {
   const fn = channelAllowed(channel) ? handlers.get(channel) : null;
   if (!fn) { const e = new Error(`unknown channel: ${channel}`); e.status = 404; throw e; }
   // remote：调用方不在这台电脑前（手机、网页），交付成品时要换成它取得到的地址
-  return fn({ sender: remoteSender, remote: true }, ...args);
+  return fn({ sender: remoteSender, remote: true, memoryOwner }, ...args);
 }
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
@@ -156,7 +156,7 @@ function createHandler(ctx) {
       const channel = String(body.channel || '');
       if (!channelAllowed(channel) || !handlers.has(channel)) return json(res, 404, { ok: false, error: `unknown channel: ${channel}` });
       try {
-        const result = await call(channel, Array.isArray(body.args) ? body.args : []);
+        const result = await call(channel, Array.isArray(body.args) ? body.args : [], true);
         return json(res, 200, { ok: true, result: result === undefined ? null : result });
       } catch (e) {
         return json(res, 200, { ok: false, error: e?.message || String(e) });

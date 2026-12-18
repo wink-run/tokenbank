@@ -1074,6 +1074,7 @@ class AgentExecutor extends EventEmitter {
   async execute(agentId, prompt, options = {}) {
     // <智能体>@mine[/设备]：交给我的某台设备。选到本机就照常往下走
     if (isMeshTarget(agentId)) {
+      delete options[require('./agent-memory').access];
       if (options.previousTaskId) this._lockSession(options.previousTaskId);
       const r = await this._submitMeshTask(agentId, prompt, options);
       if (!r.local) return { taskId: r.taskId, device: r.device };
@@ -1099,6 +1100,37 @@ class AgentExecutor extends EventEmitter {
     if (!requestedDir || missingDir) options = { ...options, workingDir: defaultWorkingDir() };
     const { workingDir = process.cwd(), assistantId, mcpProfile, mode = 'direct', mainAgentId } = options;
 
+    // Only an owner request can carry a memory grant. Keep the stored
+    // task prompt untouched, and never pass the grant to a child task.
+    const memory = require('./agent-memory');
+    const profile = options[memory.origin];
+    delete options[memory.origin];
+    const localChat = profile && (Object.hasOwn(AGENT_CLI, canonicalId) || canonicalId.startsWith(ASSISTANT_ID_PREFIX))
+      && !require('./contribute-session').isContributeSessionKey(options.sessionKey);
+    let runPrompt = prompt;
+    let memoryIds;
+    if (options[memory.grant]) {
+      const rows = memory.select(
+        memory.store(db, require('./mesh/glue').memoryProfile()), canonicalId, options,
+        !require('./contribute-session').isContributeSessionKey(options.sessionKey)
+          && (Object.hasOwn(AGENT_CLI, canonicalId) || canonicalId.startsWith(ASSISTANT_ID_PREFIX)),
+        require('./community-agents').isCommunityAgentId(canonicalId)
+      );
+      memoryIds = rows.map(row => row.id);
+      runPrompt = memory.augment(prompt, rows);
+      delete options[memory.grant];
+    } else if (options[memory.access] && (Object.hasOwn(AGENT_CLI, canonicalId) || canonicalId.startsWith(ASSISTANT_ID_PREFIX))
+        && !require('./contribute-session').isContributeSessionKey(options.sessionKey)) {
+      try {
+        const owner = require('./mesh/glue').memoryProfile();
+        if (owner && (!profile || owner === profile)) {
+          const rows = memory.recall(memory.store(db, owner), options, prompt, canonicalId);
+          runPrompt = memory.augment(prompt, rows);
+        }
+      } catch (e) { console.warn('[memory] recall:', e.message); }
+    }
+    delete options[memory.access];
+
     // 创建任务记录
     const taskId = `task_${Date.now()}_${nanoid(8)}`;
     const sessionKey = options.sessionKey || canonicalId;
@@ -1112,6 +1144,7 @@ class AgentExecutor extends EventEmitter {
       prompt,
       JSON.stringify({
         workingDir,
+        memoryProfile: localChat ? require('./memory-organizer').hash(profile) : 'excluded',
         httpIdempotency: options.httpIdempotency || null,
         loopId: options.loopId || null,
         loopRunId: options.loopRunId || null,
@@ -1137,8 +1170,13 @@ class AgentExecutor extends EventEmitter {
       Date.now(),
     );
 
+    if (localChat) {
+      try {
+        memory.store(db,profile)('collect',{prompt,workingDir,agent:canonicalId,source:options.agentRouteId||canonicalId,created_at:Date.now()});
+      } catch (e) { console.warn('[memory] organize:',e.message); }
+    }
     // 异步执行（用户停止后勿再覆盖为 failed，以免丢掉 cliSessionId）
-    this._executeAsync(taskId, canonicalId, prompt, { ...options, sessionKey }).catch(err => {
+    this._executeAsync(taskId, canonicalId, runPrompt, { ...options, sessionKey }).catch(err => {
       console.error(`[AgentExecutor] Task ${taskId} failed:`, err);
       if (!this._isTaskCancelled(taskId)) {
         this._updateTaskStatus(taskId, 'failed', err.message);
@@ -1168,7 +1206,7 @@ class AgentExecutor extends EventEmitter {
       }
     }
 
-    return { taskId, workingDir };
+    return { taskId, workingDir, ...(memoryIds ? { memoryIds } : {}) };
   }
 
   /**

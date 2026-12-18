@@ -149,6 +149,7 @@ const guardian = {
 
 // preload 的 agent 段里「智能体聚合」部分；设备代理的 start/stop/getStatus/日志在 CLI 已有 /api/agent/*，不放这里
 const agent = {
+  memory: (action, data) => invoke('agent:memory', action, data || {}),
   listAgents: call('agent:list', {}),
   list: call('agent:list', {}),
   execute: (params) => invoke('agent:execute', params),

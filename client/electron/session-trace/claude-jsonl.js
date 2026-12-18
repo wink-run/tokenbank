@@ -284,7 +284,7 @@ function findSessionFile(sessionId) {
   return found;
 }
 
-function list({ limit = 50, sinceDays = 30, entrypointMatch } = {}) {
+function list({ indexTrace, limit = 50, sinceDays = 30, entrypointMatch } = {}) {
   const root = ROOT();
   const since = Date.now() / 1000 - (sinceDays || 30) * 86400;
   // 先按 mtime 收集候选，再只解析最近一批，避免 30 天窗口内全量读大 jsonl
@@ -314,6 +314,7 @@ function list({ limit = 50, sinceDays = 30, entrypointMatch } = {}) {
   const out = [];
 
   for (const c of candidates.slice(0, parseBudget)) {
+    if (typeof indexTrace === 'function') indexTrace(AGENT_ID, c.sid, () => traceFile(c.sid,c.full));
     // 超大文件不逐行深扫（否则 list 会卡死在一个巨型文件上）；仅出元信息占位。
     let cSize = 0;
     try { cSize = fs.statSync(c.full).size; } catch {}
@@ -377,7 +378,10 @@ function list({ limit = 50, sinceDays = 30, entrypointMatch } = {}) {
 }
 
 function trace(sessionId) {
-  const file = findSessionFile(sessionId);
+  return traceFile(sessionId, findSessionFile(sessionId));
+}
+
+function traceFile(sessionId, file) {
   if (!file) return { error: 'not_found', steps: [], stats: {} };
 
   let st;

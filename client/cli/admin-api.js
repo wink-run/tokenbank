@@ -840,7 +840,8 @@ async function authorizeApi(req, url) {
     serverUrl: String(lc.cloud_config?.url || defaultServerUrlFromEnv() || ''),
     urlToken,
   });
-  return { ...auth, fsReq };
+  // A LAN client setting up an unbound gateway cannot access private memories.
+  return { ...auth, fsReq, memoryOwner: isLoopbackReq(req) || !!remoteAuth.jwtSub(lc.user_session?.jwt) };
 }
 
 async function handleRequest(req, res) {
@@ -855,8 +856,10 @@ async function handleRequest(req, res) {
   const url    = req.url.split('?')[0];
   const method = req.method.toUpperCase();
 
+  let memoryOwner = false;
   if (url.startsWith('/api/')) {
     const auth = await authorizeApi(req, url);
+    memoryOwner = auth.memoryOwner;
     if (!auth.ok) return json(res, auth.status || 403, { error: auth.error || 'forbidden' });
     // 别的设备通过验证后用来打开这里的地址，随心跳报给云端，手机 App 据此列出能直接连的设备
     if (!isLoopbackReq(req)) backendUrls.note(req);
@@ -879,7 +882,7 @@ async function handleRequest(req, res) {
   // 统一入口：/api/rpc 调功能、/api/events 收推送（旧的 /api/bridge/* 照旧可用）
   if (url === '/api/rpc' || url === '/api/events' || url.startsWith('/api/bridge/')) {
     const mapped = url === '/api/rpc' ? '/api/bridge/invoke' : (url === '/api/events' ? '/api/bridge/events' : url);
-    await ipcBridge.handle(req, res, mapped, method);
+    await ipcBridge.handle(req, res, mapped, method, memoryOwner);
     return;
   }
 

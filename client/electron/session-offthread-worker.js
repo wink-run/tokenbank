@@ -8,6 +8,12 @@ parentPort.on('message', (msg) => {
   const type = msg && msg.type;
   const payload = (msg && msg.payload) || {};
   try {
+    if (type === 'memory') {
+      const result = require('./memory-history').readSessions(require('./session-browser'), payload,
+        progress => parentPort.postMessage({ id, progress }));
+      parentPort.postMessage({id,result});
+      return;
+    }
     if (type === 'listAll') {
       const sessionBrowser = require('./session-browser');
       parentPort.postMessage({ id, result: sessionBrowser.listAllSessions(payload) });

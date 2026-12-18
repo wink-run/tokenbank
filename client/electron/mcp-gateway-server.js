@@ -45,6 +45,7 @@ const README_TEXT = `# Token Bank 内部数据（请不要直接读或改）
 - 有哪些模型：tb_list_models
 - 有哪些智能体能接活：tb_list_agents
 - 有哪些设备：tb_list_devices
+- 用户偏好和当前项目约定：授权后用 tb_search_memory 查询。只有用户明确要求时才用 tb_save_memory 保存或 tb_forget_memory 删除。
 
 工具列表里看不到这些工具时，先搜一下 "tokenbank" 或 "tb_"（有的应用会先把 MCP 工具藏起来、按需加载）。
 要改设置、安装或投射，请让用户在 Token Bank 里操作。
@@ -745,6 +746,8 @@ function tokenbankContext(cid, { port, agentKey, dispatch } = {}) {
   const gwPort = port || attachedPort || 11430;
   return {
     clientId: cid,
+    ownerRelay: true,
+    memoryDir: typeof dispatch?.cwd === 'string' ? dispatch.cwd : '',
     level: require('./mcp-access').appLevel(cid),
     guardian: cid === tools.GUARDIAN_CLIENT_ID,
     gatewayUrl: `http://127.0.0.1:${gwPort}`,

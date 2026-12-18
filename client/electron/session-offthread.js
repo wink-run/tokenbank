@@ -16,6 +16,10 @@ function spawn(kind) {
     if (!msg || msg.id == null) return;
     const p = _pending.get(msg.id);
     if (!p) return;
+    if (msg.progress) {
+      p.onProgress?.(msg.progress);
+      return;
+    }
     _pending.delete(msg.id);
     if (msg.error) p.reject(new Error(msg.error));
     else p.resolve(msg.result);
@@ -44,10 +48,10 @@ function worker(kind) {
   return _workers[kind];
 }
 
-function call(kind, type, payload) {
+function call(kind, type, payload, onProgress) {
   return new Promise((resolve, reject) => {
     const id = ++_seq;
-    _pending.set(id, { resolve, reject, kind });
+    _pending.set(id, { resolve, reject, kind, onProgress });
     try {
       worker(kind).postMessage({ id, type, payload: payload || {} });
     } catch (e) {
@@ -76,4 +80,4 @@ function terminate() {
   _pending.clear();
 }
 
-module.exports = { listAllSessions, runTelemetry, terminate };
+module.exports = { memoryHistory: (payload, onProgress) => call('memory', 'memory', payload, onProgress), listAllSessions, runTelemetry, terminate };

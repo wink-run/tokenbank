@@ -1094,7 +1094,9 @@ export default function Debug() {
   const finishDelegatedChildRef = useRef(null);
 
   // 当前生效的 Agent：直调 tab 或聚合入口的主 Agent
-  const mainAgent = agents.find(a => a.id === mainAgentId && !a.custom && a.installed !== false)
+  const routeMainId = !selectedAgent && hubRoutes.find(r => r.id === hubRouteId)?.mainAgentId;
+  const mainAgent = (routeMainId && agents.find(a => a.id === routeMainId && a.type === 'cli' && !a.mesh && a.installed !== false))
+    || agents.find(a => a.id === mainAgentId && !a.custom && a.installed !== false)
     || agents.find(a => a.type === 'cli' && a.installed !== false)
     || null;
   const pushTaskIdsKey = [...(conversationTurns || []).map(tr => tr?.taskId), currentTask?.id].filter(Boolean).join(',');
@@ -2853,6 +2855,7 @@ export default function Debug() {
         agentId: runAgent.id,
         prompt: execPrompt,
         options: {
+          skipOrganize: autoContinue || execPrompt !== prompt,
           workingDir: execWorkingDirFor(runAgent, workDir),
           mode: execMode,
           mainAgentId: isHubMode ? activeAgent.id : mainAgentId,
@@ -2906,10 +2909,13 @@ export default function Debug() {
           setAgentPrompt(prompt);
           return;
         }
+        setAgentPrompt(text);
         alert(t('debug.agent.execFailed', { msg: result.error || t('debug.agent.unknownError') }));
       }
     } catch (error) {
       setExecuting(false);
+      patchSession(execKey, { executing: false, agentPrompt: text });
+      setAgentPrompt(text);
       console.error('Agent execution error:', error);
       alert(t('debug.agent.execFailed', { msg: error.message }));
     }

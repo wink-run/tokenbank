@@ -14,7 +14,7 @@ import { APP_ICONS, isAppIcon, appIconSvg } from '../lib/appIcons';
 import { useLang } from '../store/lang';
 import Loops from './Loops';
 import { isNativeApp } from '../platform/native';
-import { AgentsSubTabs, AgentRoutesPanel, MAIN_BUTTON_CLASS, requestNewPro, focusCommunityAgent } from '../components/GatewayAgents';
+import { AgentsSubTabs, AgentRoutesPanel, AgentApiInline, MAIN_BUTTON_CLASS, requestNewPro, focusCommunityAgent } from '../components/GatewayAgents';
 import { useAuth } from '../store/index';
 import RouteSelect, { tierOptgroups, usableSceneRoutes, formatModelDropdownLabel } from '../components/RouteSelect';
 import {
@@ -1827,7 +1827,7 @@ function splitMemory(md = '') {
 /** 记忆提炼：后台异步任务。点「生成」后台跑，关掉再点也行；
  *  完成后按「全局 + 每个项目」分 tab 展示，按需查看/编辑，保存各自的 AGENTS.md。 */
 function PreferenceMiningModal({ onClose, flash, onJobStart }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [job, setJob]     = useState({ status: 'idle', ok: false, model: null, scanned: 0, error: null });
   const [parsed, setParsed]   = useState({ preamble: '', global: '', projects: [] });
   const [paths, setPaths]     = useState({});      // 项目名 → 本机路径
@@ -3414,7 +3414,10 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                     // 离线不整行压暗（否则操作按钮看着像禁用）；离线感由灰底/灰点/「离线」标签/
                     // 图标灰度/灰名体现，操作按钮保持全亮可点（含「测试」）。
                     <React.Fragment key={app.id}>
-                    <div className={`${GRID} tb-table-row py-3 ${rowBg}`}>
+                    <div
+                      className={`${GRID} tb-table-row py-3 cursor-pointer ${rowBg}`}
+                      onClick={() => setApiAppId(id => id === app.id ? '' : app.id)}
+                    >
                       {/* 图标 + 名称（命中品牌则用 lobehub logo，否则回退 emoji）*/}
                       {(() => {
                         const brand = brandIconFor(app);
@@ -3456,11 +3459,11 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                       </div>
 
                       {/* 统计：今天的请求数/tok、最后使用（点击打开用量明细）*/}
-                      <div data-label={t('gateway.apps.colCalls')} className="text-center overflow-hidden whitespace-nowrap text-[11px] font-medium tabular-nums tracking-tight text-zinc-600 dark:text-zinc-300 rounded hover:bg-zinc-500/[0.06] dark:hover:bg-white/[0.06] cursor-pointer" title={t('gateway.apps.statsTitle')} onClick={() => setDetailApp(app)}>{(st.calls > 0 || st.tokens > 0) ? `${(st.calls || 0).toLocaleString()}/${fmtTokens(st.tokens)}` : '—'}</div>
-                      <div data-label={t('gateway.apps.colLastUsed')} className="text-center overflow-hidden tb-table-cell-meta rounded hover:bg-zinc-500/[0.06] dark:hover:bg-white/[0.06] cursor-pointer" title={t('gateway.apps.statsTitle')} onClick={() => setDetailApp(app)}>{fmtTime(st.lastTs)}</div>
+                      <div data-label={t('gateway.apps.colCalls')} className="text-center overflow-hidden whitespace-nowrap text-[11px] font-medium tabular-nums tracking-tight text-zinc-600 dark:text-zinc-300 rounded hover:bg-zinc-500/[0.06] dark:hover:bg-white/[0.06] cursor-pointer" title={t('gateway.apps.statsTitle')} onClick={(e) => { e.stopPropagation(); setDetailApp(app); }}>{(st.calls > 0 || st.tokens > 0) ? `${(st.calls || 0).toLocaleString()}/${fmtTokens(st.tokens)}` : '—'}</div>
+                      <div data-label={t('gateway.apps.colLastUsed')} className="text-center overflow-hidden tb-table-cell-meta rounded hover:bg-zinc-500/[0.06] dark:hover:bg-white/[0.06] cursor-pointer" title={t('gateway.apps.statsTitle')} onClick={(e) => { e.stopPropagation(); setDetailApp(app); }}>{fmtTime(st.lastTs)}</div>
 
                       {/* 路由下拉：同一控件；不可绑路由时灰色禁用（与仅官方订阅应用一致） */}
-                      <div className="tb-app-route min-w-0 overflow-visible">
+                      <div className="tb-app-route min-w-0 overflow-visible" onClick={e => e.stopPropagation()}>
                       {((keyApp || app.link_method === 'shim' || isSessionApp || isDirectOnly) && !app._virtual_apikey) && (
                       <RouteSelect
                         compact
@@ -3486,7 +3489,7 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                       </div>
 
                       {/* 操作区 */}
-                      <div className="relative min-w-0">
+                      <div className="relative min-w-0" onClick={e => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-1.5 min-w-0 max-w-full overflow-hidden">
                       {(() => {
                         const harnessId = runnableHarnessId(app);
@@ -3499,7 +3502,7 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                               if (menuOpen) { closeMenu(); return; }
                               const r = e.currentTarget.getBoundingClientRect();
                               // 靠窗口底部时向上展开，避免后几项被裁掉
-                              const itemCount = (app.link_method === 'manual' ? 3 : 4) + (harnessId ? 1 : 0);
+                              const itemCount = (app.link_method === 'manual' ? 3 : 4) + (harnessId ? 2 : 0);
                               const menuH = itemCount * 28 + 12;
                               const spaceBelow = window.innerHeight - r.bottom;
                               const openUp = spaceBelow < menuH + 8;
@@ -3649,7 +3652,8 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                   const anyOnline = ra.devices.some(d => d.online);
                   const target = ra.devices.length === 1 ? `${ra.id}@mine/${ra.devices[0].label}` : `${ra.id}@mine`;
                   return (
-                    <div key={'mesh-' + ra.id} className={`${GRID} tb-table-row py-3`}>
+                    <React.Fragment key={'mesh-' + ra.id}>
+                    <div className={`${GRID} tb-table-row py-3 cursor-pointer`} onClick={() => setApiAppId(id => id === `mesh:${ra.id}` ? '' : `mesh:${ra.id}`)}>
                       {brand ? <img src={brand} alt="" className="w-[18px] h-[18px] mx-auto object-contain shrink-0" />
                         : <span className="w-[18px] h-[18px] mx-auto shrink-0 rounded bg-zinc-200 dark:bg-zinc-700" />}
                       <div className="text-xs font-medium tracking-tight text-zinc-800 dark:text-zinc-100 truncate min-w-0" title={ra.name}>{ra.name}</div>
@@ -3661,12 +3665,12 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                       <div className="min-w-0 tb-table-cell-meta truncate text-center" data-label={t('gateway.apps.colLink')}>{linkMethodLabel('shim', t)}</div>
                       {/* 只在其他设备上的应用：点开看本机派过去的任务和 Trace（用同步回来的步骤） */}
                       <div className="text-center tb-table-cell-meta rounded hover:bg-zinc-500/[0.06] dark:hover:bg-white/[0.06] cursor-pointer" data-label={t('gateway.apps.colCalls')}
-                        title={t('mesh.remoteTasksTitle')} onClick={() => setDetailApp({ id: `mesh-${ra.id}`, agent_id: ra.id, name: ra.name, remoteOnly: true })}>
+                        title={t('mesh.remoteTasksTitle')} onClick={(e) => { e.stopPropagation(); setDetailApp({ id: `mesh-${ra.id}`, agent_id: ra.id, name: ra.name, remoteOnly: true }); }}>
                         {t('mesh.remoteTasks')}
                       </div>
                       <div className="text-center tb-table-cell-meta" data-label={t('gateway.apps.colLastUsed')}>—</div>
                       <div className="tb-app-route min-w-0 text-xs text-zinc-400 truncate" title={t('mesh.routeOnDeviceTitle')}>{t('mesh.routeOnDevice')}</div>
-                      <div className="flex justify-end">
+                      <div className="flex justify-end" onClick={e => e.stopPropagation()}>
                         <button type="button" disabled={!anyOnline}
                           onClick={() => navigate('/debug', { state: { agentId: target } })}
                           className="text-[11px] px-1.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-blue-400 hover:text-blue-500 transition-colors shrink-0 disabled:opacity-40 disabled:pointer-events-none">
@@ -3674,6 +3678,10 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                         </button>
                       </div>
                     </div>
+                    {apiAppId === `mesh:${ra.id}` && (
+                      <AgentApiInline harnessId={target} note={t('gateway.app.agentHint')} hint="" t={t} />
+                    )}
+                    </React.Fragment>
                   );
                 })}
                 </div>
@@ -4185,12 +4193,19 @@ function SceneRouteEditor({ route, availableModels, network, sources, onSave, on
   const usesClassifier = steps.some(s => s.when?.type === 'classifier');
   const categories = clsCats.split(/[、,，\s]+/).map(s => s.trim()).filter(Boolean);
 
-  // ── codec 预览（默认折叠，点路由名后的按钮展开）：flow · filter 头 + 每步「[条件⇒] 模型@源」。
-  // 全部用英文 codec token(personal/community/free/paid、input_tokens 等)，不本地化——codec 是技术串。
+  // 怎么走：先给一句人话（轮流用。用 deepseek-v4-flash），再附上接口写法。
+  // 接口那一行仍用英文 token，不翻译。
   const [showCodec, setShowCodec] = useState(false);
   const [saveErr, setSaveErr] = useState('');
   const _condLabel = (w) => (!w || !w.type) ? '' : `${w.type} ${w.op || 'is'} ${w.value ?? ''}`.trim();
   const codecHead = [flow, rScope || rTier].filter(Boolean).join(' · ');
+  const flowName = t({
+    auto: 'gateway.route.flowAuto',
+    adaptive: 'gateway.route.flowAdaptive',
+    cost: 'gateway.route.flowCost',
+    speed: 'gateway.route.flowSpeed',
+    'round-robin': 'gateway.route.flowRoundRobin',
+  }[flow || 'round-robin'] || 'gateway.route.flowRoundRobin');
   // 仅「已选模型 / 显式 strategy」算已配置；裸 tier 残留不进 codec
   const codecSteps = (steps || [])
     .filter(s => s.model || s.strategy)
@@ -4248,18 +4263,24 @@ function SceneRouteEditor({ route, availableModels, network, sources, onSave, on
         <input value={name} onChange={e => setName(e.target.value)}
           placeholder={t('gateway.route.namePlaceholder')}
           className="flex-1 bg-zinc-100 dark:bg-zinc-700 border border-zinc-300 dark:border-zinc-600 rounded-lg px-2.5 py-1.5 text-xs text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500" />
-        {/* codec 预览：默认折叠，点击展开 */}
-        <button type="button" onClick={() => setShowCodec(v => !v)} title="codec"
+        {/* 怎么走：默认折叠。展开后先是人话，再是接口写法 */}
+        <button type="button" onClick={() => setShowCodec(v => !v)} title={t('gateway.route.codecHint')}
           className="shrink-0 flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors">
-          codec <span className={`transition-transform ${showCodec ? 'rotate-180' : ''}`}>▾</span>
+          {t('gateway.route.codecShow')} <span className={`transition-transform ${showCodec ? 'rotate-180' : ''}`}>▾</span>
         </button>
       </div>
       {showCodec && (
-        <div className="rounded-lg bg-zinc-100/70 dark:bg-zinc-800/40 px-3 py-2 font-mono text-[11px] text-zinc-600 dark:text-zinc-300 leading-relaxed break-words">
-          <span className="text-blue-600 dark:text-blue-400">{codecHead || 'round-robin'}</span>
-          {codecSteps.map((c, i) => (
-            <span key={i}><span className="text-zinc-400 dark:text-zinc-500">{i === 0 ? '  ‖  ' : '  ▸  '}</span>{c}</span>
-          ))}
+        <div className="rounded-lg bg-zinc-100/70 dark:bg-zinc-800/40 px-3 py-2 space-y-1">
+          <p className="m-0 text-[11px] text-zinc-600 dark:text-zinc-300 leading-relaxed">
+            {t('gateway.route.codecPlain', { how: flowName, models: codecSteps.join('，') || t('gateway.route.codecAnyModel') })}
+          </p>
+          <div className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed break-words">
+            <span className="text-zinc-400 not-italic font-sans mr-1.5">{t('gateway.route.codecTech')}</span>
+            <span className="text-blue-600 dark:text-blue-400">{codecHead || 'round-robin'}</span>
+            {codecSteps.map((c, i) => (
+              <span key={i}><span className="text-zinc-400 dark:text-zinc-500">{i === 0 ? '  ‖  ' : '  ▸  '}</span>{c}</span>
+            ))}
+          </div>
         </div>
       )}
 

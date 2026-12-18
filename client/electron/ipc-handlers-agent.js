@@ -62,6 +62,20 @@ end run
  * 注册 Agent 相关的 IPC handlers
  */
 function registerAgentHandlers() {
+  ipcMain.handle('agent:memory', (event, action, data) => {
+    if (event.remote && !event.memoryOwner) throw new Error('Owner access required');
+    const db = agentExecutor._getDb();
+    const currentOwner = require('./mesh/glue').memoryProfile;
+    const owner = currentOwner();
+    const api = require('./agent-memory').store(db, owner);
+    const history = require('./memory-history');
+    if (action === 'organizeStatus') return history.historyStatus(owner);
+    if (action === 'library') return { ...api(action, data), job: history.historyStatus(owner) };
+    if (action === 'organize') {
+      return history.startHistory(db, owner, event.remote ? [] : data?.snapshots, currentOwner);
+    }
+    return api(action, data);
+  });
   ipcMain.handle('agent:loops', (_event, action, data) => require('./loops').api(action, data));
   /**
    * 获取可用的 Agent 列表
@@ -81,8 +95,20 @@ function registerAgentHandlers() {
    */
   ipcMain.handle('agent:execute', async (event, { agentId, prompt, options: rawOptions = {} }) => {
     // 手机、网页版经管理口调进来：成品要交到它能打开的地方（见 task-outputs.js）
-    const options = event?.remote ? { ...rawOptions, delivery: 'backend' } : rawOptions;
+    // Keep trusted symbols local to this invocation, even if a bridge reuses the options object.
+    const options = Object.fromEntries(Object.entries(rawOptions || {}));
+    if (event?.remote) options.delivery = 'backend';
     try {
+      if ((!event.remote || event.memoryOwner) && options.sessionInstanceId && !options.skipOrganize && !options.clientId &&
+          !options.parentTaskId && !options.loopId && !options.callContext && !options.meshFrom && !options.httpIdempotency) {
+        options[require('./agent-memory').origin] = require('./mesh/glue').memoryProfile();
+      }
+      if ((!event.remote || event.memoryOwner) && !Object.hasOwn(options, 'memory') && !options.httpIdempotency) {
+        options[require('./agent-memory').access] = 'owner';
+      }
+      const memoryRequest = (!event.remote || event.memoryOwner) && options.memory?.agent === agentId
+        && options.memory.ids?.length ? options.memory : null;
+      delete options.memory;
       // 游乐场「聚合入口」带着智能体路由来：和智能体接口用同一个解析（谁来派、编排模式、按路由的规则和名单）
       if (options.agentRouteId) {
         // 「/codex 修一下」「/codex@mini 修一下」：点名了就直接交给它，跳过主智能体的挑选。
@@ -98,9 +124,15 @@ function registerAgentHandlers() {
           return { success: true, ...result, designated: designation.raw };
         }
         const resolved = await require('./agent-http').resolveHarness(agentExecutor, options.agentRouteId, options.mainAgentId || agentId);
+        // Bind only to the local main agent previewed in the playground, never a fallback or /designation.
+        if (memoryRequest && !memoryRequest.share && options.sessionInstanceId &&
+            resolved.options.mode === 'orchestrator' && resolved.agentId === agentId) {
+          options[require('./agent-memory').grant] = memoryRequest;
+        }
         const result = await agentExecutor.execute(resolved.agentId, prompt, { ...options, ...resolved.options });
         return { success: true, ...result };
       }
+      if (memoryRequest) options[require('./agent-memory').grant] = memoryRequest;
       const result = await agentExecutor.execute(agentId, prompt, options);
       return { success: true, ...result };
     } catch (error) {

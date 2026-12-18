@@ -727,3 +727,23 @@ export function formatSessionTime(ts) {
     minute: '2-digit',
   });
 }
+
+// Desktop-only fallback for conversations that never made it into agent_tasks.
+export function memoryHistorySnapshots() {
+  const rows=[];
+  for(const entry of readStore().items) {
+    if(!entry?.agentKey || /^(community:|external:|contribute:|loop:|inbound:)|@mine/.test(entry.agentKey))continue;
+    for(const turn of entry.conversationTurns || []) {
+      if(typeof turn?.user!=='string'||turn.user.length>3000||turn.inbound||turn.meshFrom||turn.clientId||turn.parentTaskId)continue;
+      rows.push({prompt:turn.user,source:entry.agentKey,created_at:turn.sentAt||entry.savedAt,
+        workingDir:entry.sessionWorkingDir,session:turn.cliSessionId||entry.cliSessionId,taskId:turn.taskId});
+    }
+  }
+  for(const entry of readLlmStore().items) {
+    for(const message of entry?.conversation || []) {
+      if(message?.role==='user'&&typeof message.content==='string'&&message.content.length<=3000)
+        rows.push({prompt:message.content,source:'LLM',created_at:entry.savedAt});
+    }
+  }
+  return rows;
+}

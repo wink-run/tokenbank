@@ -58,20 +58,37 @@ function RunRow({run, open, onToggle, children, t}) {
   );
 }
 
-function TriggerText({ trigger, t }) {
+function TriggerText({ trigger, t, rows, targets }) {
+  if (trigger.kind === 'loopCompleted') {
+    const source = rows.find(r=>r.id===trigger.loopId);
+    return <>{t('loops.loopCompleted')} · {source?.name || trigger.loopId}{source?.archived && ' · '+t('loops.archived')}</>;
+  }
+  if (trigger.agentId) return <>{t('loops.'+trigger.kind)} · {trigger.agentId==='*' ? t('loops.anyAgent') :
+    targets.agents.find(a=>a.id===trigger.agentId)?.name || trigger.agentId}</>;
   if (trigger.kind === 'interval') return <>{t('loops.every')} {trigger.minutes} {t('loops.minutes')}</>;
   if (trigger.kind === 'weekly') return <>{t('loops.weekly')} {t(`loops.day${trigger.day}`)} {trigger.time}</>;
   if (trigger.kind === 'daily') return <>{t('loops.daily')} {trigger.time}</>;
   if (trigger.kind === 'cron') return <span className="font-mono" title={trigger.expr}>{trigger.expr}</span>;
   return <>{t(`loops.${trigger.kind}`)}</>;
 }
-function Form({ initial, targets, busy, error, onSave, onClose, t }) {
+function Form({ rows, initial, targets, busy, error, onSave, onClose, t }) {
   const [value, setValue] = useState(() => ({ ...blank, ...initial, trigger: { ...blank.trigger, ...initial?.trigger } }));
+  const {kind,agentId,loopId} = value.trigger;
+  const taskEvent = kind==='taskCompleted' || kind==='taskFailed';
+  const sources = rows.filter(row=>!row.archived && row.id!==initial?.id);
+  const prompts = {taskCompleted:t('loops.reviewPrompt'),taskFailed:t('loops.analyzePrompt')};
+  function chooseTrigger(next) {
+    setValue(prev=>({...prev,trigger:{...prev.trigger,kind:next},
+      prompt:!prev.prompt || (!initial?.id && prev.prompt===prompts[prev.trigger.kind])
+        ? prompts[next] || '' : prev.prompt}));
+  }
   const formRef = useRef(null);
   const [preview,setPreview] = useState(null);
-  const changedScope = initial?.id && (initial.target !== value.target || initial.working_dir !== value.working_dir.trim());
+  const sourceChanged = initial?.trigger?.agentId !== (taskEvent ? agentId : undefined) ||
+    initial?.trigger?.loopId !== (kind==='loopCompleted' ? loopId : undefined);
+  const changedScope = initial?.id && (sourceChanged || initial.target !== value.target || initial.working_dir !== value.working_dir.trim());
   const [keepHistory,setKeepHistory] = useState(false);
-  useEffect(() => setKeepHistory(false),[value.target,value.working_dir]);
+  useEffect(() => setKeepHistory(false),[value.target,value.working_dir,kind,agentId,loopId]);
   useEffect(() => {
     setPreview(null);
     if (!['daily','weekly','interval','cron'].includes(value.trigger.kind)) return;
@@ -100,7 +117,27 @@ function Form({ initial, targets, busy, error, onSave, onClose, t }) {
       if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
     }} role="dialog" aria-modal="true" aria-labelledby="loop-form-title" onSubmit={e => { e.preventDefault(); onSave({...value,keepHistory:!!changedScope && keepHistory},e.nativeEvent.submitter?.value === 'trial'); }} className={`${card} w-full max-w-lg max-h-[90dvh] overflow-y-auto p-5 space-y-5 shadow-xl`}>
       <div className="flex items-center justify-between gap-2"><h2 id="loop-form-title" className="text-lg font-semibold">{t(initial?.id ? 'loops.edit' : 'loops.new')}</h2><button type="button" aria-label={t('loops.close')} disabled={busy} className={button} onClick={onClose}>×</button></div>
-      <label className="block text-sm font-medium space-y-2"><span>{t('loops.when')}</span><select className={field} value={value.trigger.kind} onChange={e => set('trigger', { ...value.trigger, kind: e.target.value })}>{['interval','daily','weekly','cron','event','manual'].map(kind => <option key={kind} value={kind}>{t(`loops.${kind}`)}</option>)}</select></label>
+      <label className="block text-sm font-medium space-y-2"><span>{t('loops.when')}</span><select className={field} value={value.trigger.kind} onChange={e => chooseTrigger(e.target.value)}>{['interval','daily','weekly','cron','event','taskCompleted','taskFailed','loopCompleted','manual'].map(kind => <option key={kind} value={kind}>{t(`loops.${kind}`)}</option>)}</select></label>
+      {taskEvent && <>
+        <label className="block text-sm font-medium space-y-2"><span>{t('loops.sourceAgent')}</span>
+          <select className={field} required value={agentId||''} onChange={e=>set('trigger',{...value.trigger,agentId:e.target.value})}>
+            <option value="">{t('loops.selectSource')}</option>
+            <option value="*">{t('loops.anyAgent')}</option>
+            {agentId && agentId!=='*' && !targets.agents.some(a=>a.id===agentId) && <option value={agentId}>{agentId}</option>}
+            {targets.agents.map(a=><option key={a.id} value={a.id}>{a.name} · {a.device}</option>)}
+          </select>
+        </label>
+        <p className="text-xs text-zinc-500">{t('loops.taskGuide')}</p>
+      </>}
+      {kind==='loopCompleted' && <>
+        <label className="block text-sm font-medium space-y-2"><span>{t('loops.upstream')}</span>
+          <select className={field} required value={loopId||''} onChange={e=>set('trigger',{...value.trigger,loopId:e.target.value})}>
+            <option value="">{t(sources.length ? 'loops.selectSource':'loops.noSource')}</option>
+            {sources.map(r=><option key={r.id} value={r.id}>{r.name}{!r.enabled && ' · '+t('loops.paused')}</option>)}
+          </select>
+        </label>
+        <p className="text-xs text-zinc-500">{t('loops.chainGuide')}</p>
+      </>}
       {value.trigger.kind === 'event' && <p className="text-sm text-blue-600 dark:text-blue-400">{t('loops.eventGuide')}</p>}
       {value.trigger.kind === 'interval' && <label className="flex items-center gap-3 text-sm">{t('loops.every')}<input aria-label={t('loops.interval')} className={`${field} !w-28`} type="number" min="1" max="525600" required value={value.trigger.minutes} onChange={e => set('trigger',{ ...value.trigger, minutes: e.target.value })} />{t('loops.minutes')}</label>}
       {value.trigger.kind === 'cron' && <label className="block text-sm space-y-2"><span>{t('loops.cronExpr')}</span><input aria-label={t('loops.cronExpr')} className={`${field} font-mono`} required maxLength={200} placeholder="0 9 * * 1-5" value={value.trigger.expr || ''} onChange={e => set('trigger',{ ...value.trigger, expr: e.target.value })} /><span className="block text-xs font-normal text-zinc-500">{t('loops.cronHint')}</span></label>}
@@ -159,9 +196,15 @@ function WebhookPanel({row, t}) {
     const timer = setTimeout(() => setCopied(''), 2500);
     return () => clearTimeout(timer);
   }, [copied]);
+  const example = info && [
+    "curl -X POST '" + info.url + "'",
+    "  -H 'Authorization: Bearer <WEBHOOK_KEY>'",
+    "  -H 'Content-Type: application/json'",
+    '  -d \'{"event_id":"update-001","payload":{"message":"new update"}}\'',
+  ].join(' ' + '\\' + '\n');
   async function copy(key) {
     try {
-      setCopied(await copyText(info[key]) ? key : 'failed');
+      setCopied(await copyText(key==='example' ? example : info[key]) ? key : 'failed');
     } catch {
       setCopied('failed');
     }
@@ -183,18 +226,15 @@ function WebhookPanel({row, t}) {
         {copied==='failed' && <p role="alert" className="text-sm text-red-500">{t('loops.copyFailed')}</p>}
         <p className="text-xs text-zinc-500">{t('loops.eventSecretHint')}</p>
         <p className="text-sm">{t('loops.eventHint')}</p>
-        <pre className="text-xs p-3 rounded-xl bg-zinc-50 dark:bg-zinc-950 whitespace-pre-wrap break-all">{[
-          "curl -X POST '" + info.url + "'",
-          "  -H 'Authorization: Bearer <WEBHOOK_KEY>'",
-          "  -H 'Content-Type: application/json'",
-          '  -d \'{"event_id":"update-001","payload":{"message":"new update"}}\'',
-        ].join(' ' + '\\' + '\n')}</pre>
+        <pre className="text-xs p-3 rounded-xl bg-zinc-50 dark:bg-zinc-950 whitespace-pre-wrap break-all">{example}</pre>
+        <button className={button} onClick={()=>copy('example')}>{t(copied==='example'?'loops.copied':'loops.copyExample')}</button>
+        <p className="text-xs text-zinc-500">{t('loops.webhookResult')}</p>
       </>}
     </section>
   );
 }
 
-function LoopRow({row, executor, open, mode, onToggle, onEdit, t}) {
+function LoopRow({rows, targets, row, executor, open, mode, onToggle, onEdit, t}) {
   const run = row.lastRun;
   const busy = active(run);
   const attention = row.needs_attention || !!run?.waiting;
@@ -221,17 +261,18 @@ function LoopRow({row, executor, open, mode, onToggle, onEdit, t}) {
             <span className="font-medium truncate text-zinc-800 dark:text-zinc-200" title={row.name}>{row.name}</span>
             <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">{status}</span>
             <span className="hidden sm:inline truncate px-1.5 py-0.5 rounded bg-zinc-100/70 dark:bg-zinc-800/60 text-zinc-500 dark:text-zinc-400">
-              <TriggerText trigger={row.trigger} t={t}/>
+              <TriggerText rows={rows} targets={targets} trigger={row.trigger} t={t}/>
             </span>
             {row.next_run && <span className="hidden md:inline shrink-0 text-[11px] text-zinc-500">
               {t('loops.next')} · {logTime.format(row.next_run)}
             </span>}
           </span>
           <span className="block mt-1 text-[11px] text-zinc-500 dark:text-zinc-400 truncate" title={summary}>
+            {row.queued>0 && <span className="text-blue-600">{t('loops.queued',{count:row.queued})} · </span>}
             {executor} · {summary}
           </span>
           <span className="block md:hidden mt-1 text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-            <span className="sm:hidden"><TriggerText trigger={row.trigger} t={t}/>{row.next_run ? ' · ' : ''}</span>
+            <span className="sm:hidden"><TriggerText rows={rows} targets={targets} trigger={row.trigger} t={t}/>{row.next_run ? ' · ' : ''}</span>
             {row.next_run && <>{t('loops.next')} · {logTime.format(row.next_run)}</>}
           </span>
         </span>
@@ -390,9 +431,9 @@ export default function Loops({ embedded = false }) {
         {!detail || detail.id!==selected?<p className="text-sm text-zinc-500">{t('common.loading')}</p>:<div className="space-y-4">
           {mode==='detail' && <>
           <div className={`${card} p-4`}><div className="flex flex-wrap items-start justify-between gap-3"><h2 className="text-sm font-semibold break-words">{detail.name}</h2><button className={button} disabled={detail.archived||active(detail.lastRun)} onClick={()=>{setForm(detail);setFormError('');}}>{t('loops.edit')}</button></div>
-            <p className="text-sm text-zinc-500 mt-2 break-words">{agentName(detail.target)}{targetEntry?.device?` · ${targetEntry.community?t('loops.community'):targetEntry.device}`:''} · <TriggerText trigger={detail.trigger} t={t}/></p>
+            <p className="text-sm text-zinc-500 mt-2 break-words">{agentName(detail.target)}{targetEntry?.device?` · ${targetEntry.community?t('loops.community'):targetEntry.device}`:''} · <TriggerText rows={rows} targets={targets} trigger={detail.trigger} t={t}/></p>
             <p className="whitespace-pre-wrap break-words text-sm leading-relaxed mt-4">{detail.prompt}</p>
-            <p className="text-xs text-zinc-500 mt-4">{t('loops.hostNote',{host:detail.host})}</p><p className="text-xs text-zinc-400 mt-1">{t('loops.timezone',{zone:detail.timezone})}{detail.next_run?` · ${t('loops.next')} ${date(detail.next_run)}`:''}{detail.working_dir?` · ${detail.working_dir}`:''}</p>
+            <p className="text-xs text-zinc-500 mt-4">{t(['taskCompleted','taskFailed','loopCompleted','event'].includes(detail.trigger.kind)?'loops.eventHost':'loops.hostNote',{host:detail.host})}</p><p className="text-xs text-zinc-400 mt-1">{t('loops.timezone',{zone:detail.timezone})}{detail.next_run?` · ${t('loops.next')} ${date(detail.next_run)}`:''}{detail.working_dir?` · ${detail.working_dir}`:''}</p>
             <div className="flex flex-wrap gap-2 mt-4"><button className={primary} disabled={busy||detail.archived||active(detail.lastRun)} onClick={()=>act('run')}>{t('loops.run')}</button><button className={button} disabled={busy||detail.archived} onClick={()=>act('pause',{enabled:!detail.enabled})}>{t(detail.enabled?'loops.pause':'loops.resume')}</button>{active(detail.lastRun)&&<button className={button} disabled={busy||!detail.lastRun.task_id||!!detail.lastRun.stop_kind} onClick={()=>act('cancel')}>{t('loops.stop')}</button>}<button className={button} disabled={busy} onClick={()=>act('archive',{archived:!detail.archived})}>{t(detail.archived?'loops.restore':'loops.archive')}</button>{detail.archived&&<button className={button} disabled={busy||active(detail.lastRun)} onClick={()=>act('remove')}>{t('loops.delete')}</button>}{detail.trigger.kind==='event'&&<button className={button} onClick={()=>setMode('api')}>{t('loops.eventSetup')}</button>}</div>
           </div>
           {active(detail.lastRun) && <p role="status" className="text-sm">{runLabel(detail.lastRun,t)} · {t('loops.pauseHint')}</p>}
@@ -409,6 +450,9 @@ export default function Loops({ embedded = false }) {
                     <RunRow key={run.id} run={run} t={t} open={viewRun===run.id}
                       onToggle={()=>setViewRun(prev=>prev===run.id ? null : run.id)}>
                       <h4 className="text-sm font-medium mb-2">{t('loops.result')}</h4>
+                      {run.source_id && <p className="text-xs text-zinc-500 mb-2 break-all">
+                        {t('loops.'+run.source_kind)} · {run.source_id}
+                      </p>}
                       {!!run.sent_feedback && <p className="text-xs text-zinc-500 mb-2">{t('loops.sentFeedback')}</p>}
                       {run.retry_of && <p className="text-xs text-zinc-500 mb-2">{t('loops.retried')}</p>}
                       {!detail.archived && !active(detail.lastRun) && ['failed','cancelled'].includes(run.status) &&
@@ -474,7 +518,7 @@ export default function Loops({ embedded = false }) {
     <div className="space-y-2">
       {visible.map(row=>(
         <div key={row.id}>
-          <LoopRow row={row} executor={agentName(row.target)} open={selected===row.id} mode={mode} t={t}
+          <LoopRow rows={rows} targets={targets} row={row} executor={agentName(row.target)} open={selected===row.id} mode={mode} t={t}
             onToggle={nextMode=>{
               setNotice('');
               setSelected(selected===row.id && mode===nextMode ? null : row.id);
@@ -486,6 +530,6 @@ export default function Loops({ embedded = false }) {
         </div>
       ))}
     </div>
-    {form && location.pathname === path && createPortal(<Form key={form.id||'new'} initial={form} targets={targets} busy={busy} error={formError} onSave={save} onClose={()=>setForm(null)} t={t}/>, document.body)}
+    {form && location.pathname === path && createPortal(<Form rows={rows} key={form.id||'new'} initial={form} targets={targets} busy={busy} error={formError} onSave={save} onClose={()=>setForm(null)} t={t}/>, document.body)}
   </div>;
 }

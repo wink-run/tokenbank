@@ -441,6 +441,10 @@ function TrendBars({ mode = 'hourly', data = [], t, fmtCost, fmtN }) {
   );
 }
 
+function dashboardPill(active = false) {
+  return `inline-flex shrink-0 items-center gap-1.5 min-h-[32px] md:min-h-[28px] px-3 rounded-full border text-xs whitespace-nowrap transition-colors disabled:cursor-default ${active ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-900/30 dark:text-blue-300' : 'border-zinc-200 dark:border-zinc-700 bg-white/60 dark:bg-zinc-900/40 text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600'}`;
+}
+
 export default function Dashboard() {
   const { t } = useLang();
   const { user } = useAuth();
@@ -469,19 +473,26 @@ export default function Dashboard() {
             {t('dashboard.view.' + key)}
           </button>)}
         </div>}
+        {showingAccounts ? <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          <button type="button" className={dashboardPill()} onClick={() => navigate('/providers', { state: { showAccounts: true } })}>{t('dashboard.manageAccounts')}</button>
+          <button type="button" className={dashboardPill()} onClick={() => navigate('/account', { state: { focus: 'devices' } })}>{t('dashboard.manageDevices')}</button>
+        </div> : <div role="radiogroup" aria-label={t('dashboard.timeLabel')} className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          {RANGE_KEYS.map(r => (
+            <button key={r} type="button" role="radio" aria-checked={range === r} onClick={() => setRange(r)}
+              className={dashboardPill(range === r)}>
+              {t(`profile.range.${r}`)}
+            </button>
+          ))}
+        </div>}
       </div>
-      {showingAccounts ? <>
-        <div className="flex flex-wrap items-center gap-3 text-sm text-blue-500">
-          <button type="button" className="min-h-10" onClick={() => navigate('/providers', { state: { showAccounts: true } })}>{t('dashboard.manageAccounts')} ›</button>
-          <button type="button" className="min-h-10" onClick={() => navigate('/account', { state: { focus: 'devices' } })}>{t('dashboard.manageDevices')} ›</button>
-        </div>
+      {showingAccounts ? (
         <UserAccountsPanel key={accountsTab ? location.key : 'overview'} scope="overview" user={user} initialTab={accountsTab || 'subscription'} />
-      </> : <UsageDashboard range={range} setRange={setRange} scopePick={scopePick} setScopePick={setScopePick} />}
+      ) : <UsageDashboard range={range} scopePick={scopePick} setScopePick={setScopePick} />}
     </div>
   );
 }
 
-function UsageDashboard({ range, setRange, scopePick, setScopePick }) {
+function UsageDashboard({ range, scopePick, setScopePick }) {
   const { t } = useLang();
   const { fmtCost } = useCurrency();
   const [localData, setLocalData] = useState(null);
@@ -738,18 +749,8 @@ function UsageDashboard({ range, setRange, scopePick, setScopePick }) {
   return (
     <div className="min-w-0 space-y-4">
 
-      {/* 头部：标题 + 时间胶囊；下一行设备胶囊（每台带请求数），窄屏一行左右滑 */}
+      {/* 设备胶囊（每台带请求数），窄屏一行左右滑 */}
       <div className="space-y-2">
-        <div className="flex items-center gap-3 flex-wrap">
-          <div role="radiogroup" aria-label={t('dashboard.timeLabel')} className="flex flex-wrap items-center gap-1.5">
-            {RANGE_KEYS.map(r => (
-              <button key={r} type="button" role="radio" aria-checked={range === r} onClick={() => setRange(r)}
-                className={`inline-flex shrink-0 items-center gap-1.5 min-h-[32px] md:min-h-[28px] px-3 rounded-full border text-xs whitespace-nowrap transition-colors ${range === r ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-900/30 dark:text-blue-300' : 'border-zinc-200 dark:border-zinc-700 bg-white/60 dark:bg-zinc-900/40 text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600'}`}>
-                {t(`profile.range.${r}`)}
-              </button>
-            ))}
-          </div>
-        </div>
         <div role="radiogroup" aria-label={t('dashboard.deviceLabel')} style={{ scrollbarWidth: 'none' }}
           className="tb-hscroll flex flex-nowrap md:flex-wrap items-center gap-1.5 overflow-x-auto md:overflow-visible -mx-1 px-1 pb-0.5 [&::-webkit-scrollbar]:hidden">
           {[
@@ -767,7 +768,7 @@ function UsageDashboard({ range, setRange, scopePick, setScopePick }) {
             return (
               <button key={o.id} type="button" role="radio" aria-checked={on} disabled={!cloud}
                 onClick={() => setScopePick(o.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 min-h-[32px] md:min-h-[28px] px-3 rounded-full border text-xs whitespace-nowrap transition-colors disabled:cursor-default ${on ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-900/30 dark:text-blue-300' : 'border-zinc-200 dark:border-zinc-700 bg-white/60 dark:bg-zinc-900/40 text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600'}`}>
+                className={dashboardPill(on)}>
                 {o.id !== 'all' && <span className={`w-1.5 h-1.5 rounded-full ${o.online ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600'}`} aria-hidden />}
                 {nameOverride[o.id] || o.label}
                 {o.mine && <span className="text-[10px] px-1.5 rounded-full bg-zinc-900/[0.06] dark:bg-white/10 text-zinc-500 dark:text-zinc-300">{t('dashboard.mineTag')}</span>}

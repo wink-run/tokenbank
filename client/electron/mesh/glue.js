@@ -2049,6 +2049,11 @@ function resolveWorkspace(name) {
 }
 
 module.exports = {
+  memoryProfile() {
+    if (!cloud) return 'offline';
+    const id = tokenUserId(cloud.token);
+    return id ? JSON.stringify([cloud.serverUrl, id]) : null;
+  },
   setCloud, cloudStatus: () => ({ connected: !!cloud?.ready, ...cloudState }),
   getSelfSettings, updateSelfSettings, addWorkspace, removeWorkspace, reloadAddressBook, selfLoad,
   canServeHires, hireViaMesh, hireGrant, settleHire,

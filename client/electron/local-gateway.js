@@ -4905,6 +4905,7 @@ function handleRequest(req, res) {
     agentHttp.handle(req, res, {
       method,
       cleanPath,
+      isAgentGatewayKey: (key) => !!_agentApiKey && key === _agentApiKey,
       knownKey: (key) => _appKeys.has(key) || (!!_agentApiKey && key === _agentApiKey)
         || require('./mesh/glue').isMeshKey(key),
       // 发起任务写入路由明细，和模型补全同一份日志。
