@@ -7,7 +7,8 @@ import {
   slugifyAssistantId,
 } from '../../lib/assistant-nl-create';
 import { resourceDescription, resourceDisplayName } from '../ResourceAssetCard';
-import AssistantForm, { AssistantMetaCard } from './AssistantForm';
+import AssistantForm from './AssistantForm';
+import { assistantRuntime } from './assistantRuntime';
 import CommonFields, { ContentField } from './CommonFields';
 import PromptForm from './PromptForm';
 import {
@@ -104,6 +105,18 @@ export default function AssetEditor({
 
   /** 新建智能体的第一步：只填一句话描述 */
   const isNewAsst = form.type === 'assistant' && !form.id;
+  const isAssistant = form.type === 'assistant';
+  const [runtime, setRuntime] = useState(null);
+  useEffect(() => {
+    if (!isAssistant) return;
+    let active = true;
+    assistantRuntime(window.electronAPI?.agent, form.id).then(result => {
+      if (active) setRuntime(result);
+    });
+    return () => { active = false; };
+  }, [isAssistant, form.id]);
+  const action = isAssistant && (isNewAsst ? 'create' : runtime?.action);
+  const canContinue = action === 'create' || action === 'try';
   const briefStep = isNewAsst && form.asStep === 'brief';
   /** 新建提示词默认只露出内容；其余字段收进「更多设置」 */
   const quick = form.type === 'prompt' && !form.id && !form.moreOpen;
@@ -180,7 +193,7 @@ export default function AssetEditor({
     }
   }
 
-  async function save({ paidConfirmed = false } = {}) {
+  async function save({ paidConfirmed = false, next = null } = {}) {
     const isNew = !form.id;
     let name = String(form.name || '').trim();
     // 名字是自动起的（没手动改过）：撞名就换一个，不覆盖已有资产
@@ -242,7 +255,7 @@ export default function AssetEditor({
     }
     // 付费技能：先在底部确认条上确认扣分，确认后再进来
     if (paid.length && !paidConfirmed) {
-      setAsk('paid');
+      setAsk({ kind: 'paid', next });
       return;
     }
     setAsk(null);
@@ -302,14 +315,18 @@ export default function AssetEditor({
           });
           // 技能已装好，只是没写进清单：如实报错，用户可以在编辑里再勾上
           if (again.success) res = again;
-          else setError(again.error || t('resources.saveFailed'));
+          else {
+            next = null;
+            setError(again.error || t('resources.saveFailed'));
+          }
         }
+        if (failed.length) next = null;
         skillInstallNote = failed.length
           ? t('resources.assistantSkillsPartial', { ok: extraSkills.length, failed: failed.join('、') })
           : t('resources.assistantSkillsInstalled', { n: extraSkills.length });
       }
       if (isNew) clearDraft();
-      await onSaved({ resource: res.resource, type: form.type, isNew, writtenBack: res.writtenBack, skillInstallNote });
+      await onSaved({ next, resource: res.resource, type: form.type, isNew, writtenBack: res.writtenBack, skillInstallNote });
     } catch (e) {
       setError(e.message);
     } finally {
@@ -323,16 +340,26 @@ export default function AssetEditor({
       className="electron-no-drag fixed inset-0 z-[9998] flex items-center justify-center p-4 bg-black/40"
     >
       <div
-        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl"
+        className="w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl"
         onClick={e => e.stopPropagation()}
       >
         <div className="px-4 py-3 border-b border-zinc-100 dark:border-zinc-800">
           <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
             {form.id ? t('resources.editTitle') : t('resources.createOf', { type: t(`resources.tabType.${form.type}`) })}
           </h3>
-          <p className="text-[11px] text-zinc-400 mt-1">{briefStep ? t('resources.assistantBriefHint') : (isNewAsst ? t('resources.assistantReviewHint') : t('resources.editorHint'))}</p>
+          <p className="text-[11px] text-zinc-400 mt-1">{briefStep ? t('resources.assistantBriefHint') : (isAssistant ? t(action === 'create' ? 'resources.assistantReviewHint' : 'resources.assistantEditHint') : t('resources.editorHint'))}</p>
+          {action === 'try' && (
+            <p className="mt-1 text-xs text-violet-600 dark:text-violet-400">
+              {t('resources.assistantBound', { app: runtime.agent.runtimeName || runtime.agent.runtimeAgentId })}
+            </p>
+          )}
+          {action === 'blocked' && (
+            <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+              {t('resources.assistantBlocked', { items: runtime.issue.missing?.join(', ') || runtime.issue.runtimeAgentId })}
+            </p>
+          )}
         </div>
-        <div className="p-4 space-y-3">
+        <div className="min-h-0 overflow-y-auto p-4 space-y-3">
           {draft && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/20 px-3 py-2 text-[11px] text-blue-800 dark:text-blue-200">
               <span className="flex-1 min-w-0">
@@ -417,9 +444,8 @@ export default function AssetEditor({
             </select>
           </label>
           )}
-          {isNewAsst && !briefStep && form.display_name && !form.metaEdit && <AssistantMetaCard {...common} />}
           {form.type === 'prompt' && <PromptForm {...common} />}
-          <CommonFields {...common} quick={quick} briefStep={briefStep} isNewAsst={isNewAsst} />
+          <CommonFields {...common} quick={quick} briefStep={briefStep} />
           {form.type === 'assistant' ? (
             <AssistantForm
               {...common}
@@ -467,7 +493,7 @@ export default function AssetEditor({
             <button type="button" onClick={discardAndClose} className="font-medium text-rose-600 dark:text-rose-400 hover:underline">{t('resources.discard.confirm')}</button>
           </div>
         )}
-        {ask === 'paid' && (
+        {ask?.kind === 'paid' && (
           <div className="mx-4 mb-0 mt-1 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/20 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
             <span className="flex-1 min-w-0">
               {cost != null
@@ -478,14 +504,19 @@ export default function AssetEditor({
             <button
               type="button"
               disabled={!!busy}
-              onClick={() => save({ paidConfirmed: true })}
+              onClick={() => save({ paidConfirmed: true, next: ask.next })}
               className="font-medium px-2 py-0.5 rounded-md bg-amber-600 text-white hover:bg-amber-500 disabled:opacity-50"
             >
               {t('resources.paidConfirmGo')}
             </button>
           </div>
         )}
-        <div className="px-4 py-3 border-t border-zinc-100 dark:border-zinc-800 flex gap-2 justify-end items-center">
+        <div className="px-4 py-3 border-t border-zinc-100 dark:border-zinc-800 flex flex-wrap shrink-0 gap-2 justify-end items-center">
+          {isNewAsst && !briefStep && paidCount > 0 && (
+            <span className="mr-auto text-[11px] text-amber-700 dark:text-amber-300">
+              {cost != null ? t('resources.assistantCostPaid', { cost, n: paidCount }) : t('resources.assistantCostUnknown', { n: paidCount })}
+            </span>
+          )}
           <button
             type="button"
             onClick={requestClose}
@@ -494,17 +525,21 @@ export default function AssetEditor({
           >
             {t('resources.cancel')}
           </button>
+          {!briefStep && canContinue && (
+            <button type="button" disabled={!!busy || !!ask} onClick={() => save()}
+              className="text-xs px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-600 disabled:opacity-50">
+              {t(action === 'create' ? 'resources.saveTemplateOnly' : 'resources.save')}
+            </button>
+          )}
           {!briefStep && (
-          <button
-            type="button"
-            disabled={!!busy}
-            onClick={() => save()}
-            className="tb-press text-xs px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50"
-          >
-            {busy === 'editor' ? t('resources.busy') : (isNewAsst
-              ? (paidCount && cost != null ? t('resources.saveAndEnableCost', { cost: cost }) : t('resources.saveAndEnable'))
-              : (!form.id ? t('resources.saveAndEnable') : t('resources.save')))}
-          </button>
+            <button type="button" disabled={!!busy || !!ask}
+              onClick={() => save({ next: canContinue ? action : null })}
+              className="tb-press text-xs px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50">
+              {busy === 'editor' ? t('resources.busy')
+                : action === 'create' ? t('resources.saveContinue')
+                : action === 'try' ? t('resources.saveTry')
+                : t(form.id ? 'resources.save' : 'resources.saveAndEnable')}
+            </button>
           )}
         </div>
       </div>

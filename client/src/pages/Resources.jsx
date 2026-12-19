@@ -58,6 +58,7 @@ import {
   recommendCommunitySkill,
   settleCommunityCatalogInstall,
 } from '../api/client';
+import { assistantRuntime } from '../components/AssetEditor/assistantRuntime';
 import AssetEditor from '../components/AssetEditor';
 import {
   createForm,
@@ -522,8 +523,7 @@ export default function Resources() {
   /** 资产编辑器：null = 关；{ form, key } = 打开，key 变了就是新的一轮编辑 */
   const [editor, setEditor] = useState(null);
   const editorOpen = !!editor;
-  // backTo：从网关「新建专业智能体」跳来新建的，保存后回网关并选好这个模板
-  const openEditor = (form, backTo = null) => setEditor({ form, key: Date.now(), backTo });
+  const openEditor = (form) => setEditor({ form, key: Date.now() });
   const closeEditor = () => setEditor(null);
   const [skillInstallOpen, setSkillInstallOpen] = useState(false);
   /** 提示词子筛选：'' | 'text' | 'image' */
@@ -1119,7 +1119,7 @@ export default function Resources() {
     // 网关里还没有模板时点「一句话生成」：直接打开智能体的一句话生成
     if (wantCreate === 'assistant') {
       changeViewTab('managed');
-      openEditor(createForm({ presetType: 'assistant', typeFilter, promptKindFilter, tagFilter }), location.state?.backTo || null);
+      openEditor(createForm({ presetType: 'assistant', typeFilter, promptKindFilter, tagFilter }));
     }
     navigate(location.pathname, { replace: true, state: null });
   }, [location.state]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -2427,10 +2427,18 @@ export default function Resources() {
   }
 
   /** 编辑器保存成功：关窗、提示、切到资产列表；新建的直接启用并选中 */
-  async function handleEditorSaved({ resource, type, isNew, writtenBack, skillInstallNote }) {
-    const backTo = editor?.backTo;
+  async function handleEditorSaved({ next, resource, type, isNew, writtenBack, skillInstallNote }) {
+    const runtime = next === 'try' && resource?.id
+      ? await assistantRuntime(window.electronAPI?.agent, resource.id) : null;
     closeEditor();
-    if (backTo === 'gateway-pro' && resource && isNew && type === 'assistant') {
+    if (runtime?.action === 'try') {
+      upsertResourceLocally(resource);
+      loadAssetFlags();
+      navigate('/debug', { state: { agentId: runtime.agent.id, newSession: true } });
+      return;
+    }
+    if (runtime) setError(t('resources.assistantTryUnavailable'));
+    if (next === 'create' && resource?.id && type === 'assistant') {
       upsertResourceLocally(resource);
       runInGateway(resource.id);
       return;

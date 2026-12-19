@@ -4,28 +4,6 @@ import { loadGatewayAvailableModels, peekGatewayAvailableModels } from '../../ap
 import AssetPicker from './AssetPicker';
 import { promptKindOf } from './editorModel';
 
-/** 新建智能体、已生成名称时：名称和简介收成一张卡片，点「编辑」再展开输入框 */
-export function AssistantMetaCard({ form, setForm, t }) {
-  return (
-    <div className="flex items-start gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-800/40 px-3 py-2.5">
-      <span className="shrink-0 w-9 h-9 rounded-lg bg-violet-600 text-white flex items-center justify-center text-sm font-bold">
-        {String(form.display_name).trim().slice(0, 1).toUpperCase()}
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">{form.display_name}</div>
-        <div className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-2">{form.description || t('resources.emptyDetail')}</div>
-      </div>
-      <button
-        type="button"
-        onClick={() => setForm(prev => ({ ...prev, metaEdit: true }))}
-        className="shrink-0 text-[11px] text-violet-600 dark:text-violet-400 hover:underline"
-      >
-        {t('resources.editorEdit')}
-      </button>
-    </div>
-  );
-}
-
 /** 打开智能体编辑器时拉一次本机工具（MCP / API / 命令行），供「绑定工具」勾选 */
 function useLocalTools() {
   const [tools, setTools] = useState([]);
@@ -179,27 +157,6 @@ export default function AssistantForm({
             ← {t('resources.assistantRebrief')}
           </button>
         )}
-        {isNewAsst && String(form.soul || '').trim() && !form.soulEdit ? (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-xs text-zinc-500">
-              <span>{t('resources.assistantSoul')}</span>
-              <button
-                type="button"
-                onClick={() => setForm(prev => ({ ...prev, soulEdit: true }))}
-                className="text-[11px] text-violet-600 dark:text-violet-400 hover:underline"
-              >
-                {t('resources.editorExpandEdit')}
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => setForm(prev => ({ ...prev, soulEdit: true }))}
-              className="w-full text-left text-xs leading-relaxed whitespace-pre-wrap line-clamp-4 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-800/40 px-2.5 py-2 text-zinc-700 dark:text-zinc-300 hover:border-violet-300"
-            >
-              {form.soul}
-            </button>
-          </div>
-        ) : (
         <label className="block text-xs text-zinc-500">
           {t('resources.assistantSoul')}
           <textarea
@@ -211,7 +168,7 @@ export default function AssistantForm({
             className="mt-1 w-full text-xs px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 leading-relaxed"
           />
         </label>
-        )}
+      <h4 className="text-xs font-medium text-zinc-700 dark:text-zinc-200">{t('resources.assistantCapabilities')}</h4>
       <AssetPicker
         title={t('resources.assistantSkills')}
         pickedLabels={(form.skills || []).map((n) => labelOf('skill', n))}

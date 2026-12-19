@@ -4,7 +4,7 @@ import React from 'react';
  * 各类型共用的字段：英文标识、显示名、简介、详细说明、标签。
  * 哪些字段该露出由当前步骤决定（新建提示词的快速模式、新建智能体的描述步都收起）。
  */
-export default function CommonFields({ form, setForm, t, quick, briefStep, isNewAsst }) {
+export default function CommonFields({ form, setForm, t, quick, briefStep }) {
   return (
     <>
       {form.type !== 'assistant' && !quick && (
@@ -20,7 +20,7 @@ export default function CommonFields({ form, setForm, t, quick, briefStep, isNew
       </label>
       )}
       {/* 技能的显示名就是英文标识（后端固定），不给输入框，免得填了又被丢掉 */}
-      {form.type !== 'skill' && !briefStep && !quick && !(isNewAsst && form.display_name && !form.metaEdit) && (
+      {form.type !== 'skill' && !briefStep && !quick && (
       <label className="block text-xs text-zinc-500">
         {t('resources.editorDisplayName')}
         <input
@@ -30,7 +30,7 @@ export default function CommonFields({ form, setForm, t, quick, briefStep, isNew
         />
       </label>
       )}
-      {!briefStep && !quick && !(isNewAsst && form.display_name && !form.metaEdit) && (
+      {!briefStep && !quick && (
       <label className="block text-xs text-zinc-500">
         {t('resources.editorDescription')}
         <input

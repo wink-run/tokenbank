@@ -21,14 +21,14 @@ export default function AssetPicker({
   return (
     <details className="group rounded-lg border border-zinc-200 dark:border-zinc-700 px-2.5 py-2">
       <summary className="flex items-center justify-between gap-2 cursor-pointer list-none">
-        <span className="text-xs text-zinc-600 dark:text-zinc-300">{title}</span>
+        <span className="shrink-0 text-xs text-zinc-600 dark:text-zinc-300">{title}</span>
         <span className="min-w-0 flex items-center gap-1 text-[10px] text-zinc-400">
           {pickedLabels.length ? (
-            <span className="truncate max-w-[260px] text-zinc-600 dark:text-zinc-300">
-              {pickedLabels.join('、')}
+            <span className="break-words text-right text-zinc-600 dark:text-zinc-300">
+              {pickedLabels.join(' · ')}
             </span>
           ) : emptyPickedText}
-          <span className="ml-1 inline-block transition-transform group-open:rotate-90">›</span>
+          <span className="ml-1 shrink-0 inline-block transition-transform group-open:rotate-90">›</span>
         </span>
       </summary>
       <div className="space-y-1.5 mt-2">
