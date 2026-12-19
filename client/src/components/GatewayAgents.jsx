@@ -3,6 +3,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
+import ResultDraft from './ResultDraft';
+import { agentExamples, callModes } from '../lib/agent-examples';
+import { parseAssistantEditorContent } from '../lib/assistant-nl-create';
 import { useLang } from '../store/lang';
 import { getConfig, getLocalConfig, getApps } from '../api/adapter';
 import { loopApi } from '../api/loops';
@@ -204,40 +207,41 @@ function gatewayBase() {
 }
 
 /** 某一行怎么从接口调用：在它下面展开。调用一律用网关 Key。hint 只写当前这个 tab 的写法。 */
-export function AgentApiInline({ harnessId, note, hint, t }) {
+export function ApiToggle({ open, onClick, t }) {
+  return <button type="button" aria-expanded={open} onClick={onClick}
+    className={BTN + ' shrink-0 aria-expanded:!border-blue-400 aria-expanded:!text-blue-500'}>
+    {t(open ? 'gw2.pro.apiClose' : 'gw2.pro.api')}
+  </button>;
+}
+
+export function AgentExamples({ origin, harnessId, kind, hint, t }) {
+  const [mode, setMode] = useState(kind === 'external' ? 'async' : ['app', 'pro'].includes(kind) ? 'stream' : 'sync');
+  const steps = agentExamples(origin, harnessId, mode, t('gw2.example.input'), t('gw2.example.followup'), kind === 'app');
+  return <div className="space-y-2 min-w-0">
+    <div className="flex flex-wrap items-center gap-1.5">
+      {callModes(kind).map(id => <button type="button" key={id} className={BTN + ' aria-pressed:!text-blue-500 aria-pressed:!border-blue-400'}
+        aria-pressed={mode === id} onClick={() => setMode(id)}>{t('gw2.example.' + id)}</button>)}
+    </div>
+    <p className="text-xs text-zinc-500">{t('gw2.example.' + mode + 'Hint')}</p>
+    <p className="text-xs break-all">{t('gw2.example.env', { key: kind === 'app' ? 'TOKENBANK_APP_KEY' : 'TOKENBANK_KEY' })}</p>
+    {steps.map((curl, i) => <div key={i} className="rounded-xl border border-zinc-200 dark:border-zinc-700 overflow-hidden">
+      <div className="flex flex-wrap justify-between items-center gap-2 px-3 py-2 bg-zinc-100 dark:bg-zinc-800">
+        <code>{i && mode === 'async' ? 'GET /v1/agent/responses/{id}' : 'POST /v1/agent/responses'}</code>
+        <CopyText text={curl} t={t}/>
+      </div>
+      <pre className="px-3 py-2 whitespace-pre-wrap break-all text-xs leading-relaxed">{curl}</pre>
+    </div>)}
+    {hint && <details><summary className="cursor-pointer">{t('gw2.example.help')}</summary><p className="mt-2 leading-relaxed">{hint}</p></details>}
+  </div>;
+}
+
+export function AgentApiInline({ harnessId, note, hint, kind = 'pro', t }) {
   const gw = gatewayBase();
   const [key, setKey] = useState('');
   useEffect(() => {
     Promise.resolve(getLocalConfig().get()).then(c => setKey(String(c?.agent_api_key || ''))).catch(() => {});
   }, []);
-  // 与通用智能体同一套：同步等到跑完；异步马上返回 id，再用 GET 查
-  const syncPayload = JSON.stringify({ input: '看一下当前仓库', metadata: { harness_id: harnessId } });
-  const asyncPayload = JSON.stringify({ input: '看一下当前仓库', background: true, metadata: { harness_id: harnessId } });
-  const quote = (body) => `'${body.replace(/'/g, `'\\''`)}'`;
-  const syncCurl = `curl ${gw}/v1/agent/responses \\\n  -H "Authorization: Bearer ${key || '…'}" \\\n  -H "content-type: application/json" \\\n  -d ${quote(syncPayload)}`;
-  const asyncCurl = `curl ${gw}/v1/agent/responses \\\n  -H "Authorization: Bearer ${key || '…'}" \\\n  -H "content-type: application/json" \\\n  -d ${quote(asyncPayload)}`;
-  const getCurl = `curl ${gw}/v1/agent/responses/TASK_ID \\\n  -H "Authorization: Bearer ${key || '…'}"`;
   const chip = 'min-w-0 truncate font-mono text-[11px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300';
-  const example = (title, badge, path, text) => (
-    <div>
-      <div className="flex items-center gap-2 mb-1">
-        <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">{title}</div>
-        <span className={`text-[10px] leading-none px-1.5 py-0.5 rounded-full border ${badge === 'async'
-          ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/30 border-amber-200 dark:border-amber-800/60'
-          : 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-900/30 border-emerald-200 dark:border-emerald-800/60'}`}>
-          {badge === 'async' ? t('gateway.app.async') : t('gateway.app.sync')}
-        </span>
-      </div>
-      <div className="border border-zinc-200 dark:border-zinc-700 rounded-xl overflow-hidden">
-        <div className="flex items-center bg-zinc-50 dark:bg-zinc-800/60 border-b border-zinc-200 dark:border-zinc-700 px-3 py-2">
-          <span className="text-xs font-medium text-zinc-500">{path}</span>
-          <div className="flex-1" />
-          {key && <CopyText text={text} t={t} />}
-        </div>
-        <pre className="m-0 px-4 py-3 text-xs font-mono leading-relaxed text-zinc-700 dark:text-zinc-300 bg-zinc-50/30 dark:bg-zinc-900/30 whitespace-pre-wrap break-words">{text}</pre>
-      </div>
-    </div>
-  );
   return (
     <div className="tb-table-row px-3 md:px-2.5 py-3 bg-zinc-50/60 dark:bg-white/[0.02] space-y-2 text-xs text-zinc-600 dark:text-zinc-300">
       <div className="flex items-center justify-between gap-3 min-w-0">
@@ -253,10 +257,7 @@ export function AgentApiInline({ harnessId, note, hint, t }) {
         </div>
       </div>
       {note ? <p className="m-0 text-zinc-400 dark:text-zinc-500">{note}</p> : null}
-      {example(t('gateway.app.callAgent'), 'sync', 'POST /v1/agent/responses', syncCurl)}
-      {example(t('gateway.app.callAgent'), 'async', 'POST /v1/agent/responses', asyncCurl)}
-      {example(t('gateway.app.callAgentGet'), 'async', 'GET /v1/agent/responses/{id}', getCurl)}
-      {hint ? <p className="m-0 text-zinc-500 dark:text-zinc-400">{hint}</p> : null}
+      <AgentExamples origin={gw} harnessId={harnessId} kind={kind} hint={hint} t={t}/>
     </div>
   );
 }
@@ -360,7 +361,8 @@ function TaskSection({ n, title, hint, children }) {
 }
 
 /** 今天的任务弹窗：先概览和列表，点明细再看输入输出 */
-function TodayTaskList({ agentId, name, onClose, t }) {
+function TodayTaskList({ agentId, target = agentId, returnTab, name, onClose, t }) {
+  const navigate = useNavigate();
   const [tasks, setTasks] = useState(null);
   const [err, setErr] = useState('');
   const [openId, setOpenId] = useState('');
@@ -487,6 +489,13 @@ function TodayTaskList({ agentId, name, onClose, t }) {
                               <div className="text-zinc-400 mb-1">{t('gw2.task.output')}</div>
                               <div className="whitespace-pre-wrap break-words max-h-48 overflow-y-auto text-zinc-700 dark:text-zinc-200">{result}</div>
                             </div>
+                            {task.status === 'completed' && <div className="flex flex-wrap gap-2">
+                              {task.prompt && <button type="button" className={BTN} onClick={() => {
+                                onClose();
+                                navigate('/loops', { state: { createLoop: { target, prompt: task.prompt }, returnTab } });
+                              }}>{t('loops.createFromAgent')}</button>}
+                              <ResultDraft target={target} output={task.output} onLeave={onClose} t={t}/>
+                            </div>}
                             {Array.isArray(task.progress) && task.progress.length > 0 && <TaskProgress items={task.progress} t={t} />}
                             {Array.isArray(task.files) && task.files.length > 0 && <TaskFiles taskId={task.id} files={task.files} device={task.device} t={t} />}
                             <div className="text-zinc-400 break-all">
@@ -567,6 +576,7 @@ function NewProDialog({ onClose, onDone, t, preselect = '' }) {
     return !k || `${x.display_name || ''} ${x.name || ''} ${x.description || ''}`.toLowerCase().includes(k);
   });
   const chosen = (templates || []).find((x) => x.id === pick);
+  const preview = chosen && parseAssistantEditorContent(chosen.content);
   const already = chosen && runtime && runsOn(chosen).includes(runtime);
 
   async function create(allowRisky = false) {
@@ -636,6 +646,12 @@ function NewProDialog({ onClose, onDone, t, preselect = '' }) {
                 {shown.length === 0 && <li className="px-3 py-3 text-xs text-zinc-400">{t('gw2.proNew.noMatch')}</li>}
               </ul>
             )}
+            {preview && <div className="space-y-1 rounded-lg bg-zinc-50 dark:bg-zinc-800 p-3 text-xs break-words">
+              <b>{chosen.display_name || chosen.name}</b>
+              <p className="max-h-28 overflow-y-auto whitespace-pre-wrap">{preview.soul}</p>
+              {['skills','prompts','mcp'].map((key, i) => preview[key].length > 0 &&
+                <p key={key}>{t(['resources.assistantSkills','resources.assistantPrompts','resources.assistantTools'][i])} · {preview[key].join('、')}</p>)}
+            </div>}
           </div>
           <div className="space-y-2">
             <p className="m-0 text-xs font-medium text-zinc-700 dark:text-zinc-200">{t('gw2.proNew.step2')}</p>
@@ -737,6 +753,7 @@ export function ProfessionalAgents() {
     setTryMenu((prev) => (prev?.id === a.id ? null : {
       id: a.id,
       name: a.name,
+      resourceId: a.resourceId,
       apps: ids.map((id) => ({ id, name: appName(id) })),
       top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 240)),
       right: Math.max(8, window.innerWidth - rect.right),
@@ -876,7 +893,7 @@ export function ProfessionalAgents() {
                       <span className={`text-xs ${renting && accepting === true ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-zinc-500 dark:text-zinc-400'}`}>
                         {renting ? t(accepting === true ? 'gw2.pro.renting' : accepting === false ? 'reliability.rentPaused' : 'reliability.rentUnknown') : t('gw2.pro.selfOnly')}
                       </span>
-                      <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
+                      <span className="flex flex-wrap gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
                         {b ? (
                           <button type="button" className={BTN_PRIMARY}
                             // 缺技能也进这条智能体模板去改，不跳到技能列表
@@ -886,7 +903,7 @@ export function ProfessionalAgents() {
                         ) : (
                           <>
                             <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === a.id} onClick={(e) => openTryMenu(e, a)}>{t('gw2.pro.try')}</button>
-                            <button type="button" className={BTN} onClick={() => navigate('/resources', { state: { resourceType: 'assistant', selectKey: a.resourceId ? `r-${a.resourceId}` : undefined } })}>{t('gw2.pro.edit')}</button>
+                            <ApiToggle t={t} open={apiFor === a.id} onClick={() => setApiFor(apiFor === a.id ? '' : a.id)} />
                           </>
                         )}
                       </span>
@@ -907,8 +924,9 @@ export function ProfessionalAgents() {
                       <span className="min-w-0"><DeviceChips devices={ra.devices} /></span>
                       <span className="min-w-0" onClick={e => e.stopPropagation()}><TodayCell st={stats[ra.id] || {}} onOpen={() => setTasksFor({ id: ra.id, name: ra.name })} t={t} /></span>
                       <span className={META}>{t('mesh.routeOnDevice')}</span>
-                      <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
+                      <span className="flex flex-wrap gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
                         <button type="button" className={BTN} disabled={!anyOnline} onClick={() => navigate('/debug', { state: { agentId: target } })}>{t('gw2.pro.tryPlay')}</button>
+                  <ApiToggle t={t} open={apiFor === meshKey} onClick={() => setApiFor(apiFor === meshKey ? '' : meshKey)} />
                       </span>
                     </div>
                     {apiFor === meshKey && <AgentApiInline harnessId={target} note={t('gw2.proApi.runsOn', { name: ra.name, app: appName(ra.app) })} hint={t('gw2.api.hintPro')} t={t} />}
@@ -932,11 +950,11 @@ export function ProfessionalAgents() {
             onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id, newSession: true } }); }}>
             {t('reliability.newTask')}
           </button>
-          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target } } }); }}>{t('loops.createFromAgent')}</button>
+          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target }, returnTab: 'pro' } }); }}>{t('loops.createFromAgent')}</button>
           <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id, resumeSession: true } }); }}>{t('reliability.continueTask')}</button>
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
-            onClick={() => { setApiFor(tryMenu.id); setTryMenu(null); }}>
-            {t('gw2.pro.tryApi')}
+            onClick={() => { setTryMenu(null); navigate('/resources', { state: { resourceType: 'assistant', selectKey: 'r-' + tryMenu.resourceId } }); }}>
+            {t('gw2.pro.edit')}
           </button>
           {(tryMenu.apps && tryMenu.apps.length ? tryMenu.apps : [{ id: '', name: '' }]).map((app) => (
             <button key={app.id || 'app'} type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700 truncate"
@@ -946,7 +964,7 @@ export function ProfessionalAgents() {
           ))}
         </div>
       )}
-      {tasksFor && <TodayTaskList agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
+      {tasksFor && <TodayTaskList returnTab="pro" target={tasksFor.target} agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
       {tryNote && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] max-w-[min(24rem,calc(100vw-2rem))] px-3 py-2 rounded-lg bg-zinc-900 text-white text-xs shadow-lg text-center">
           {tryNote}
@@ -1423,7 +1441,7 @@ export function ExternalAgents() {
                   <TodayCell st={st} onOpen={() => setTasksFor({ id: a.id, name: a.name })} t={t} />
                 </span>
                 <span className="text-xs text-zinc-600 dark:text-zinc-300 min-w-0">{a.description ? t('gw2.ext.says', { d: a.description }) : '—'}</span>
-                <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
+                <span className="flex flex-wrap gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
                   {pending ? (
                     <>
                       <button type="button" className={BTN_PRIMARY} disabled={!!busy} onClick={() => act(a.id, 'approve')}>{t('gw2.ext.allow')}</button>
@@ -1434,6 +1452,7 @@ export function ExternalAgents() {
                       {a.status === 'active' && (
                         <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === a.id} onClick={(e) => openTryMenu(e, a)}>{t('gw2.pro.try')}</button>
                       )}
+                      <ApiToggle t={t} open={apiFor === a.id} onClick={() => setApiFor(apiFor === a.id ? '' : a.id)} />
                       {a.status === 'disabled'
                         ? <button type="button" className={BTN} disabled={!!busy} onClick={() => act(a.id, 'enable')}>{t('gw2.ext.enable')}</button>
                         : <button type="button" className={BTN} disabled={!!busy} onClick={() => act(a.id, 'disable')}>{t('gw2.ext.disable')}</button>}
@@ -1442,7 +1461,7 @@ export function ExternalAgents() {
                   )}
                 </span>
               </div>
-              {apiFor === a.id && <AgentApiInline harnessId={a.id} note={t('gw2.api.extNote', { name: a.name })} hint={t('gw2.api.hintExt')} t={t} />}
+              {apiFor === a.id && <AgentApiInline harnessId={a.id} note={t('gw2.api.extNote', { name: a.name })} kind="external" hint={t('gw2.api.hintExt')} t={t} />}
               {apiFor === a.id && !pending && <WebhookInline agent={a} gateway={gateway} t={t} onSaved={load} />}
               {apiFor === a.id && !pending && <McpInline agent={a} gateway={gateway} t={t} onSaved={load} />}
               </React.Fragment>
@@ -1461,11 +1480,12 @@ export function ExternalAgents() {
                 <span className="min-w-0"><DeviceChips devices={ra.devices} /></span>
                 <span className={META}>—</span>
                 <span className={META}>{t('mesh.routeOnDevice')}</span>
-                <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
+                <span className="flex flex-wrap gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
                   <button type="button" className={BTN} disabled={!anyOnline} onClick={() => navigate('/debug', { state: { agentId: target } })}>{t('gw2.pro.tryPlay')}</button>
+                  <ApiToggle t={t} open={apiFor === meshKey} onClick={() => setApiFor(apiFor === meshKey ? '' : meshKey)} />
                 </span>
               </div>
-              {apiFor === meshKey && <AgentApiInline harnessId={target} note={t('gw2.api.extNote', { name: ra.name })} hint={t('gw2.api.hintExt')} t={t} />}
+              {apiFor === meshKey && <AgentApiInline harnessId={target} note={t('gw2.api.extNote', { name: ra.name })} kind="external" hint={t('gw2.api.hintExt')} t={t} />}
               </React.Fragment>
             );
           })}
@@ -1481,14 +1501,11 @@ export function ExternalAgents() {
             onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id } }); }}>
             {t('gw2.pro.tryPlay')}
           </button>
-          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target } } }); }}>{t('loops.createFromAgent')}</button>
-          <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
-            onClick={() => { setApiFor(tryMenu.id); setTryMenu(null); }}>
-            {t('gw2.pro.tryApi')}
-          </button>
+          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target }, returnTab: 'ext' } }); }}>{t('loops.createFromAgent')}</button>
+
         </div>
       )}
-      {tasksFor && <TodayTaskList agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
+      {tasksFor && <TodayTaskList returnTab="ext" target={tasksFor.target} agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
     </section>
   );
 }
@@ -1745,23 +1762,24 @@ export function CommunityAgents() {
                   </span>
                   {showDev && <span className={`min-w-0 ${META}`}>{t('gw2.community.theirDevice')}</span>}
                   <span className="min-w-0" onClick={(e) => e.stopPropagation()}>
-                    <TodayCell st={stats[statKey] || {}} onOpen={() => setTasksFor({ id: statKey, name })} t={t} />
+                    <TodayCell st={stats[statKey] || {}} onOpen={() => setTasksFor({ id: statKey, target: harness, name })} t={t} />
                   </span>
                   <span className={`text-xs text-zinc-600 dark:text-zinc-300 min-w-0 truncate ${META}`}>
                     {calls ? t('gw2.community.calls', { n: calls }) : '—'}
                     {rateLabel ? ` · ${rateLabel}` : ''}
                   </span>
-                  <span className="flex gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={(e) => e.stopPropagation()}>
+                  <span className="flex flex-wrap gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={(e) => e.stopPropagation()}>
                     <button type="button" data-try-menu className={BTN} disabled={offline} aria-expanded={tryMenu?.id === harness} onClick={(e) => openTryMenu(e, harness, name)}>
                       {t('gw2.pro.try')}
                     </button>
+                    <ApiToggle t={t} open={apiFor === harness} onClick={() => setApiFor(apiFor === harness ? '' : harness)} />
                   </span>
                 </div>
                 {apiFor === harness && (
                   <AgentApiInline
                     harnessId={harness}
                     note={t('gw2.community.note', { name, owner: owner || t('gw2.community.ownerUnknown') })}
-                    hint={t('gw2.api.hintCommunity')}
+                    kind="community" hint={t('gw2.api.hintCommunity')}
                     t={t}
                   />
                 )}
@@ -1784,16 +1802,13 @@ export function CommunityAgents() {
             {t('gw2.pro.tryPlay')}
           </button>
           <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700"
-            onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target } } }); }}>
+            onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target }, returnTab: 'community' } }); }}>
             {t('loops.createFromAgent')}
           </button>
-          <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
-            onClick={() => { setApiFor(tryMenu.id); setTryMenu(null); }}>
-            {t('gw2.pro.tryApi')}
-          </button>
+
         </div>
       )}
-      {tasksFor && <TodayTaskList agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
+      {tasksFor && <TodayTaskList returnTab="community" target={tasksFor.target} agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
     </section>
   );
 }
@@ -2281,8 +2296,8 @@ export function AgentRoutesPanel() {
                 </div>
               </div>
               {teamsFor === r.id && <div className="mt-1 rounded-xl border border-zinc-200 dark:border-zinc-700"><RouteTeams routeId={r.id} onOpen={setTeamOpen} t={t} /></div>}
-              {apiFor === r.id && <div className="mt-2"><AgentApiInline harnessId={r.id} note={t('gw2.api.routeNote', { name: r.name })} hint={t('gw2.api.hintRoute')} t={t} /></div>}
-              {open && <div className="mt-2"><button type="button" className={`${BTN} mb-3`} onClick={() => navigate('/loops', { state: { createLoop: { target: r.id } } })}>{t('loops.createFromAgent')}</button><RouteEditor route={r} agents={agents} t={t} onSave={save} onCancel={() => setEditing(null)} /></div>}
+              {apiFor === r.id && <div className="mt-2"><AgentApiInline harnessId={r.id} note={t('gw2.api.routeNote', { name: r.name })} kind="route" hint={t('gw2.api.hintRoute')} t={t} /></div>}
+              {open && <div className="mt-2"><button type="button" className={`${BTN} mb-3`} onClick={() => navigate('/loops', { state: { createLoop: { target: r.id }, returnTab: 'agentRoutes' } })}>{t('loops.createFromAgent')}</button><RouteEditor route={r} agents={agents} t={t} onSave={save} onCancel={() => setEditing(null)} /></div>}
             </div>
           );
         })}

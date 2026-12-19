@@ -14,7 +14,7 @@ import { APP_ICONS, isAppIcon, appIconSvg } from '../lib/appIcons';
 import { useLang } from '../store/lang';
 import Loops from './Loops';
 import { isNativeApp } from '../platform/native';
-import { AgentsSubTabs, AgentRoutesPanel, AgentApiInline, MAIN_BUTTON_CLASS, requestNewPro, focusCommunityAgent } from '../components/GatewayAgents';
+import { AgentsSubTabs, AgentRoutesPanel, AgentApiInline, AgentExamples, ApiToggle, ROW_BUTTON_CLASS, MAIN_BUTTON_CLASS, requestNewPro, focusCommunityAgent } from '../components/GatewayAgents';
 import { useAuth } from '../store/index';
 import RouteSelect, { tierOptgroups, usableSceneRoutes, formatModelDropdownLabel } from '../components/RouteSelect';
 import {
@@ -65,23 +65,6 @@ function agentDebugCurl(origin, apiKey, harnessId) {
   return `curl ${origin}/v1/agent/responses \\\n  -H "Authorization: Bearer ${apiKey}" \\\n  -H "content-type: application/json" \\\n  -d ${quoted}`;
 }
 
-/** 异步：马上返回任务 id，不占着连接等跑完 */
-function agentAsyncCurl(origin, apiKey, harnessId) {
-  if (!harnessId) return '';
-  const body = JSON.stringify({
-    input: '看一下当前仓库',
-    background: true,
-    metadata: { harness_id: harnessId },
-  });
-  const quoted = `'${body.replace(/'/g, `'\\''`)}'`;
-  return `curl ${origin}/v1/agent/responses \\\n  -H "Authorization: Bearer ${apiKey}" \\\n  -H "content-type: application/json" \\\n  -d ${quoted}`;
-}
-
-/** 异步任务的结果。路径里的 {id} 换成创建时返回的 response.id */
-function agentGetCurl(origin, apiKey) {
-  return `curl ${origin}/v1/agent/responses/TASK_ID \\\n  -H "Authorization: Bearer ${apiKey}"`;
-}
-
 /** 配置页里的一条可复制调用示例。badge 标同步或异步。 */
 function CallMethodBlock({ title, path, curl, t, badge }) {
   const badgeCls = badge === 'async'
@@ -118,7 +101,7 @@ function AppApiInline({ app, routes, availableModels, localBase, t, onRegenKey, 
   useEffect(() => { setPickedHarness(''); }, [app.id]);
   const origin = (localBase || resolveLocalGatewayBase()).replace(/\/v1\/?$/, '');
   const key = app.api_key || '';
-  const keyPh = key || '$TOKENBANK_KEY';
+  const keyPh = key || '$TOKENBANK_APP_KEY';
   const harness = runnableHarnessId(app);
   const savedIds = effectiveRouteIds(app);
   const routeId = routeSelectValue(savedIds[0] || '', availableModels, routes);
@@ -126,7 +109,9 @@ function AppApiInline({ app, routes, availableModels, localBase, t, onRegenKey, 
   const routeVal = (app.route_multi_select ? routeIds[0] : routeId) || savedIds[0] || '';
   const model = exampleModelFromRoute(routeVal, routes, availableModels).model || 'gpt-4o';
   const modelCurl = `curl ${origin}/v1/chat/completions \\\n  -H "Authorization: Bearer ${keyPh}" \\\n  -H "content-type: application/json" \\\n  -d '{"model":"${model}","messages":[{"role":"user","content":"Hello!"}]}'`;
-  const agentCurl = agentDebugCurl(origin, keyPh, pickedHarness || harness);
+  const [showModel, setShowModel] = useState(false);
+  const target = pickedHarness || harness;
+  const modelView = showModel || !target;
   const showRoute = (isKeyApp(app.link_method) || app.link_method === 'shim'
     || (app.link_method === 'session' && app.route_bindable !== false))
     && app.route_bindable !== false;
@@ -192,17 +177,14 @@ function AppApiInline({ app, routes, availableModels, localBase, t, onRegenKey, 
         </div>
       )}
       <div className="space-y-2">
-        <div className="text-sm font-medium text-zinc-600 dark:text-zinc-300">{t('gateway.app.callMethodsTitle')}</div>
-        <p className="m-0 text-xs text-zinc-400 leading-relaxed">{t('gateway.app.callMethodsHint')}</p>
-        <CallMethodBlock title={t('gateway.app.callModel')} path="POST /v1/chat/completions" curl={modelCurl} t={t} badge="sync" />
-        {agentCurl ? (
-          <>
-            <CallMethodBlock title={t('gateway.app.callAgent')} path="POST /v1/agent/responses" curl={agentCurl} t={t} badge="sync" />
-            <CallMethodBlock title={t('gateway.app.callAgent')} path="POST /v1/agent/responses" curl={agentAsyncCurl(origin, keyPh, pickedHarness || harness)} t={t} badge="async" />
-            <CallMethodBlock title={t('gateway.app.callAgentGet')} path="GET /v1/agent/responses/{id}" curl={agentGetCurl(origin, keyPh)} t={t} badge="async" />
-            <p className="m-0 text-zinc-500 dark:text-zinc-400">{t('gateway.app.agentHint')}</p>
-          </>
-        ) : <p className="m-0 text-xs text-zinc-400">{t('gateway.app.callAgentUnavailable')}</p>}
+        <div className="flex items-center gap-2">
+          {target && <button type="button" className={ROW_BUTTON_CLASS + ' aria-pressed:!text-blue-500 aria-pressed:!border-blue-400'} aria-pressed={!modelView} onClick={() => setShowModel(false)}>{t('gateway.app.callAgent')}</button>}
+          <button type="button" className={ROW_BUTTON_CLASS + ' aria-pressed:!text-blue-500 aria-pressed:!border-blue-400'} aria-pressed={modelView} onClick={() => setShowModel(true)}>{t('gateway.app.callModel')}</button>
+          <code className="truncate">{modelView ? model : target}</code>
+        </div>
+        {modelView ? <CallMethodBlock title={t('gateway.app.callModel')} path="POST /v1/chat/completions" curl={modelCurl} t={t} badge="sync" />
+          : <AgentExamples origin={origin} harnessId={target} kind="app" hint={t('gw2.example.appHint')} t={t}/>}
+        {!target && <p>{t('gateway.app.callAgentUnavailable')}</p>}
       </div>
       <AppBoundAssetsSection
         app={app}
@@ -3490,7 +3472,8 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
 
                       {/* 操作区 */}
                       <div className="relative min-w-0" onClick={e => e.stopPropagation()}>
-                        <div className="flex items-center justify-end gap-1.5 min-w-0 max-w-full overflow-hidden">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0 max-w-full">
+                      <ApiToggle t={t} open={apiAppId === app.id} onClick={() => setApiAppId(id => id === app.id ? '' : app.id)}/>
                       {(() => {
                         const harnessId = runnableHarnessId(app);
                         const menuOpen = testMenuId === app.id;
@@ -3538,11 +3521,7 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                                   onClick={() => { closeMenu(); navigate('/debug', { state: harnessId ? { agentId: harnessId } : { playground: 'agent' } }); }}>
                                   {t('gateway.apps.tryAgent')}
                                 </button>
-                                {harnessId && <button type="button" className={itemCls} onClick={() => { closeMenu(); navigate('/loops', { state: { createLoop: { target: harnessId } } }); }}>{t('loops.createFromAgent')}</button>}
-                                <button type="button" className={itemCls}
-                                  onClick={() => { closeMenu(); setApiAppId(id => id === app.id ? '' : app.id); }}>
-                                  {t('gateway.apps.tryApi')}
-                                </button>
+                                {harnessId && <button type="button" className={itemCls} onClick={() => { closeMenu(); navigate('/loops', { state: { createLoop: { target: harnessId }, returnTab: 'apps' } }); }}>{t('loops.createFromAgent')}</button>}
                                 {app.link_method !== 'manual' && (
                                   <button type="button" className={itemCls}
                                     onClick={() => { closeMenu(); openInstalledApp(app); }}>
@@ -3671,6 +3650,7 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                       <div className="text-center tb-table-cell-meta" data-label={t('gateway.apps.colLastUsed')}>—</div>
                       <div className="tb-app-route min-w-0 text-xs text-zinc-400 truncate" title={t('mesh.routeOnDeviceTitle')}>{t('mesh.routeOnDevice')}</div>
                       <div className="flex justify-end" onClick={e => e.stopPropagation()}>
+                        <ApiToggle t={t} open={apiAppId === `mesh:${ra.id}`} onClick={() => setApiAppId(id => id === `mesh:${ra.id}` ? '' : `mesh:${ra.id}`)}/>
                         <button type="button" disabled={!anyOnline}
                           onClick={() => navigate('/debug', { state: { agentId: target } })}
                           className="text-[11px] px-1.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-blue-400 hover:text-blue-500 transition-colors shrink-0 disabled:opacity-40 disabled:pointer-events-none">

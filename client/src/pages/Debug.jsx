@@ -1020,7 +1020,7 @@ export default function Debug() {
     // 网关页路由「在游乐场试」：切到聚合入口，用这条路由
     if (location.state?.hubRoute) {
       setHubRouteId(location.state.hubRoute);
-      switchAgent(null);
+      switchAgent(null, { draft: location.state.draft });
       setMode('agent');
       navigate(location.pathname, { replace: true, state: null });
       return;
@@ -1029,12 +1029,15 @@ export default function Debug() {
     const onlyAgent = location.state?.agentId && !(typeof p === 'string' && p.trim());
     if (onlyAgent) {
       const wantId = location.state.agentId;
-      const hit = (agentsRef.current || []).find(a => a.id === wantId);
+      const entry = { id: wantId, newSession: !!location.state.newSession,
+        resumeSession: !!location.state.resumeSession, draft: location.state.draft };
+      const hit = playAgents.find(a => a.id === wantId || a.variants?.some(v => v.id === wantId));
       if (hit) {
         pendingAgentEntry.current = null;
-        switchAgent(hit, { newSession: !!location.state.newSession, resumeSession: !!location.state.resumeSession });
+        switchAgent(hit, entry);
+        if (hit.id !== wantId || entry.draft) setPlayDeviceId(wantId);
       } else {
-        pendingAgentEntry.current = { id: wantId, newSession: !!location.state.newSession, resumeSession: !!location.state.resumeSession };
+        pendingAgentEntry.current = entry;
         setStoreSelectedAgentId(wantId);
       }
       setMode('agent');
@@ -1689,7 +1692,7 @@ export default function Debug() {
       pendingAgentEntry.current = null;
       switchAgent(pendingAgent, pendingEntry);
       // switchAgent 会清掉设备；指定了某一台时再选回去
-      if (pendingEntry.id !== pendingAgent.id) setPlayDeviceId(pendingEntry.id);
+      if (pendingEntry.id !== pendingAgent.id || pendingEntry.draft) setPlayDeviceId(pendingEntry.id);
       return;
     }
     const savedId = getStoreSelectedAgentId();
@@ -1992,7 +1995,7 @@ export default function Debug() {
   }, [agents, playAgents, executing, runningRev]);
 
   // 切换 Agent 标签时保存/恢复会话状态
-  function switchAgent(agent, { newSession = false, resumeSession = false } = {}) {
+  function switchAgent(agent, { newSession = false, resumeSession = false, draft } = {}) {
     const prevKey = agentSessionKey(selectedAgent);
     persistCurrentSessionHistory(prevKey);
     patchStoreSession(prevKey, {
@@ -2015,6 +2018,7 @@ export default function Debug() {
       clearSessionTaskState(key);
       if (keepDir) patchStoreSession(key, { sessionWorkingDir: keepDir });
     }
+    if (typeof draft === 'string' && draft.trim()) patchStoreSession(key, { agentPrompt: draft });
     if (resumeSession && !snapshot.executing) patchStoreSession(key, { skipHistoryRecover: 0 });
     setRestoredNotice((!newSession || snapshot.executing) && !!(snapshot.conversationTurns?.length || snapshot.currentUserPrompt || snapshot.taskResult));
     // 换了智能体才重置设备；同一行里换设备不走这里
@@ -2937,6 +2941,12 @@ export default function Debug() {
   }
   const turnFooter = finishedTurn?.user ? (
     <div className="flex flex-wrap items-center gap-2 pl-1 text-[11px] text-zinc-400">
+      {finishedTurn.status === 'completed' && (isHubMode || execAgent?.id) &&
+        <button type="button" className="px-2 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700"
+          onClick={() => navigate('/loops', { state: { returnTab: 'debug',
+            createLoop: { target: isHubMode ? (hubRouteId || 'agent-router-default') : execAgent.id, prompt: finishedTurn.user } } })}>
+          {t('loops.createFromAgent')}
+        </button>}
       <span>{t('debug.guardian.unhappy')}</span>
       <button type="button" onClick={redoLastTurn}
         className="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-800">

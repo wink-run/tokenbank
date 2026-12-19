@@ -1,4 +1,9 @@
 export default {
+  "loops.latest": "最近执行",
+  "loops.backDebug": "返回游乐场",
+  "loops.backAgents": "返回智能体列表",
+  "loops.retryConfirm": "确认用原输入重试一次？请先检查是否已写入数据，以免重复。不会恢复已暂停的触发。",
+  "loops.resumeConfirm": "确认恢复后续触发？不会重试之前的任务。",
   "loops.retention": "清理本地任务历史时，同期已结束的例程记录和事件原文也会清除，仅保留事件去重凭据。",
   "loops.reviewHint": "上次异常待核对，后续触发已开启。",
   "loops.stillPaused": "后续触发已暂停。执行一次或标为已处理不会自动恢复。",

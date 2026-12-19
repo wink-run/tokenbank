@@ -1,4 +1,9 @@
 export default {
+  "loops.latest": "Latest run",
+  "loops.backDebug": "Back to playground",
+  "loops.backAgents": "Back to agents",
+  "loops.retryConfirm": "Retry once with the original input? Check for duplicate writes first. Paused triggers stay paused.",
+  "loops.resumeConfirm": "Resume future triggers? Previous runs will not be retried.",
   "loops.retention": "Clearing local task history also removes finished runs and event data for that period. Event deduplication receipts remain.",
   "loops.reviewHint": "Review the last issue. Triggers are enabled.",
   "loops.stillPaused": "Triggers are paused. Running once or marking reviewed will not resume them.",
