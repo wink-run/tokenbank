@@ -46,3 +46,49 @@ test('untrusted targets cannot close the JSON fence', () => {
   assert.ok(!text.includes('<tag>'));
   assert.throws(()=>build(skill,{...opts,origin:'file:///tmp'}));
 });
+
+test('guide examples match ordinary TokenBank MCP tool names and argument schemas', () => {
+  const { TOOLS } = require('../tokenbank-tools');
+  const used = new Set();
+  for (const [,name,raw] of skill.matchAll(/`(tb_\w+)\((\{.*?\})\)`/g)) {
+    const tool = TOOLS.find(t => t.name === name);
+    assert.ok(tool,name);
+    const args = JSON.parse(raw);
+    for (const key of tool.inputSchema.required || []) assert.ok(Object.hasOwn(args,key),name+'.'+key);
+    for (const [key,value] of Object.entries(args)) {
+      const prop = tool.inputSchema.properties[key];
+      assert.ok(prop,name+'.'+key);
+      if (prop.enum) assert.ok(prop.enum.includes(value),name+'.'+key);
+    }
+    used.add(name);
+  }
+  for (const name of ['tb_capabilities','tb_list_models','tb_chat','tb_list_resources','tb_get_resource',
+    'tb_call_mcp','tb_search_memory','tb_list_agents','tb_dispatch_agent','tb_task_status','tb_list_devices']) {
+    assert.ok(used.has(name),name);
+  }
+});
+
+test('read-only developer can find a model and reuse a prompt without dispatching work', async () => {
+  const tools = require('../tokenbank-tools');
+  const ctx = {clientId:'guide-test', level:'read'};
+  const call = (name,args) => tools.callTool(name,args,ctx);
+  tools.setListModelsImpl(async () => [{id:'test-chat',model_type:'chat'},{id:'test-image',model_type:'image'}]);
+  tools.setResourceManager({
+    listPromptsForClient: () => [{id:'p',name:'新闻编辑'},{id:'q',name:'翻译'}],
+    resolvePromptForClient: (ref,args) => ({found:ref==='新闻编辑',id:'p',text:'编辑：'+args}),
+  });
+  try {
+    const models = await call('tb_list_models',{type:'chat'});
+    assert.match(models.content[0].text,/test-chat/);
+    assert.doesNotMatch(models.content[0].text,/test-image/);
+    const prompts = await call('tb_list_resources',{type:'prompt',query:'新闻',source:'mine'});
+    assert.match(prompts.content[0].text,/新闻编辑/);
+    assert.doesNotMatch(prompts.content[0].text,/翻译/);
+    const prompt = await call('tb_get_resource',{type:'prompt',name:'新闻编辑',args:'标题'});
+    assert.equal(prompt.content[0].text,'编辑：标题');
+    assert.ok((await call('tb_dispatch_agent',{agent_id:'test',prompt:'test'})).isError);
+  } finally {
+    tools.setListModelsImpl(null);
+    tools.setResourceManager(null);
+  }
+});

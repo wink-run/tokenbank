@@ -3,13 +3,13 @@ import skill from '../../electron/skills/tokenbank-api/SKILL.md?raw';
 import { buildApiHandoff } from '../lib/api-handoff';
 import { copyText } from '../lib/resource-enable';
 
-export default function ApiSkill({ origin, target, kind, mode, t }) {
+export default function ApiSkill({ origin, target, kind, mode, t, general = false }) {
   const [result, setResult] = useState(null);
-  if (!target || !origin) return null;
+  if (!general && (!target || !origin)) return null;
   let content;
-  try { content = buildApiHandoff(skill, { origin, target, kind, mode }); }
+  try { content = general ? skill : buildApiHandoff(skill, { origin, target, kind, mode }); }
   catch { return <p role="alert">{t('handoff.invalid')}</p>; }
-  const prompt = t('handoff.prompt') + '\n\n' + content;
+  const prompt = t(general ? 'handoff.guidePrompt' : 'handoff.prompt') + '\n\n' + content;
   const status = result?.prompt === prompt ? result.status : '';
   const button = 'tb-press text-xs rounded-lg border border-zinc-300/70 dark:border-zinc-700 px-2.5 py-1.5 hover:bg-zinc-500/10';
   const copy = async () => setResult({ prompt, status: await copyText(prompt) ? 'done' : 'manual' });
@@ -24,8 +24,8 @@ export default function ApiSkill({ origin, target, kind, mode, t }) {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
   return <details className="text-xs space-y-2">
-    <summary className="cursor-pointer text-blue-600 dark:text-blue-400 py-1">{t('handoff.title')}</summary>
-    <p className="text-zinc-500">{t('handoff.hint')}</p>
+    <summary className="cursor-pointer text-blue-600 dark:text-blue-400 py-1">{t(general ? 'handoff.guideTitle' : 'handoff.title')}</summary>
+    <p className="text-zinc-500">{t(general ? 'handoff.guideHint' : 'handoff.hint')}</p>
     <div className="flex gap-2 flex-wrap">
       <button type="button" className={button} onClick={copy}>{t(status === 'done' ? 'gw2.copied' : 'handoff.copy')}</button>
       <button type="button" className={button} onClick={download}>{t('handoff.download')}</button>

@@ -1,3 +1,4 @@
+import ApiSkill from '../components/ApiSkill';
 import MemoryLibrary, { useMemoryCount } from '../components/MemoryLibrary';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -4104,6 +4105,7 @@ export default function Resources() {
         <header className="shrink-0 px-4 pt-4 pb-2">
           <h1 className="tb-page-title text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('resources.title')}</h1>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('resources.subtitle')}</p>
+          <ApiSkill general t={t} />
         </header>
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 flex">
           <div className="tb-soft-card rounded-2xl px-6 py-8 max-w-xl w-full m-auto text-center space-y-4">
@@ -4134,6 +4136,7 @@ export default function Resources() {
           <div className="min-w-0 basis-full md:basis-auto md:flex-1">
             <h1 className="tb-page-title text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('resources.title')}</h1>
             <p className="tb-page-title text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">{t('resources.subtitle')}</p>
+            <ApiSkill general t={t} />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {(() => {

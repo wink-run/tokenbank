@@ -6,6 +6,7 @@ import { getApps, getGateway } from '../api/adapter';
 import { resolveLocalGatewayBase } from '../api/gatewayModels';
 
 import { useAuth } from '../store/index';
+import ApiSkill from './ApiSkill';
 import { DevicesSection } from '../pages/TokenDashboard';
 
 function GatewayPill({ label, url, running, t, full = false }) {
@@ -102,6 +103,7 @@ export function GatewayHeader({ agent = false, extra = null }) {
       {open && (
         <div ref={panel} className="tb-soft-card rounded-2xl scroll-mt-3">
           <GatewayControls gateway={gateway} onNavigate={() => setOpen(false)} />
+          <div className="px-5 pb-3"><ApiSkill general t={t} /></div>
           {user && <DevicesSection key={user.id} focus={focus} />}
           {extra}
         </div>
