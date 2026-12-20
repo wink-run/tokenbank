@@ -15,7 +15,7 @@ export const WORK_PAGES = [
   { to: '/resources', labelKey: 'nav.resources', descKey: 'mobile.work.desc.resources', color: 'bg-amber-500', glyph: 'M6 3h9l3 3v15H6zM9 11h6M9 15h6' },
   { to: '/contribute', labelKey: 'nav.contribute', descKey: 'mobile.work.desc.contribute', color: 'bg-green-500', glyph: 'M12 3v18M16.5 6H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7' },
   { to: '/dashboard', labelKey: 'nav.dashboard', descKey: 'mobile.work.desc.dashboard', color: 'bg-rose-500', glyph: 'M5 20V12M12 20V5M19 20v-9' },
-  { to: '/account', state: { focus: 'devices' }, labelKey: 'mobile.work.settings', descKey: 'mobile.work.desc.settings', color: 'bg-slate-500', glyph: 'M3 4h18v12H3zM12 16v4M7 20h10' },
+  { to: '/gateway', state: { focus: 'devices' }, labelKey: 'runtime.chain', descKey: 'runtime.chainHint', color: 'bg-slate-500', glyph: 'M3 4h18v12H3zM12 16v4M7 20h10' },
   { to: '/guardian', labelKey: 'guardian.title', descKey: 'mobile.work.desc.guardian', color: 'bg-indigo-500', glyph: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z' },
 ];
 
@@ -73,8 +73,8 @@ export default function WorkHome() {
     <div className="tb-ios-screen h-full overflow-y-auto px-4 pb-6 flex flex-col gap-3">
       <h1 className="text-[32px] leading-tight font-bold tracking-tight text-zinc-900 dark:text-zinc-100">{t('mobile.tab.work')}</h1>
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 overflow-hidden">
-        {WORK_PAGES.filter(p => user || p.to !== '/account').map((p, i) => (
-          <button key={p.to} type="button" onClick={() => navigate(p.to, { state: p.state })}
+        {WORK_PAGES.filter(p => user || p.state?.focus !== 'devices').map((p, i) => (
+          <button key={p.labelKey} type="button" onClick={() => navigate(p.to, { state: p.state })}
             className={`tb-press w-full text-left flex items-center gap-3 pl-3 ${i ? '' : ''}`}>
             <span className={`w-8 h-8 rounded-lg ${p.color} text-white flex items-center justify-center shrink-0`} aria-hidden>
               <svg viewBox="0 0 24 24" className="w-[18px] h-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={p.glyph} /></svg>

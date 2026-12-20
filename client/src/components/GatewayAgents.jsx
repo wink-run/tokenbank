@@ -12,6 +12,7 @@ import { loopApi } from '../api/loops';
 import { resolveBrandIcon } from '../lib/brandIcons';
 import { buildInvokeText, copyText } from '../lib/resource-enable';
 import { useMeshDevices, devicesHaving, remoteOnly } from '../api/meshDevices';
+import { activeByAgent } from '../lib/service-runtime.mjs';
 import DeviceChips from './DeviceChips';
 import { getAgentStatus } from '../api/agentControl';
 import { backendLocation } from '../platform/native';
@@ -183,6 +184,15 @@ function useAgentData(refreshKey) {
   const [agents, setAgents] = useState([]);
   const [blocked, setBlocked] = useState({});
   const [stats, setStats] = useState({});
+  const [activity, setActivity] = useState(null);
+  useDisplayPolling(async () => {
+    try {
+      const data = await agentApi().taskStats?.();
+      if (!data?.success || data.stats?.unavailable) { setActivity(null); return; }
+      setStats(data.stats?.by_agent || {});
+      setActivity(data.stats?.active_targets ? activeByAgent(data.stats.active_targets) : null);
+    } catch { setActivity(null); }
+  }, 15000);
   const [rentIds, setRentIds] = useState(new Set());
   const [accepting, setAccepting] = useState(null);
   const [error, setError] = useState('');
@@ -194,12 +204,11 @@ function useAgentData(refreshKey) {
     Promise.resolve(api.listBlocked?.()).then(r => {
       if (r?.success) setBlocked(Object.fromEntries((r.agents || []).map(a => [a.id, a])));
     }).catch(() => {});
-    Promise.resolve(api.taskStats?.()).then(r => { if (r?.success) setStats(r.stats?.by_agent || {}); }).catch(() => {});
     Promise.resolve(getConfig().read()).then(cfg => {
       setRentIds(new Set((cfg?.contribute_assistants || []).map(x => (typeof x === 'string' ? x : x?.id)).filter(Boolean)));
     }).catch(() => {});
   }, [refreshKey]);
-  return { agents, blocked, stats, rentIds, accepting, error };
+  return { agents, blocked, stats, activity, rentIds, accepting, error };
 }
 
 function gatewayBase() {
@@ -361,12 +370,12 @@ function TaskSection({ n, title, hint, children }) {
 }
 
 /** 今天的任务弹窗：先概览和列表，点明细再看输入输出 */
-function TodayTaskList({ agentId, target = agentId, returnTab, name, onClose, t }) {
+function TodayTaskList({ activeOnly = false, agentId, target = agentId, returnTab, name, onClose, t }) {
   const navigate = useNavigate();
   const [tasks, setTasks] = useState(null);
   const [err, setErr] = useState('');
   const [openId, setOpenId] = useState('');
-  const [days, setDays] = useState(1);
+  const [days, setDays] = useState(activeOnly ? 0 : 1);
   useEffect(() => {
     let live = true;
     setOpenId('');
@@ -406,7 +415,7 @@ function TodayTaskList({ agentId, target = agentId, returnTab, name, onClose, t 
   const ok = list.filter((task) => task.status === 'completed').length;
   const running = list.filter((task) => task.status === 'running' || task.status === 'pending').length;
   const failed = list.filter((task) => task.status === 'failed' || task.status === 'cancelled').length;
-  const GRID = 'grid grid-cols-[minmax(0,1fr)_4.5rem_3.5rem_3.5rem_4rem_3.5rem] gap-2';
+  const GRID = 'grid grid-cols-[minmax(0,1fr)_auto_auto] sm:grid-cols-[minmax(0,1fr)_4.5rem_3.5rem_3.5rem_4rem_3.5rem] gap-2 max-sm:[&>*:nth-child(3)]:hidden max-sm:[&>*:nth-child(4)]:hidden max-sm:[&>*:nth-child(5)]:hidden';
   return createPortal(
     <div className="electron-no-drag fixed inset-0 z-[80] flex items-center justify-center bg-black/40" onClick={onClose}>
       <div className="bg-white dark:bg-zinc-800 rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-700 w-full max-w-3xl mx-4 max-h-[92vh] overflow-y-auto flex flex-col"
@@ -415,6 +424,7 @@ function TodayTaskList({ agentId, target = agentId, returnTab, name, onClose, t 
           <h3 className="text-sm font-semibold text-zinc-800 dark:text-zinc-100 flex-1 min-w-0 truncate">{t('gw2.task.title', { name: name || agentId })}</h3>
           <select value={days} onChange={(e) => setDays(+e.target.value)}
             className="text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded px-2 py-1 outline-none text-zinc-600 dark:text-zinc-300">
+            <option value={0}>{t('runtime.active')}</option>
             <option value={1}>{t('gateway.detail.days1')}</option>
             <option value={7}>{t('gateway.detail.days7')}</option>
             <option value={30}>{t('gateway.detail.days30')}</option>
@@ -465,6 +475,7 @@ function TodayTaskList({ agentId, target = agentId, returnTab, name, onClose, t 
                       <div key={task.id || task.created_at}>
                         <div className={`${GRID} px-3 py-2 text-xs items-center ${open ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''}`}>
                           <span className="font-medium text-zinc-700 dark:text-zinc-300 truncate min-w-0" title={task.prompt}>
+                            {task.source && <span className="mr-1 text-[10px] text-blue-600 dark:text-blue-400">{t('runtime.'+task.source)}</span>}
                             {task.device && <span className="mr-1 text-[10px] px-1 rounded bg-violet-50 text-violet-700 dark:bg-violet-950/40 dark:text-violet-300">@{task.device}</span>}
                             {task.prompt || '—'}
                           </span>
@@ -482,6 +493,11 @@ function TodayTaskList({ agentId, target = agentId, returnTab, name, onClose, t 
                         {open && (
                           <div className="bg-zinc-50 dark:bg-zinc-800/30 px-4 py-3 space-y-3 text-xs">
                             <div>
+                              <div className="sm:hidden text-zinc-500">{when(task.started_at || task.created_at)} · {durationOf(task)}</div>
+                              {task.loopId && <button type="button" className="mb-2 text-blue-500"
+                                onClick={() => { onClose(); navigate('/loops', {state:{openLoop:task.loopId}}); }}>
+                                {t('loops.history')} · {t('runtime.loop')} ›</button>}
+                              {task.parentTaskId && <p className="break-all">{t('runtime.parent')} · {task.parentTaskId}</p>}
                               <div className="text-zinc-400 mb-1">{t('gw2.task.input')}</div>
                               <div className="whitespace-pre-wrap break-words text-zinc-700 dark:text-zinc-200">{task.prompt || '—'}</div>
                             </div>
@@ -701,7 +717,7 @@ export function ProfessionalAgents() {
   const navigate = useNavigate();
   const location = useLocation();
   const [reload, setReload] = useState(0);
-  const { agents, blocked, stats, rentIds, accepting, error: loadError } = useAgentData(reload);
+  const { agents, blocked, stats, activity, rentIds, accepting, error: loadError } = useAgentData(reload);
   const onGateway = location.pathname === '/gateway';
   const wasOnGateway = useRef(onGateway);
   // 去资产里改完技能清单再回来：重拉「跑不起来」，不用重启
@@ -712,6 +728,14 @@ export function ProfessionalAgents() {
   }, [onGateway]);
   const [apiFor, setApiFor] = useState('');   // 哪一行展开了「接口示例」
   const [tasksFor, setTasksFor] = useState(null);   // 弹窗里看哪个智能体今天的任务
+  const taskState = (a, target = a.id) => {
+    const n = activity?.get(a.id) || 0;
+    return <button type="button" className="min-w-0 hover:underline" onClick={e => {
+      e.stopPropagation();
+      setTasksFor({ id:a.id, name:a.name, target, activeOnly:n > 0 });
+    }}><Status tone={activity ? 'ok' : 'off'}>{!activity ? t('reliability.statusUnknown')
+      : n ? t('runtime.busy',{n}) : t('runtime.idle')}</Status></button>;
+  };
   const [runtimeErr, setRuntimeErr] = useState('');
   const [newOpen, setNewOpen] = useState(() => {
     if (pendingNewPro === null) return false;
@@ -884,9 +908,9 @@ export function ProfessionalAgents() {
                             <Status tone="bad">{t('gw2.pro.cantRun')}</Status>
                             <span className={`block pl-3.5 ${META}`}>{b.reason === 'skills' ? t('gw2.pro.missing', { s: b.missing.join('、') }) : t('gw2.pro.noApp')}</span>
                           </>
-                        ) : <Status tone="ok">{t('gw2.pro.ok')}</Status>}
+                        ) : taskState(a)}
                       </span>
-                      {showDev && <span className="min-w-0"><DeviceChips devices={devicesHaving(mesh.devices, 'assistants', a.id)} /></span>}
+                      {showDev && <span className="min-w-0"><DeviceChips inspect devices={devicesHaving(mesh.devices, 'assistants', a.id)} /></span>}
                       <span className="min-w-0" onClick={e => e.stopPropagation()}>
                         <TodayCell st={st} onOpen={() => setTasksFor({ id: a.id, name: a.name })} t={t} />
                       </span>
@@ -920,9 +944,9 @@ export function ProfessionalAgents() {
                     <React.Fragment key={'mesh-' + ra.id}>
                     <div className={`${ROW} ${GRID} cursor-pointer`} onClick={() => setApiFor(apiFor === meshKey ? '' : meshKey)}>
                       <NameCell name={ra.name} />
-                      <span className="min-w-0">{anyOnline ? <Status tone="ok">{t('mesh.statusRemote')}</Status> : <Status tone="off">{t('mesh.statusOffline')}</Status>}</span>
-                      <span className="min-w-0"><DeviceChips devices={ra.devices} /></span>
-                      <span className="min-w-0" onClick={e => e.stopPropagation()}><TodayCell st={stats[ra.id] || {}} onOpen={() => setTasksFor({ id: ra.id, name: ra.name })} t={t} /></span>
+                      <span className="min-w-0">{anyOnline ? taskState(ra,target) : <Status tone="off">{t('mesh.statusOffline')}</Status>}</span>
+                      <span className="min-w-0"><DeviceChips inspect devices={ra.devices} /></span>
+                      <span className="min-w-0" onClick={e => e.stopPropagation()}><TodayCell st={stats[ra.id] || {}} onOpen={() => setTasksFor({ id: ra.id, name: ra.name, target })} t={t} /></span>
                       <span className={META}>{t('mesh.routeOnDevice')}</span>
                       <span className="flex flex-wrap gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
                         <button type="button" className={BTN} disabled={!anyOnline} onClick={() => navigate('/debug', { state: { agentId: target } })}>{t('gw2.pro.tryPlay')}</button>
@@ -964,7 +988,7 @@ export function ProfessionalAgents() {
           ))}
         </div>
       )}
-      {tasksFor && <TodayTaskList returnTab="pro" target={tasksFor.target} agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
+      {tasksFor && <TodayTaskList activeOnly={tasksFor.activeOnly} returnTab="pro" target={tasksFor.target} agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
       {tryNote && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] max-w-[min(24rem,calc(100vw-2rem))] px-3 py-2 rounded-lg bg-zinc-900 text-white text-xs shadow-lg text-center">
           {tryNote}
@@ -1436,7 +1460,7 @@ export function ExternalAgents() {
                     </span>
                   )}
                 </span>
-                {showDev && <span className="min-w-0"><DeviceChips devices={devicesHaving(mesh.devices, 'externals', a.id)} /></span>}
+                {showDev && <span className="min-w-0"><DeviceChips inspect devices={devicesHaving(mesh.devices, 'externals', a.id)} /></span>}
                 <span className="min-w-0" onClick={e => e.stopPropagation()}>
                   <TodayCell st={st} onOpen={() => setTasksFor({ id: a.id, name: a.name })} t={t} />
                 </span>
@@ -1477,7 +1501,7 @@ export function ExternalAgents() {
               <div className={`${ROW} ${GRID} cursor-pointer`} onClick={() => setApiFor(apiFor === meshKey ? '' : meshKey)}>
                 <NameCell name={ra.name} meta={t('mesh.otherDevices')} />
                 <span className="min-w-0">{anyOnline ? <Status tone="ok">{t('mesh.statusRemote')}</Status> : <Status tone="off">{t('mesh.statusOffline')}</Status>}</span>
-                <span className="min-w-0"><DeviceChips devices={ra.devices} /></span>
+                <span className="min-w-0"><DeviceChips inspect devices={ra.devices} /></span>
                 <span className={META}>—</span>
                 <span className={META}>{t('mesh.routeOnDevice')}</span>
                 <span className="flex flex-wrap gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>

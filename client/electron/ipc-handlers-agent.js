@@ -97,6 +97,7 @@ function registerAgentHandlers() {
     // 手机、网页版经管理口调进来：成品要交到它能打开的地方（见 task-outputs.js）
     // Keep trusted symbols local to this invocation, even if a bridge reuses the options object.
     const options = Object.fromEntries(Object.entries(rawOptions || {}));
+    options.taskOrigin = 'manual';
     if (event?.remote) options.delivery = 'backend';
     try {
       if ((!event.remote || event.memoryOwner) && options.sessionInstanceId && !options.skipOrganize && !options.clientId &&

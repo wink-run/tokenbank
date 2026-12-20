@@ -149,3 +149,22 @@ test('codex exit message skips the start event and config warnings and shows the
   assert.match(msg, /model gpt-9 not found/);
   assert.doesNotMatch(msg, /thread\.started|unrecognized configuration/);
 });
+
+test('active view includes earlier tasks, separates device targets and only exposes source metadata', () => {
+  const db = localStats.getDb();
+  const insert = db.prepare("INSERT INTO agent_tasks (id,agent_id,prompt,status,created_at,context) VALUES (?,?,?,'running',?,?)");
+  try {
+    insert.run('chain-a','chain_test@mine/Studio','p',Date.now()-2*86400000,JSON.stringify({loopId:'loop1',sessionKey:'private'}));
+    insert.run('chain-b','chainXtest@mine/Studio','p',Date.now(),JSON.stringify({taskOrigin:'api'}));
+    assert.equal(executor.listTodayTasks('chain_test').length,0);
+    const list = executor.listTodayTasks('chain_test',50,0);
+    assert.equal(list.length,1);
+    assert.equal(list[0].source,'loop');
+    assert.equal(list[0].loopId,'loop1');
+    assert.equal('context' in list[0],false);
+    assert.equal(executor.listTodayTasks('chainXtest',50,0)[0].source,'api');
+    assert.equal(executor.todayTaskStats().active_targets.find(r=>r.agent_id==='chain_test@mine/Studio').n,1);
+  } finally {
+    db.prepare("DELETE FROM agent_tasks WHERE id IN ('chain-a','chain-b')").run();
+  }
+});

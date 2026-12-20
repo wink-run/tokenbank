@@ -678,8 +678,8 @@ function DeviceState({ mesh }) {
   );
 }
 
-export function DevicesSection() {
-  const active = useLocation().pathname === '/account';
+export function DevicesSection({ focus }) {
+  const active = ['/gateway', '/providers'].includes(useLocation().pathname);
   const { t } = useLang();
   const [devices, setDevices] = useState(null);
   const [currentId, setCurrentId] = useState(() => getReportedDeviceId());
@@ -758,7 +758,7 @@ export function DevicesSection() {
   }
 
   return (
-    <section id="devices" className={`${PROFILE_CARD} p-3 sm:p-5 space-y-3 scroll-mt-3`}>
+    <section className="border-t border-zinc-200 dark:border-zinc-700 p-3 sm:p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('service.devices')}</h2>
@@ -770,19 +770,14 @@ export function DevicesSection() {
         </button>
       </div>
       {(refreshError || mesh.error) && <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">{refreshError || mesh.error}{mesh.lastUpdated ? ` · ${t('reliability.lastUpdated')} ${new Date(mesh.lastUpdated).toLocaleTimeString()}` : ''}</p>}
-      {/* 本机：设备网络、接活、开放模型、中转、工作区 */}
-      <div className="tb-soft-tile rounded-xl px-3 py-3 space-y-2">
-        <p className="m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t(isNativeApp() ? 'profile.connectedDevice' : 'profile.thisDeviceSettings')}</p>
-        <SelfDeviceSettings reloadToken={tick} />
-      </div>
       {/* 个人设备网络关着：云端已去掉这台，这里不画拓扑 */}
       {(!mesh.loading && !mesh.enabled) ? null : devices === null ? (
         <div className="tb-soft-tile rounded-xl px-3 py-3">
           <DeviceConnectionMapLoading />
         </div>
-      ) : devices && devices.length > 0 ? (
+      ) : devices && (devices.length > 0 || mesh.devices.length > 0 || mesh.addressBookDevices?.length) ? (
         <div className="tb-soft-tile rounded-xl px-3 py-3 space-y-2 min-w-0 overflow-x-hidden">
-          <DeviceConnectionMap
+          <DeviceConnectionMap focus={focus}
             devices={devices}
             isSelf={(d) => isCurrentDevice(d, currentId)}
             titleOf={formatDeviceTitle}
@@ -824,6 +819,11 @@ export function DevicesSection() {
           )}
         </div>
       ) : null}
+      {/* 本机：设备网络、接活、开放模型、中转、工作区 */}
+      <details key={String(mesh.enabled)} open={!mesh.enabled} className="tb-soft-tile rounded-xl px-3 py-3 space-y-2">
+        <summary className="cursor-pointer m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t(isNativeApp() ? 'profile.connectedDevice' : 'profile.thisDeviceSettings')}</summary>
+        <SelfDeviceSettings reloadToken={tick} />
+      </details>
     </section>
   );
 }
@@ -856,7 +856,11 @@ export default function TokenDashboard() {
       navigate('/dashboard', { replace: true, state: { accountsTab: accountsTab || 'p2p' } });
       return;
     }
-    if (focus === 'settings' || focus === 'devices') {
+    if (focus === 'devices') {
+      navigate('/gateway', { replace: true, state: location.state });
+      return;
+    }
+    if (focus === 'settings') {
       const frame = requestAnimationFrame(() => document.getElementById(focus)?.scrollIntoView({ block: 'start' }));
       return () => cancelAnimationFrame(frame);
     }
@@ -921,7 +925,8 @@ export default function TokenDashboard() {
       </div>
       )}
 
-      {user && <DevicesSection />}
+      {user && <button type="button" className={accountPill}
+        onClick={() => navigate('/gateway', { state: { focus: 'devices' } })}>{t('runtime.chain')} ›</button>}
       <section id="settings" className="scroll-mt-3">
         <Config embedded />
       </section>

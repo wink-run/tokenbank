@@ -1,5 +1,7 @@
 // 「所在设备」：一台设备一个小标签，绿点在线、灰点离线
 import React from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../store/index';
 import { useLang } from '../store/lang';
 
 /** 连接方式的说明：直连（局域网 / Tailscale / 公网）或经哪个中继 */
@@ -31,11 +33,18 @@ export function DeviceChip({ device, small = false }) {
 }
 
 /** 一组设备标签；没有设备时显示 — */
-export default function DeviceChips({ devices = [], small = false, className = '' }) {
+export default function DeviceChips({ devices = [], small = false, className = '', inspect = false }) {
+  const navigate = useNavigate();
+  const { user } = useAuth();
   if (!devices.length) return <span className="text-zinc-400 text-xs">—</span>;
   return (
     <span className={`flex flex-wrap items-center gap-1 min-w-0 ${className}`}>
-      {devices.map((d) => <DeviceChip key={d.device_id || d.label} device={d} small={small} />)}
+      {devices.map(d => inspect && user && d.device_id
+        ? <button key={d.device_id} type="button" className="max-w-full hover:underline" onClick={e => {
+            e.stopPropagation();
+            navigate('/gateway', { state: { focus: 'devices', deviceId: d.device_id } });
+          }}><DeviceChip device={d} small={small} /></button>
+        : <DeviceChip key={d.device_id || d.label} device={d} small={small} />)}
     </span>
   );
 }

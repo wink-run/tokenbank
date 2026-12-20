@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
 import { useDisplayPolling } from '../hooks/usePageActivity';
+import { useMeshDevices } from '../api/meshDevices';
 import { loopApi } from '../api/loops';
 import { getGateway } from '../api/adapter';
 import { resolveLocalGatewayBase } from '../api/gatewayModels';
@@ -388,12 +389,26 @@ export default function Loops({ embedded = false }) {
     }
   };
   useEffect(() => {
-    if (location.pathname !== path || !location.state?.createLoop) return;
+    if (location.pathname !== path) return;
+    if (location.state?.openLoop) {
+      const id = location.state.openLoop;
+      if (!loaded) return;
+      const row = rows.find(r => r.id === id);
+      if (row) {
+        setNotice('');
+        reveal.current = id;
+        setForm(null); setQuery(''); setFilter(row.archived ? 'archived' : 'all');
+        setSelected(id); setMode('detail'); setViewRun(null);
+      } else setNotice(t('runtime.missing'));
+      navigate(path,{replace:true,state:null});
+      return;
+    }
+    if (!location.state?.createLoop) return;
     fromAgent.current = true;
     setReturnTab(location.state.returnTab || '');
     setForm(location.state.createLoop); setFormError('');
     navigate(path,{replace:true,state:null});
-  },[location.pathname,location.state,path]);
+  },[location.pathname,location.state,path,loaded,rows]);
   useEffect(() => {
     lastPage.current=null;setOlderRuns([]);setOlderHasMore(null);
     setDetail(null); setViewRun(null); setTask(null);
@@ -445,7 +460,19 @@ export default function Loops({ embedded = false }) {
   const visible = rows.filter(r=>(filter==='archived'?r.archived:!r.archived)&&(filter!=='attention'||needsReview(r))&&`${r.name} ${r.prompt} ${r.target}`.toLowerCase().includes(query.toLowerCase()));
   const emptyTitle = !query && filter==='attention' ? 'loops.noAttention' : !query && filter==='archived' ? 'loops.noArchived' : !query && !rows.some(r=>!r.archived) ? 'loops.empty' : 'loops.noMatches';
   const emptyDescription = { 'loops.noAttention':'loops.noAttentionDesc','loops.noArchived':'loops.noArchivedDesc','loops.empty':'loops.emptyDesc','loops.noMatches':'loops.noMatchesDesc' }[emptyTitle];
+  const mesh = useMeshDevices();
+  const peerOffline = a => {
+    if (!a?.deviceId) return a?.offline;
+    if (mesh.stale || mesh.error || mesh.loading) return false;
+    const peer = mesh.devices.find(d => d.device_id === a.deviceId);
+    return !mesh.enabled || !peer?.online;
+  };
   const agentName = id => [...targets.agents,...targets.routes].find(a=>a.id===id)?.name || id;
+  const executorLabel = id => {
+    const agent = targets.agents.find(a => a.id === id);
+    return [agentName(id), agent?.community ? t('loops.community') : agent?.device,
+      peerOffline(agent) && t('mesh.statusOffline')].filter(Boolean).join(' · ');
+  };
   const targetEntry = detail && targets.agents.find(a=>a.id===detail.target);
   const latest = detail?.lastRun;
   const retryable = run => run && !detail.archived && !active(latest) &&
@@ -464,6 +491,10 @@ export default function Loops({ embedded = false }) {
               <button className={ROW_BUTTON_CLASS} onClick={()=>{setMode('history');setViewRun(latest.id);}}>{t('loops.history')}</button>
               {retryable(latest) && <button className={ROW_BUTTON_CLASS+' ml-2'} disabled={busy} onClick={()=>act('retry',{runId:latest.id})}>{t('loops.retry')}</button>}
             </div>}
+            {peerOffline(targetEntry) && <button type="button" className="text-sm text-amber-600 underline"
+              onClick={() => navigate('/gateway',{state:{focus:'devices',deviceId:targetEntry.deviceId}})}>
+              {t('mesh.statusOffline')} · {t('runtime.chain')} ›
+            </button>}
             <div className="flex flex-wrap gap-2 mt-4"><button className={primary} disabled={busy||detail.archived||active(detail.lastRun)} onClick={()=>act('run')}>{t('loops.run')}</button><button className={button} disabled={busy||detail.archived} onClick={()=>act('pause',{enabled:!detail.enabled})}>{t(detail.enabled?'loops.pause':'loops.resume')}</button>{active(detail.lastRun)&&<button className={button} disabled={busy||!detail.lastRun.task_id||!!detail.lastRun.stop_kind} onClick={()=>act('cancel')}>{t('loops.stop')}</button>}<button className={button} disabled={busy} onClick={()=>act('archive',{archived:!detail.archived})}>{t(detail.archived?'loops.restore':'loops.archive')}</button>{detail.archived&&<button className={button} disabled={busy||active(detail.lastRun)} onClick={()=>act('remove')}>{t('loops.delete')}</button>}{detail.trigger.kind==='event'&&<button className={button} onClick={()=>setMode('api')}>{t('loops.eventSetup')}</button>}</div>
           </div>
           {active(detail.lastRun) && <p role="status" className="text-sm">{runLabel(detail.lastRun,t)} · {t('loops.pauseHint')}</p>}
@@ -549,7 +580,7 @@ export default function Loops({ embedded = false }) {
     <div className="space-y-2">
       {visible.map(row=>(
         <div key={row.id} ref={selected===row.id ? selectedElement : null}>
-          <LoopRow rows={rows} targets={targets} row={row} executor={agentName(row.target)} open={selected===row.id} mode={mode} t={t}
+          <LoopRow rows={rows} targets={targets} row={row} executor={executorLabel(row.target)} open={selected===row.id} mode={mode} t={t}
             onToggle={nextMode=>{
               setNotice('');
               setSelected(selected===row.id && mode===nextMode ? null : row.id);

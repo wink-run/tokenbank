@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useDisplayPolling } from '../hooks/usePageActivity';
 import { useLang } from '../store/lang';
 import { getApps, getGateway } from '../api/adapter';
 import { resolveLocalGatewayBase } from '../api/gatewayModels';
+
+import { useAuth } from '../store/index';
+import { DevicesSection } from '../pages/TokenDashboard';
 
 function GatewayPill({ label, url, running, t, full = false }) {
   const [copyState, setCopyState] = useState('');
@@ -68,7 +71,21 @@ export function GatewayHeader({ agent = false, extra = null }) {
   const { t } = useLang();
   const gateway = useGatewayStatus();
   const { status, error } = gateway;
+  const { user } = useAuth();
+  const location = useLocation();
   const [open, setOpen] = useState(false);
+  const [focus, setFocus] = useState(null);
+  const panel = React.useRef(null);
+  React.useEffect(() => {
+    if (location.pathname !== (agent ? '/gateway' : '/providers') || location.state?.focus !== 'devices') {
+      setOpen(false);
+      return;
+    }
+    setFocus({ id: location.state.deviceId, key: location.key });
+    setOpen(true);
+    const frame = requestAnimationFrame(() => panel.current?.scrollIntoView({ block: 'start' }));
+    return () => cancelAnimationFrame(frame);
+  }, [location.key, agent]);
   const base = resolveLocalGatewayBase(status?.port);
   return (
     <>
@@ -78,13 +95,14 @@ export function GatewayHeader({ agent = false, extra = null }) {
         {status && <GatewayPill label={t(agent ? 'service.agentApi' : 'service.modelApi')}
           url={agent ? base + '/agent' : base} running={status.running} t={t} />}
         <button type="button" className={button + ' ml-auto min-h-10 sm:min-h-8'} aria-expanded={open}
-          onClick={() => setOpen(value => !value)}>
-          {t('service.settings')} <span aria-hidden="true">{open ? '▴' : '▾'}</span>
+          onClick={() => { setFocus(null); setOpen(value => !value); }}>
+          {t('runtime.chain')} <span aria-hidden="true">{open ? '▴' : '▾'}</span>
         </button>
       </div>
       {open && (
-        <div className="tb-soft-card rounded-2xl">
+        <div ref={panel} className="tb-soft-card rounded-2xl scroll-mt-3">
           <GatewayControls gateway={gateway} onNavigate={() => setOpen(false)} />
+          {user && <DevicesSection key={user.id} focus={focus} />}
           {extra}
         </div>
       )}

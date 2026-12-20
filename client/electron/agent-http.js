@@ -823,7 +823,7 @@ async function handle(req, res, { method, cleanPath, knownKey, isAgentGatewayKey
             executor.trackMeshTask(r.taskId, {
               agentId: require('./mesh/scheduler').formatMineHarness(r.target, r.device),
               device: r.device,
-              prompt, httpIdempotency,
+              prompt, httpIdempotency, taskOrigin: 'api',
               parentTaskId: parentIdFromBody(body),
               mode: 'direct',
               response: r.response,
@@ -905,7 +905,7 @@ async function handle(req, res, { method, cleanPath, knownKey, isAgentGatewayKey
     const { taskId } = await executor.execute(resolved.agentId, prompt, {
       ...(useMemory ? { [require('./agent-memory').access]: 'api' } : {}),
       ...resolved.options,
-      httpIdempotency,
+      httpIdempotency, taskOrigin: 'api',
       ...(meshImages ? { images: [...(resolved.options.images || []), ...meshImages] } : {}),
       continueSession,
       cliSessionId: cliSessionId || undefined,

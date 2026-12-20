@@ -3431,7 +3431,7 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                       {/* 所在设备：本机 + 也装了它的其他设备 */}
                       {showDev && (
                         <div className="min-w-0" data-label={t('mesh.colDevice')}>
-                          <DeviceChips devices={devicesHaving(mesh.devices, 'apps', runnableHarnessId(app) || app.id)} />
+                          <DeviceChips inspect devices={devicesHaving(mesh.devices, 'apps', runnableHarnessId(app) || app.id)} />
                         </div>
                       )}
 
@@ -3640,7 +3640,7 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                         <span className={`w-2 h-2 rounded-full shrink-0 ${anyOnline ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600'}`} />
                         <span className={`text-xs font-medium truncate ${anyOnline ? 'text-green-600 dark:text-green-400' : 'text-zinc-400'}`}>{anyOnline ? t('mesh.statusRemote') : t('mesh.statusOffline')}</span>
                       </div>
-                      <div className="min-w-0" data-label={t('mesh.colDevice')}><DeviceChips devices={ra.devices} /></div>
+                      <div className="min-w-0" data-label={t('mesh.colDevice')}><DeviceChips inspect devices={ra.devices} /></div>
                       <div className="min-w-0 tb-table-cell-meta truncate text-center" data-label={t('gateway.apps.colLink')}>{linkMethodLabel('shim', t)}</div>
                       {/* 只在其他设备上的应用：点开看本机派过去的任务和 Trace（用同步回来的步骤） */}
                       <div className="text-center tb-table-cell-meta rounded hover:bg-zinc-500/[0.06] dark:hover:bg-white/[0.06] cursor-pointer" data-label={t('gateway.apps.colCalls')}
@@ -5052,7 +5052,7 @@ export default function Gateway() {
     if (want === 'loops' && !native) {
       setGwTab('loops');
       // 等例程面板挂载后再由它取走预填内容。
-      if (gwLocation.state.createLoop) return;
+      if (gwLocation.state.createLoop || gwLocation.state.openLoop) return;
     } else if (want === 'routes') {
       gwNavigate('/providers', { replace: true, state: { modelRoutes: true } });
       return;

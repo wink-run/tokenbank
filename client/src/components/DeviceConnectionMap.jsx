@@ -9,6 +9,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLang } from '../store/lang';
 import { useMeshDevices } from '../api/meshDevices';
+import DeviceWork from './DeviceWork';
+import { relayParent } from '../lib/service-runtime.mjs';
 import { deviceIdentityKey } from '../lib/device-display';
 
 const ROW = 52;          // 拓扑里每台设备一行的高度（小卡片，线从卡片中心连出）
@@ -63,14 +65,14 @@ const TONE = {
  *   renderSelf: (selfDevice: object|null, info: { serving: number }) => React.ReactNode,
  *   renderCard: (row: { key, device, title, online, kind }) => React.ReactNode }} props
  */
-export default function DeviceConnectionMap({ devices = [], isSelf = () => false, titleOf = (d) => d.name || d.device_id, renderSelf, renderCard, onCleanStale }) {
+export default function DeviceConnectionMap({ focus, devices = [], isSelf = () => false, titleOf = (d) => d.name || d.device_id, renderSelf, renderCard, onCleanStale }) {
   const { t } = useLang();
   // 2 秒问一次：地址簿一到就画，不用干等别的页面用的 10 秒
   const mesh = useMeshDevices({ intervalMs: 2000 });
   const [why, setWhy] = useState('');          // 点开了哪一行「为什么没连上」
   const [showStale, setShowStale] = useState(false);
   const [cleaning, setCleaning] = useState(false);
-  const [openKey, setOpenKey] = useState('');  // 拓扑里点开的那台，下面展开详情
+  const [selection, select] = useState(null);  // 拓扑里点开的那台，下面展开详情
   const boxRef = useRef(null);
   // 先按窗口估一下，量到内容区后再改，避免先画出一列大卡片再跳成拓扑
   const [wide, setWide] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 900);
@@ -179,7 +181,15 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
   const now = Date.now();
   const isStale = (r) => !r.online && r.device && lastSeenMs(r.device) && now - lastSeenMs(r.device) > STALE_DAYS * DAY;
   const stale = rows.filter(isStale);
-  const shown = showStale ? rows : rows.filter((r) => !isStale(r));
+  const match = focus?.id && rows.find(r => r.m?.device_id === focus.id ||
+    r.device?.device_id === focus.id || r.device?.device_ids?.includes(focus.id));
+  const focused = focus?.id && focus.id === self?.device_id ? 'self' : match?.key;
+  const openKey = selection && selection.request === focus?.key ? selection.key : focused;
+  const visible = showStale ? rows : rows.filter(r => !isStale(r) || r.key === openKey);
+  // Only draw reported relay edges. An unreachable machine need not be powered off.
+  const parent = new Map(visible.map(r => [r, relayParent(r, visible)]));
+  const children = r => visible.filter(item => parent.get(item) === r);
+  const shown = visible.filter(r => !parent.get(r)).flatMap(r => [r, ...children(r)]);
 
   const kindOf = (r) => {
     const m = r.m;
@@ -231,7 +241,7 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
   const whyRow = shown.find((r) => r.key === why);
   // 已经连上就收起「为什么连不上」，避免线路恢复后还写着「还在连」
   const whyLive = whyRow && !['direct', 'official', 'device'].includes(kindOf(whyRow)) ? whyRow : null;
-  const toggleOpen = (key) => setOpenKey((cur) => (cur === key ? '' : key));
+  const toggleOpen = (key) => select({request:focus?.key, key:openKey === key ? '' : key});
   const selfInfo = {
     serving,
     ip: self?.ip || '',
@@ -248,9 +258,9 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
       <div className={`min-w-0 ${wide ? 'w-40 shrink-0 flex items-center min-h-[52px]' : 'w-full'}`}>
         <div className="w-full">{renderSelf?.(selfAcc || null, {
           ...selfInfo,
-          compact: wide,
+          compact: true,
           selected: openKey === 'self',
-          onSelect: wide ? () => toggleOpen('self') : null,
+          onSelect: () => toggleOpen('self'),
         })}</div>
       </div>
       {shown.length === 0 ? (
@@ -263,18 +273,24 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
               {shown.map((r, i) => {
                 const y = i * ROW + ROW / 2;
                 const tone = TONE[toneOf(kindOf(r))];
+                const hub = parent.get(r);
+                if (hub) {
+                  const from = shown.indexOf(hub) * ROW + ROW / 2;
+                  return <path key={r.key} d={`M ${LINK_W} ${from} h -10 V ${y} h 10`}
+                    fill="none" className={`${tone.line} stroke-[1.6]`} strokeDasharray={tone.dash} />;
+                }
                 return <path key={r.key} d={`M 0 ${ySelf} C ${LINK_W * 0.55} ${ySelf}, ${LINK_W * 0.45} ${y}, ${LINK_W} ${y}`} fill="none" className={`${tone.line} stroke-[1.6]`} strokeDasharray={tone.dash} strokeLinecap="round" />;
               })}
             </svg>
           )}
           {/* 每台设备：窄屏先写怎么连的，再放整宽卡片 */}
-          <div className={`flex-1 min-w-0 ${wide ? '' : 'flex flex-col gap-3'}`}>
+          <div className={`flex-1 min-w-0 ${wide ? '' : 'flex flex-col gap-3 border-l border-zinc-300 dark:border-zinc-700 ml-3 pl-3'}`}>
             {shown.map((r) => {
               const k = kindOf(r);
               const tone = TONE[toneOf(k)];
               const canWhy = k === 'notConnected' || k === 'offline' || k === 'meshOff' || k === 'starting';
               return (
-                <div key={r.key} className={`min-w-0 ${wide ? 'flex flex-row items-center gap-0 h-[52px]' : 'flex flex-col gap-1'}`}>
+                <div key={r.key} className={`min-w-0 ${!wide && parent.get(r) ? 'ml-4 border-l border-dashed border-violet-400 pl-3' : ''} ${wide ? 'flex flex-row items-center gap-0 h-[52px]' : 'flex flex-col gap-1'}`}>
                   {/* 宽屏标签列定宽，右边卡片才对齐 */}
                   <span className={`flex items-center max-w-full ${wide ? 'shrink-0 w-40' : ''}`}>
                     <span className={`${wide ? 'block' : 'hidden'} flex-1 border-t-[1.6px] ${tone.bar}`} aria-hidden />
@@ -284,6 +300,9 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
                         className={`min-w-0 max-w-full truncate text-[11px] whitespace-nowrap px-2 py-0.5 rounded-full border ${tone.pill} hover:brightness-95 ${wide ? 'shrink-0' : ''}`}>
                         {label(r, k)} <span className="opacity-60">?</span>
                       </button>
+                    ) : parent.get(r) ? (
+                      <button type="button" className={`truncate text-[11px] px-2 py-0.5 rounded-full border ${tone.pill}`}
+                        title={label(r,k)} onClick={() => toggleOpen(parent.get(r).key)}>↳ {label(r,k)}</button>
                     ) : (
                       <span className={`min-w-0 max-w-full truncate text-[11px] whitespace-nowrap px-2 py-0.5 rounded-full border ${tone.pill} ${wide ? 'shrink-0' : ''}`}>{label(r, k)}</span>
                     )}
@@ -293,9 +312,9 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
                   <div className={`min-w-0 ${wide ? 'w-40 shrink-0' : 'w-full'}`}>{renderCard?.({
                     ...r,
                     kind: k,
-                    compact: wide,
+                    compact: true,
                     selected: openKey === r.key,
-                    onSelect: wide ? () => toggleOpen(r.key) : null,
+                    onSelect: () => toggleOpen(r.key),
                   })}</div>
                 </div>
               );
@@ -304,12 +323,16 @@ export default function DeviceConnectionMap({ devices = [], isSelf = () => false
         </>
       )}
     </div>
-    {wide && openKey === 'self' && (
+    {openKey === 'self' && (
       <div className="max-w-xl">{renderSelf?.(selfAcc || null, selfInfo)}</div>
     )}
-    {wide && openRow && (
+    {openRow && (
       <div className="max-w-xl">{renderCard?.({ ...openRow, kind: kindOf(openRow) })}</div>
     )}
+    {(openKey === 'self' || openRow) && <DeviceWork key={openKey}
+      device={openRow ? openRow.m : self} peers={mesh.devices}
+      reachable={!mesh.stale && !mesh.error && (!openRow || ['direct','device','official'].includes(kindOf(openRow)))}
+      downstream={openRow ? children(openRow).map(r => r.title) : []} />}
     {whyLive && (
       <div className="rounded-lg border border-zinc-200 dark:border-zinc-700 px-3 py-2 space-y-1">
         <p className="m-0 text-xs font-medium text-zinc-700 dark:text-zinc-200">{t('profile.conn.whyOf', { name: whyLive.title })}</p>

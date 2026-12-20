@@ -579,7 +579,7 @@ async function api(action, data = {}) {
       const devices = require('./mesh/glue').devicesView().devices;
       const here = selfDeviceLabel();
       return { agents: [...locals.filter(a => a.installed !== false && !a.guardian).map(a => ({ id:a.id,name:a.name,device:here,community:String(a.id).startsWith('community:') })),
-        ...devices.filter(d => !d.self).flatMap(d => [...(d.apps||[]),...(d.assistants||[]),...(d.externals||[])].map(a => { const label = meshDeviceLabel(d); return { id:`${a.id}@mine/${label}`,name:a.name||a.id,device:label,offline:!d.online }; }))], routes: require('./agent-routes').list() };
+        ...devices.filter(d => !d.self).flatMap(d => [...(d.apps||[]),...(d.assistants||[]),...(d.externals||[])].map(a => { const label = meshDeviceLabel(d); return { id:`${a.id}@mine/${label}`,name:a.name||a.id,device:label,deviceId:d.device_id,offline:!d.online }; }))], routes: require('./agent-routes').list() };
     }
     default: throw fail('不支持的例程操作');
   }

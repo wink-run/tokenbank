@@ -1144,6 +1144,7 @@ class AgentExecutor extends EventEmitter {
       prompt,
       JSON.stringify({
         workingDir,
+        taskOrigin: options.taskOrigin || null,
         memoryProfile: localChat ? require('./memory-organizer').hash(profile) : 'excluded',
         httpIdempotency: options.httpIdempotency || null,
         loopId: options.loopId || null,
@@ -1481,6 +1482,7 @@ class AgentExecutor extends EventEmitter {
       mode: options.mode || 'direct',
       previousTaskId: options.previousTaskId || null,
       delivery: options.delivery || '',
+      taskOrigin: options.taskOrigin,
       response: r.response,
       httpIdempotency: options.httpIdempotency || null,
       loopId: options.loopId || null,
@@ -1677,6 +1679,7 @@ class AgentExecutor extends EventEmitter {
       String(info.prompt || ''),
       JSON.stringify({
         mesh: true,
+        taskOrigin: info.taskOrigin || null,
         meshDevice: info.device || null,
         httpIdempotency: info.httpIdempotency || null,
         loopId: info.loopId || null,
@@ -3591,13 +3594,20 @@ class AgentExecutor extends EventEmitter {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     const empty = { tasks: 0, running: 0, failed: 0, avg_duration_ms: null };
-    let rows = [];
+    let rows;
+    const active = new Map();
     try {
-      rows = this._getDb().prepare(
-        'SELECT agent_id, status, created_at, completed_at FROM agent_tasks WHERE created_at >= ?',
-      ).all(start.getTime());
+      const since = start.getTime();
+      const recent = this._getDb().prepare(
+        "SELECT agent_id, status, created_at, completed_at FROM agent_tasks WHERE created_at >= ? OR status IN ('pending','running')",
+      ).all(since);
+      // A task started before midnight can still be active, but isn't a new call today.
+      for (const r of recent) {
+        if (r.status === 'pending' || r.status === 'running') active.set(r.agent_id, (active.get(r.agent_id) || 0) + 1);
+      }
+      rows = recent.filter(r => r.created_at >= since);
     } catch {
-      return { ...empty, by_agent: {} };
+      return { ...empty, by_agent: {}, unavailable: true };
     }
     const sum = (list) => {
       const done = list.filter(r => r.status === 'completed' && r.completed_at && r.created_at);
@@ -3617,7 +3627,7 @@ class AgentExecutor extends EventEmitter {
       const parsed = require('./mesh/scheduler').parseMineHarness(id);
       return parsed ? parsed.id : id;
     };
-    const groups = {};
+    const groups = Object.create(null);
     for (const r of rows) (groups[baseOf(r.agent_id)] = groups[baseOf(r.agent_id)] || []).push(r);
     const byAgent = {};
     for (const [id, list] of Object.entries(groups)) {
@@ -3631,6 +3641,7 @@ class AgentExecutor extends EventEmitter {
       failed: all.failed,
       avg_duration_ms: all.avg_duration_ms,
       by_agent: byAgent,
+      active_targets: Array.from(active, ([agent_id, n]) => ({ agent_id, n })),
     };
   }
 
@@ -3642,6 +3653,8 @@ class AgentExecutor extends EventEmitter {
   listTodayTasks(agentId, limit = 50, days = 1) {
     const id = String(agentId || '');
     if (!id) return [];
+    // days=0 is the active-task view, independent of calendar boundaries.
+    const activeOnly = days === 0;
     const span = [1, 7, 30, 90].includes(Number(days)) ? Number(days) : 1;
     const since = span === 1
       ? (() => { const start = new Date(); start.setHours(0, 0, 0, 0); return start.getTime(); })()
@@ -3650,12 +3663,13 @@ class AgentExecutor extends EventEmitter {
     let rows = [];
     try {
       rows = this._getDb().prepare(`
-        SELECT id, agent_id, prompt, status, error, created_at, started_at, completed_at, result
+        SELECT id, agent_id, prompt, status, error, created_at, started_at, completed_at, result, context
         FROM agent_tasks
-        WHERE (agent_id = ? OR agent_id LIKE ?) AND created_at >= ?
+        WHERE (agent_id = ? OR instr(agent_id, ?) = 1 OR agent_id = ?)
+          AND ${activeOnly ? "status IN ('pending', 'running')" : 'created_at >= ?'}
         ORDER BY created_at DESC
         LIMIT ?
-      `).all(id, `${id}@mine%`, since, n);
+      `).all(id, `${id}@mine/`, `${id}@mine`, ...(activeOnly ? [] : [since]), n);
     } catch {
       return [];
     }
@@ -3665,8 +3679,15 @@ class AgentExecutor extends EventEmitter {
       try { result = r.result ? JSON.parse(r.result) : {}; } catch { result = {}; }
       const mesh = require('./mesh/scheduler').parseMineHarness(r.agent_id);
       const external = String(r.agent_id || '').startsWith('external:');
+      let ctx;
+      try { ctx = JSON.parse(r.context || '{}'); } catch { /* legacy */ }
+      const source = ctx?.loopId ? 'loop' : ctx?.parentTaskId ? 'child' : ctx?.meshFrom ? 'mesh'
+        : ['api', 'manual'].includes(ctx?.taskOrigin) ? ctx.taskOrigin : null;
       return {
         id: r.id,
+        source,
+        loopId: ctx?.loopId || null,
+        parentTaskId: ctx?.parentTaskId || null,
         prompt: r.prompt,
         status: r.status,
         error: r.error || '',
