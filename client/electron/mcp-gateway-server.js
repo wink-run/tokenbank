@@ -770,6 +770,7 @@ async function handleMcpMessage(msg, clientId = '', opts = {}) {
   const ctx = tokenbankContext(cid, opts);
   const onlyTokenbank = opts.scope === 'tokenbank';
   return require('./tokenbank-mcp').rpc(msg, {
+    level: ctx.level,
     list: async () => {
       const third = onlyTokenbank ? [] : await aggregateTools(cid);
       const skipped = third.skipped || [];

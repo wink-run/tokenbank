@@ -1,6 +1,6 @@
 export default {
-  "handoff.guideTitle": "TokenBank 使用指南 · Codex / Cursor",
-  "handoff.guideHint": "让开发工具按需查找模型、复用资产、调用智能体和检查设备。实际可用能力取决于 MCP 连接与权限。通用版不包含个人配置。",
+  "handoff.guideTitle": "TokenBank 内置技能",
+  "handoff.guideHint": "已接入内置 MCP 并拥有查阅权限的智能体可按需读取 tokenbank-api，用于查模型、复用资产和调用智能体。无需手动安装。未连接 MCP 时可复制或下载指南。",
   "handoff.guidePrompt": "请根据下面的 TokenBank 使用指南处理我的需求。按需使用已授权的工具。如果尚未说明需求，请先介绍能帮我完成的具体任务，不要主动调用模型或派发任务。",
   "handoff.title": "开发工具接入 · Codex / Cursor",
   "handoff.hint": "复制后粘贴到开发工具，补充你的业务需求。包含网关地址、调用目标和所选模式，不含密钥。",

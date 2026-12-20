@@ -1,6 +1,6 @@
 export default {
-  "handoff.guideTitle": "TokenBank guide · Codex / Cursor",
-  "handoff.guideHint": "Help your coding tool find models, reuse assets, delegate tasks and inspect devices. Live access depends on MCP permissions. No personal configuration is included.",
+  "handoff.guideTitle": "Built-in TokenBank skill",
+  "handoff.guideHint": "Agents with read access to TokenBank MCP can load tokenbank-api on demand to find models, reuse assets and delegate tasks. No manual installation is needed. Without MCP, copy or download the guide.",
   "handoff.guidePrompt": "Use this TokenBank guide for my request. Use authorized tools as needed. If no task is specified, introduce practical uses without running models or dispatching tasks.",
   "handoff.title": "Developer tools · Codex / Cursor",
   "handoff.hint": "Paste into your coding tool and add the feature you need. Includes the gateway address, target and selected mode, without credentials.",

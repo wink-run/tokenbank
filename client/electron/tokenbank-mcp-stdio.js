@@ -105,7 +105,7 @@ async function handle(msg) {
       id,
       result: {
         protocolVersion: msg.params?.protocolVersion || PROTOCOL_VERSION,
-        capabilities: { tools: { listChanged: true } },
+        capabilities: { tools: { listChanged: true }, resources: {} },
         serverInfo: { name: 'tokenbank', version: '2' },
         instructions: INSTRUCTIONS,
       },
@@ -147,7 +147,11 @@ async function handle(msg) {
   try {
     send(await forward(msg));
   } catch (e) {
-    if (msg.method === 'tools/list') {
+    if (msg.method === 'resources/list') {
+      send({ jsonrpc: '2.0', id, result: { resources: [] } });
+    } else if (msg.method === 'resources/templates/list') {
+      send({ jsonrpc: '2.0', id, result: { resourceTemplates: [] } });
+    } else if (msg.method === 'tools/list') {
       // 没连上时先给完整列表，调用时再提示打开 Token Bank
       const tools = require('./tokenbank-tools');
       send({ jsonrpc: '2.0', id, result: { tools: tools.listTools({ level: 'full', guardian: clientId() === tools.GUARDIAN_CLIENT_ID }) } });

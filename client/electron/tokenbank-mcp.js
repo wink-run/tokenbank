@@ -15,7 +15,7 @@ const MAX_BODY = 1024 * 1024;
  * 一条 JSON-RPC 消息 → 回答（通知返回 null）。本机应用和外部智能体共用。
  * @param {object} msg
  * @param {{ list: () => Promise<object[]>|object[], call: (name: string, args: object) => Promise<object>,
- *   serverName?: string, instructions?: string, onCall?: (name: string) => void }} server
+ *   level?: string, serverName?: string, instructions?: string, onCall?: (name: string) => void }} server
  */
 async function rpc(msg, server) {
   const id = msg && msg.id;
@@ -23,16 +23,29 @@ async function rpc(msg, server) {
   const reply = (result) => (isNotice ? null : { jsonrpc: '2.0', id, result });
   const fail = (code, message) => (isNotice ? null : { jsonrpc: '2.0', id, error: { code, message } });
   if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return fail(-32600, 'invalid request');
+  const canRead = () => tools.allowedNames(server.level).has('tb_get_resource');
   switch (msg.method) {
     case 'initialize':
       return reply({
         protocolVersion: msg.params?.protocolVersion || PROTOCOL_VERSION,
-        capabilities: { tools: { listChanged: false } },
+        capabilities: { tools: { listChanged: false }, ...(canRead() ? { resources: {} } : {}) },
         serverInfo: { name: server.serverName || 'tokenbank', version: '2' },
         instructions: server.instructions || tools.INSTRUCTIONS,
       });
     case 'ping':
       return reply({});
+    case 'resources/list':
+      return reply({ resources: canRead() ? [tools.GUIDE] : [] });
+    case 'resources/templates/list':
+      return reply({ resourceTemplates: [] });
+    case 'resources/read': {
+      // A client URI is never used as a filesystem path.
+      if (!canRead() || msg.params?.uri !== tools.GUIDE.uri) return fail(-32002, 'Resource not found');
+      let text;
+      try { text = tools.readGuide(); } catch { return fail(-32002, 'Resource unavailable'); }
+      try { server.onCall?.('resources/read'); } catch { /* 只是记录 */ }
+      return reply({ contents: [{ uri: tools.GUIDE.uri, mimeType: tools.GUIDE.mimeType, text }] });
+    }
     case 'tools/list':
       try { return reply({ tools: await server.list() }); } catch (e) { return fail(-32000, e.message); }
     case 'tools/call': {
@@ -126,6 +139,7 @@ async function handle(req, res, { port, agentKey } = {}) {
     callRelayed: (name, args) => require('./mcp-gateway-server').callRelayedTool(name, args, ''),
   };
   await answer(res, body, {
+    level,
     list: () => tools.listToolsWithHints(ctx),
     call: (name, args) => tools.callTool(name, args, ctx),
     onCall: () => ext.recordMcpCall(agent.id),
