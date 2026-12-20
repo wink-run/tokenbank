@@ -1,4 +1,11 @@
 export default {
+  "handoff.title": "开发工具接入 · Codex / Cursor",
+  "handoff.hint": "复制后粘贴到开发工具，补充你的业务需求。包含网关地址、调用目标和所选模式，不含密钥。",
+  "handoff.copy": "复制给开发工具",
+  "handoff.download": "下载 SKILL.md",
+  "handoff.path": "长期使用时，将文件放到 Codex 项目目录下的",
+  "handoff.prompt": "请按下面的 tokenbank-api Skill 和当前接入目标，在现有应用服务端接入 TokenBank。遵循项目约定并补充测试。如果业务用途尚未说明，先询问需要接入的功能。",
+  "handoff.invalid": "请检查网关地址和调用目标。",
   "runtime.chain": "服务链路",
   "runtime.chainHint": "网关、设备互联与运行任务",
   "runtime.missing": "该例程已不存在",

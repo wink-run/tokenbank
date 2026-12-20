@@ -3,11 +3,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
+import ApiSkill from './ApiSkill';
 import ResultDraft from './ResultDraft';
 import { agentExamples, callModes } from '../lib/agent-examples';
 import { parseAssistantEditorContent } from '../lib/assistant-nl-create';
 import { useLang } from '../store/lang';
-import { getConfig, getLocalConfig, getApps } from '../api/adapter';
+import { getConfig, getLocalConfig, getApps, getGateway } from '../api/adapter';
 import { loopApi } from '../api/loops';
 import { resolveBrandIcon } from '../lib/brandIcons';
 import { buildInvokeText, copyText } from '../lib/resource-enable';
@@ -15,6 +16,7 @@ import { useMeshDevices, devicesHaving, remoteOnly } from '../api/meshDevices';
 import { activeByAgent } from '../lib/service-runtime.mjs';
 import DeviceChips from './DeviceChips';
 import { getAgentStatus } from '../api/agentControl';
+import { resolveLocalGatewayBase } from '../api/gatewayModels';
 import { backendLocation } from '../platform/native';
 import { listCommunityAgents, listPublicCommunityAgents } from '../api/client';
 import { useDisplayPolling } from '../hooks/usePageActivity';
@@ -211,8 +213,11 @@ function useAgentData(refreshKey) {
   return { agents, blocked, stats, activity, rentIds, accepting, error };
 }
 
-function gatewayBase() {
-  try { const loc = backendLocation(); return `${loc.protocol}//${loc.hostname}:11430`; } catch { return 'http://127.0.0.1:11430'; }
+function gatewayBase(port) {
+  try {
+    const base = resolveLocalGatewayBase(port).replace(/\/v1\/?$/, '');
+    return backendLocation()?.protocol === 'https:' ? base.replace(/^http:/, 'https:') : base;
+  } catch { return `http://127.0.0.1:${port || 11430}`; }
 }
 
 /** 某一行怎么从接口调用：在它下面展开。调用一律用网关 Key。hint 只写当前这个 tab 的写法。 */
@@ -232,6 +237,7 @@ export function AgentExamples({ origin, harnessId, kind, hint, t }) {
         aria-pressed={mode === id} onClick={() => setMode(id)}>{t('gw2.example.' + id)}</button>)}
     </div>
     <p className="text-xs text-zinc-500">{t('gw2.example.' + mode + 'Hint')}</p>
+    <ApiSkill origin={origin} target={harnessId} kind={kind} mode={mode} t={t}/>
     <p className="text-xs break-all">{t('gw2.example.env', { key: kind === 'app' ? 'TOKENBANK_APP_KEY' : 'TOKENBANK_KEY' })}</p>
     {steps.map((curl, i) => <div key={i} className="rounded-xl border border-zinc-200 dark:border-zinc-700 overflow-hidden">
       <div className="flex flex-wrap justify-between items-center gap-2 px-3 py-2 bg-zinc-100 dark:bg-zinc-800">
@@ -245,7 +251,14 @@ export function AgentExamples({ origin, harnessId, kind, hint, t }) {
 }
 
 export function AgentApiInline({ harnessId, note, hint, kind = 'pro', t }) {
-  const gw = gatewayBase();
+  const [gw, setGw] = useState(() => gatewayBase());
+  useEffect(() => {
+    let live = true;
+    Promise.resolve().then(() => getGateway().status()).then(status => {
+      if (live && status?.port) setGw(gatewayBase(status.port));
+    }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   const [key, setKey] = useState('');
   useEffect(() => {
     Promise.resolve(getLocalConfig().get()).then(c => setKey(String(c?.agent_api_key || ''))).catch(() => {});

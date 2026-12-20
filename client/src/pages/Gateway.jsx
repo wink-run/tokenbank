@@ -1,3 +1,4 @@
+import ApiSkill from '../components/ApiSkill';
 import { GatewayHeader } from '../components/GatewayService';
 import { useDisplayPolling } from '../hooks/usePageActivity';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
@@ -182,6 +183,7 @@ function AppApiInline({ app, routes, availableModels, localBase, t, onRegenKey, 
           <button type="button" className={ROW_BUTTON_CLASS + ' aria-pressed:!text-blue-500 aria-pressed:!border-blue-400'} aria-pressed={modelView} onClick={() => setShowModel(true)}>{t('gateway.app.callModel')}</button>
           <code className="truncate">{modelView ? model : target}</code>
         </div>
+        {modelView && <ApiSkill origin={origin} target={model} kind="model" mode="sync" t={t}/>}
         {modelView ? <CallMethodBlock title={t('gateway.app.callModel')} path="POST /v1/chat/completions" curl={modelCurl} t={t} badge="sync" />
           : <AgentExamples origin={origin} harnessId={target} kind="app" hint={t('gw2.example.appHint')} t={t}/>}
         {!target && <p>{t('gateway.app.callAgentUnavailable')}</p>}
