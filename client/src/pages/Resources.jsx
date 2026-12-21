@@ -1,4 +1,5 @@
 import ApiSkill from '../components/ApiSkill';
+import tokenBankGuide from '../../electron/skills/tokenbank-api/SKILL.md?raw';
 import MemoryLibrary, { useMemoryCount } from '../components/MemoryLibrary';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -454,6 +455,14 @@ export default function Resources() {
   // keep-alive：切到其它页时本页仍挂载，全局快捷键只在本页可见时生效
   const pageActive = location.pathname === '/resources';
   const { t, lang } = useLang();
+  // MCP 按需提供的只读技能，仅合入展示列表，不写入本机扫描、投射或清理数据。
+  const guideSkill = useMemo(() => ({
+    type: 'skill', source: 'builtin', name: 'tokenbank-api',
+    description: lang === 'en'
+      ? 'Discover models, reuse assets and call agents through TokenBank.'
+      : '通过 TokenBank 查找模型、复用资产和调用智能体。',
+    tags: ['MCP', 'TokenBank', t('resources.source.builtin')],
+  }), [lang, t]);
   const mesh = useMeshDevices();
   const [installTo, setInstallTo] = useState(null);
   // 和设置页「同步账户密钥」同一个开关：开着这次才把技能 Key 装过去
@@ -2543,10 +2552,6 @@ export default function Resources() {
     && (!typeFilter || r.type === typeFilter)
     && matchPromptKind(r) && matchTag(r) && matchQuery(r),
   );
-  // 已纳管计数：跟随当前类型筛选，避免「智能体」Tab 显示全库数量
-  const managedCount = typeFilter
-    ? shownResources.filter(r => r.type === typeFilter).length
-    : shownResources.length;
   const discoveredCount = scanStats?.totalOnDisk ?? discovered.length;
   const showSkillTabs = !typeFilter || typeFilter === 'skill';
   const isMcp = typeFilter === 'mcp';
@@ -2631,22 +2636,14 @@ export default function Resources() {
       : text);
   }, [lang, t]);
 
-  // 「本机」Tab 计数：技能=磁盘总数;提示词/助手=该类型已纳管数;全部=非 skill 已纳管 + 磁盘 skill
-  const localCount = typeFilter === 'mcp'
-    ? mcpCount
-    : typeFilter === 'skill'
-      ? discoveredCount
-      : typeFilter
-        ? managedCount
-        : resources.filter(r => r.type !== 'skill').length + discoveredCount;
-
-  // 类型分段计数（资产库）：技能以本机扫描为准，扫描为空时回退已纳管 skill
+  // 内置技能加一。其余技能优先按本机扫描计数，扫描为空时回退已纳管技能。
   const typeCounts = useMemo(() => {
-    const skill = discovered.length > 0 ? discoveredCount : resources.filter(r => r.type === 'skill').length;
+    const skill = 1 + (discovered.length > 0 ? discoveredCount : resources.filter(r => r.type === 'skill').length);
     const prompt = shownResources.filter(r => r.type === 'prompt').length;
     const assistant = shownResources.filter(r => r.type === 'assistant').length;
     return { all: skill + prompt + assistant, skill, prompt, assistant, mcp: mcpCount || 0 };
   }, [discovered.length, discoveredCount, resources, shownResources, mcpCount]);
+  const localCount = typeCounts[typeFilter || 'all'] || 0;
 
   // 键盘：/ 聚焦搜索；资产库中 ↑↓ 切换选中行，Esc 关闭详情
   useEffect(() => {
@@ -2827,6 +2824,7 @@ export default function Resources() {
         }
       }
       if (!typeFilter || typeFilter === 'skill') {
+        if (!effectiveAppFilter) visit(guideSkill);
         for (const item of discovered) {
           if (effectiveAppFilter
             && !(item.agents || []).some(a => a.agentId === effectiveAppFilter)) continue;
@@ -2864,7 +2862,7 @@ export default function Resources() {
   }, [
     viewTab, typeFilter, promptKindFilter, effectiveAppFilter,
     resources, discovered, catalog, resourcesById, purposeAiMap,
-    recoPurposeRev, purposesOf,
+    recoPurposeRev, purposesOf, guideSkill,
   ]);
 
   // 用途筛选项已不存在时回退（含「其它」）
@@ -3231,7 +3229,9 @@ export default function Resources() {
             || (r.projections || []).some(p => p.agentId === effectiveAppFilter));
     const skillRows = skillBase.filter(matchLayer);
 
-    if (managedRows.length + skillRows.length === 0) {
+    const showGuide = showSkills && !effectiveAppFilter && !layerFilter
+      && matchTag(guideSkill) && matchQuery(guideSkill);
+    if (!showGuide && managedRows.length + skillRows.length === 0) {
       // 有本机 skill / 资源,但被来源应用筛选过滤空了
       if (showAppFilterBar && effectiveAppFilter && (discovered.length > 0 || resources.length > 0)) {
         return (
@@ -3302,9 +3302,12 @@ export default function Resources() {
         return n ? { ...row, key: `${row.key}#${n}` } : row;
       })
       .map(toLibraryItem);
+    if (showGuide) {
+      rows.unshift(toLibraryItem({ key: 'builtin:tokenbank-api', kind: 'guide', item: guideSkill }));
+    }
     // 同系列技能折叠成一组；搜索时全部展开
     const searching = !!debouncedQuery;
-    const blocks = groupBySeries(rows, (li) => (li.type === 'skill' ? seriesKeyOf(li.linked || li.item) : ''));
+    const blocks = groupBySeries(rows, (li) => (li.kind !== 'guide' && li.type === 'skill' ? seriesKeyOf(li.linked || li.item) : ''));
     const isOpen = (g) => searching || openSeries.has(g.key) || g.rows.some(r => r.key === selectedKey);
     const visibleRows = blocks.flatMap(b => (b.group ? (isOpen(b.group) ? b.group.rows : []) : [b.row]));
     visibleKeysRef.current = visibleRows.map(r => r.key);
@@ -3572,6 +3575,7 @@ export default function Resources() {
 
   /** 行的状态：有问题（管家体检或依赖缺失）> 有新版本 > 在用 > 没在用，带一句原因 */
   function rowState(li) {
+    if (li.kind === 'guide') return { kind: 'active', word: t('resources.source.builtin') };
     const f = (li.resourceId && assetFlags[li.resourceId]) || {};
     if (f.security === 'high') return { kind: 'issue', word: t('resources.state.issue'), why: t('resources.row.whyRisk'), act: 'look' };
     const needEnv = li.resourceId && envMissing[li.resourceId];
@@ -3665,7 +3669,11 @@ export default function Resources() {
                 className="truncate text-blue-600 dark:text-blue-400">· {rs.why}</button>
             : <span className="truncate text-zinc-500 dark:text-zinc-400">· {rs.why}</span>)}
         </div>
-        <div className="hidden md:block min-w-0 overflow-hidden">{renderAppNames(li.apps, li.type, li)}</div>
+        <div className="hidden md:block min-w-0 overflow-hidden">
+          {li.kind === 'guide'
+            ? <span className="text-xs text-zinc-500">{lang === 'en' ? 'Built-in MCP' : '内置 MCP'}</span>
+            : renderAppNames(li.apps, li.type, li)}
+        </div>
         <div className="hidden md:flex items-start gap-1.5 text-[11px] min-w-0">
           <span className={`mt-1 w-1.5 h-1.5 rounded-full shrink-0 ${stateDot}`} aria-hidden />
           <span className="min-w-0">
@@ -3694,7 +3702,12 @@ export default function Resources() {
               {rs.config ? t('resources.env.rowAct') : rs.kind === 'update' ? t('resources.row.seeUpdate') : t('resources.row.look')}
             </button>
           ) : null}
-          <AssetMoreMenu label={t('resources.moreActions')} items={libraryMenuItems(li)} />
+          {li.kind === 'guide' ? (
+            <button type="button" className="tb-press text-xs text-blue-600 dark:text-blue-400"
+              onClick={() => setSelectedKey(sel ? null : li.key)}>
+              {t(sel ? 'resources.collapse' : 'resources.row.look')}
+            </button>
+          ) : <AssetMoreMenu label={t('resources.moreActions')} items={libraryMenuItems(li)} />}
         </div>
       </li>
     );
@@ -3711,6 +3724,23 @@ export default function Resources() {
 
   /** 右侧详情面板（资产库） */
   function renderInspector(li) {
+    if (li.kind === 'guide') {
+      return (
+        <LibraryInspector
+          logo={<AssetLogo type="skill" name={li.name} />}
+          title={li.name}
+          chips={<span className="text-xs text-zinc-500">{t('resources.source.builtin')}</span>}
+          desc={li.desc}
+          closeLabel={t('resources.collapse')}
+          onClose={() => setSelectedKey(null)}
+        >
+          <ApiSkill general t={t} />
+          <InspectorSection title={t('resources.preview')}>
+            <InspectorPreview text={tokenBankGuide} />
+          </InspectorSection>
+        </LibraryInspector>
+      );
+    }
     const it = li.item;
     const visual = typeVisual(li.type);
     const previewSrc = li.kind === 'discovered' ? (li.linked || it) : it;
@@ -4105,7 +4135,6 @@ export default function Resources() {
         <header className="shrink-0 px-4 pt-4 pb-2">
           <h1 className="tb-page-title text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('resources.title')}</h1>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('resources.subtitle')}</p>
-          <ApiSkill general t={t} />
         </header>
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 flex">
           <div className="tb-soft-card rounded-2xl px-6 py-8 max-w-xl w-full m-auto text-center space-y-4">
@@ -4136,7 +4165,6 @@ export default function Resources() {
           <div className="min-w-0 basis-full md:basis-auto md:flex-1">
             <h1 className="tb-page-title text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{t('resources.title')}</h1>
             <p className="tb-page-title text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">{t('resources.subtitle')}</p>
-            <ApiSkill general t={t} />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {(() => {
