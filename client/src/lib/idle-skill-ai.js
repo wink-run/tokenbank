@@ -21,7 +21,7 @@ function yieldToUi() {
   });
 }
 
-/** 解析本地网关 base（与 resource-purpose 一致） */
+/** 解析本地网关 base */
 
 /** 读取个性化推荐缓存的用户画像（若有） */
 function loadPortraitFromStorage() {

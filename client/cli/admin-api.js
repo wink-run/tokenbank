@@ -1027,6 +1027,10 @@ async function handleRequest(req, res) {
     return json(res, 200, await ipcBridge.call('localConfig:get'));
   }
 
+  if (method === 'POST' && url === '/api/local-config/agent-key/regen') {
+    return json(res, 200, await ipcBridge.call('localConfig:regenAgentKey'));
+  }
+
   if (method === 'POST' && url === '/api/local-config/cloud-config') {
     const body = await parseBody(req, res);
     if (body === null) return;

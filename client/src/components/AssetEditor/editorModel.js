@@ -83,8 +83,8 @@ export function editorReducer(state, action) {
   }
 }
 
-/** 新建表单：按当前筛选预选类型、提示词子类和标签 */
-export function createForm({ presetType, pickType = false, typeFilter, promptKindFilter, tagFilter }) {
+/** 新建表单：按当前筛选预选类型和提示词子类 */
+export function createForm({ presetType, pickType = false, typeFilter, promptKindFilter }) {
   const type = EDITABLE_TYPES.includes(presetType)
     ? presetType
     : (EDITABLE_TYPES.includes(typeFilter) ? typeFilter : 'prompt');
@@ -94,8 +94,7 @@ export function createForm({ presetType, pickType = false, typeFilter, promptKin
     pickType,
     // 新建时若正筛「图片」提示词，默认归为图片类
     promptKind: typeFilter === 'prompt' && promptKindFilter === 'image' ? 'image' : 'text',
-    // 当前标签筛选项预填，便于归类
-    tagsText: tagFilter || '',
+    tagsText: '',
     metadata: {},
   };
 }

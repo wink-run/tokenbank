@@ -179,6 +179,82 @@ class ResourceManager {
     return { success: true, results: [], removed };
   }
 
+  /**
+   * 内置技能 tokenbank-skill：和其他技能一样入库，并默认投射到支持技能的应用。
+   * 用户自己的同名技能不覆盖。正文以安装包为准，磁盘或库里被改过会写回。
+   * 默认投射只做一次，之后用户撤下的应用不会被加回。
+   */
+  ensureBuiltinSkill() {
+    this.init();
+    const name = 'tokenbank-skill';
+    const content = fs.readFileSync(path.join(__dirname, 'skills', 'tokenbank-skill', 'SKILL.md'), 'utf8');
+    const bodyHash = this._hashContent(content);
+    let existing = this._findByTypeName('skill', name);
+    if (existing && existing.source !== 'builtin' && !existing.metadata?.builtin) return existing;
+
+    if (!existing) {
+      existing = this.saveResource({
+        type: 'skill',
+        name,
+        content,
+        source: 'builtin',
+        metadata: { builtin: true, builtinBodyHash: bodyHash },
+      }).resource;
+      this._markBuiltinSource(existing.id, name);
+      existing = this.getResource(existing.id);
+    } else {
+      const meta = existing.metadata || {};
+      // 内置技能以安装包里的正文为准。磁盘或库里被改过，也写回这一份。
+      if (existing.content !== content) {
+        existing = this.saveResource({
+          id: existing.id,
+          type: 'skill',
+          name,
+          content,
+          source: 'builtin',
+          metadata: { ...meta, builtin: true, builtinBodyHash: bodyHash },
+          writeBack: true,
+          builtinSync: true,
+        }).resource;
+      } else if (!meta.builtin || meta.builtinBodyHash !== bodyHash) {
+        const db = this._getDb();
+        db.prepare('UPDATE resources SET metadata = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify({ ...meta, builtin: true, builtinBodyHash: bodyHash }), Date.now(), existing.id);
+        existing = this.getResource(existing.id);
+      }
+      // 库里的正文没变，磁盘上的 SKILL.md 仍可能被改过
+      const authorityDir = resolveAuthorityDir(existing);
+      const skillMd = authorityDir ? path.join(authorityDir, 'SKILL.md') : '';
+      if (skillMd && fs.existsSync(skillMd) && fs.readFileSync(skillMd, 'utf8') !== content) {
+        this._writeSkillBodyBack(existing.id);
+      }
+      if (existing.source !== 'builtin') this._markBuiltinSource(existing.id, name);
+    }
+
+    const meta = existing.metadata || {};
+    if (!meta.autoProjectedBuiltin) {
+      const targets = listSkillProjectableAgentIds();
+      if (targets.length) {
+        try {
+          this.projectToAgents(existing.id, targets, 'global', { force: false });
+          const db = this._getDb();
+          const next = {
+            ...(this.getResource(existing.id).metadata || {}),
+            builtin: true,
+            autoProjectedBuiltin: true,
+            // 权威目录在 ~/.agents/skills，扫描时不要再按协议目录自动投一遍
+            autoProjectedFromAgentsHub: true,
+          };
+          db.prepare('UPDATE resources SET metadata = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(next), Date.now(), existing.id);
+        } catch (e) {
+          console.warn('[resource-manager] tokenbank-skill 默认投射失败:', e.message);
+        }
+      }
+    }
+    return this.getResource(existing.id);
+  }
+
   _parseJson(raw, fallback = {}) {
     if (!raw) return fallback;
     try { return JSON.parse(raw); } catch { return fallback; }
@@ -1206,6 +1282,14 @@ class ResourceManager {
     });
 
     const existing = db.prepare('SELECT * FROM resources WHERE id = ?').get(id);
+    // 内置技能只允许安装包同步时写入
+    if (existing && !data.builtinSync) {
+      const current = this._rowToResource(existing);
+      if (current?.type === 'skill' && (current.source === 'builtin' || current.metadata?.builtin
+        || String(current.source_url || '').startsWith('builtin:'))) {
+        throw new Error('内置技能不能修改');
+      }
+    }
     if (existing && data.create && !data.id) {
       const err = new Error(`同名资产已存在: ${name}`);
       err.code = 'name_taken';
@@ -1346,6 +1430,10 @@ class ResourceManager {
     this.init();
     const current = this.getResource(resourceId);
     if (!current) return { success: false, error: '资产不存在' };
+    if (current.type === 'skill' && (current.source === 'builtin' || current.metadata?.builtin
+      || String(current.source_url || '').startsWith('builtin:'))) {
+      return { success: false, error: '内置技能不能修改' };
+    }
     const got = this.getResourceVersion(versionId);
     if (!got.success) return got;
     const v = got.version;
@@ -2367,7 +2455,11 @@ class ResourceManager {
       scannedFrom: authorityPath,
       originAgents: group.agents.map(a => a.agentId),
     };
-    const source = `agent:${entry.agentId}`;
+    // 内置技能被扫描更新时仍保持 builtin，避免变成普通本机技能后可以卸载
+    const builtin = !!(existing && (existing.source === 'builtin' || existing.metadata?.builtin
+      || String(existing.source_url || '').startsWith('builtin:')));
+    const source = builtin ? 'builtin' : `agent:${entry.agentId}`;
+    if (builtin) metadata.builtin = true;
     // 不改写原始 Skill；展示名与入库名一律用 skill name
     const nextDisplayName = group.name;
     // 已有像样说明优先保留；空或 You are… 角色句则从扫描正文提炼
@@ -2377,10 +2469,12 @@ class ResourceManager {
       description: scannedDesc || existingDesc,
       name: group.name,
     });
-    const nextDescription = shouldReplaceDescription(existingDesc, refinedDesc)
+    const scannedDescription = shouldReplaceDescription(existingDesc, refinedDesc)
       ? refinedDesc
       : (existingDesc || refinedDesc || scannedDesc);
-    const nextContent = entry.content || '';
+    // 内置技能的简介和正文以安装包为准，扫描不把本机改动写回库
+    const nextDescription = builtin && existing ? existingDesc : scannedDescription;
+    const nextContent = builtin && existing ? (existing.content || '') : (entry.content || '');
 
     if (existing) {
       db.prepare(`

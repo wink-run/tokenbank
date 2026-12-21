@@ -177,6 +177,7 @@ const agent = {
   externalList: call0('agent:externalList'),
   externalPair: call0('agent:externalPair'),
   externalSet: (id, action, extra) => invoke('agent:externalSet', { id, action, ...(extra && typeof extra === 'object' ? extra : {}) }),
+  externalRemoveRemote: (params) => invoke('agent:externalRemoveRemote', params || {}),
   pickWorkingDir: (opts) => invoke('agent:pickWorkingDir', opts),
   pickFiles: (opts) => invoke('agent:pickFiles', opts),
   installCursorCli: call0('agent:installCursorCli'),

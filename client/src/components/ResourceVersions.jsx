@@ -8,7 +8,7 @@ const SHOW_FIRST = 5;
  * 恢复前的内容也会存成一个版本，所以恢复可以反悔。
  * version：资产当前的 updated_at，变了就重新拉列表（保存、恢复之后）。
  */
-export default function ResourceVersions({ resourceId, version, t, onRestored, onError }) {
+export default function ResourceVersions({ resourceId, version, t, onRestored, onError, readOnly = false }) {
   const [list, setList] = useState(null);
   const [open, setOpen] = useState(null); // 展开看正文的版本 id
   const [body, setBody] = useState({}); // id → 正文
@@ -73,7 +73,7 @@ export default function ResourceVersions({ resourceId, version, t, onRestored, o
                 <pre className="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-zinc-50 dark:bg-zinc-800/60 px-2 py-1.5 text-[10px] leading-relaxed text-zinc-600 dark:text-zinc-300 font-mono">
                   {body[v.id] == null ? t('resources.versions.loading') : (body[v.id] || t('resources.versions.empty'))}
                 </pre>
-                {confirm === v.id ? (
+                {readOnly ? null : confirm === v.id ? (
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-amber-800 dark:text-amber-200">
                     <span className="flex-1 min-w-0">{t('resources.versions.confirm')}</span>
                     <button type="button" onClick={() => setConfirm(null)} className="hover:underline">{t('resources.cancel')}</button>

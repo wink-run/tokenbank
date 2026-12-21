@@ -156,6 +156,7 @@ function registerResourceHandlers() {
   try {
     resourceManager.init();
     resourceManager.ensureBuiltinAssistants();
+    resourceManager.ensureBuiltinSkill();
   } catch (e) {
     console.warn('[IPC] ensureBuiltinAssistants on register:', e.message);
   }
@@ -238,6 +239,7 @@ function registerResourceHandlers() {
       resourceManager.init();
       // 列表时再尝试一次：用户新装 Agent 后可补上投射
       try { resourceManager.ensureBuiltinAssistants(); } catch { /* ignore */ }
+      try { resourceManager.ensureBuiltinSkill(); } catch (e) { console.warn('[IPC] ensureBuiltinSkill:', e.message); }
       return { success: true, resources: resourceManager.listResources(filters) };
     } catch (error) {
       console.error('[IPC] resource:listResources error:', error);
@@ -405,6 +407,7 @@ function registerResourceHandlers() {
   ipcMain.handle('resource:scanDiscovered', async (_event, filters = {}) => {
     try {
       resourceManager.init();
+      try { resourceManager.ensureBuiltinSkill(); } catch (e) { console.warn('[IPC] ensureBuiltinSkill:', e.message); }
       return { success: true, ...resourceManager.listDiscoveredSkills(filters) };
     } catch (error) {
       console.error('[IPC] resource:scanDiscovered error:', error);
@@ -415,7 +418,12 @@ function registerResourceHandlers() {
   ipcMain.handle('resource:syncDiscovered', async (_event, filters = {}) => {
     try {
       resourceManager.init();
-      return resourceManager.syncDiscoveredSkills(filters);
+      try { resourceManager.ensureBuiltinSkill(); } catch (e) { console.warn('[IPC] ensureBuiltinSkill:', e.message); }
+      const result = resourceManager.syncDiscoveredSkills(filters);
+      // 扫描可能读到被改过的 SKILL.md，再按安装包写回，并重新列出
+      try { resourceManager.ensureBuiltinSkill(); } catch (e) { console.warn('[IPC] ensureBuiltinSkill:', e.message); }
+      const listed = resourceManager.listDiscoveredSkills(filters);
+      return { ...result, items: listed.items, scanStats: listed.scanStats };
     } catch (error) {
       console.error('[IPC] resource:syncDiscovered error:', error);
       return { success: false, error: error.message };

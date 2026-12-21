@@ -9,7 +9,7 @@ export default {
   "handoff.path": "For reuse, save the file in your Codex project at",
   "handoff.prompt": "Integrate TokenBank into the existing backend using this tokenbank-skill skill and the selected target. Follow project conventions and add tests. If the intended feature is unspecified, ask about it first.",
   "handoff.invalid": "Check gateway address and target.",
-  "runtime.chain": "Service connections",
+  "runtime.chain": "Gateway management",
   "runtime.chainHint": "Gateway, devices and running tasks",
   "runtime.missing": "Routine no longer available",
   "runtime.agents": "Assistants",

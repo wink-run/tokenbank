@@ -1752,6 +1752,69 @@ function installResourceHere(payload) {
   return rm.installFromPeer(payload || {});
 }
 
+/** 本机移除一个外部智能体。对端经隧道叫过来时也走这里。 */
+function removeExternalHere(id) {
+  const agentId = String(id || '').trim();
+  if (!agentId) {
+    const e = new Error('缺少外部智能体');
+    e.status = 400;
+    throw e;
+  }
+  const removed = require('../external-agents').remove(agentId);
+  if (!removed) {
+    const e = new Error('没有这个外部智能体');
+    e.status = 404;
+    throw e;
+  }
+  return { success: true, removed: true };
+}
+
+/** 移除外部智能体：本机直接删；别的设备经隧道由那台自己移除。 */
+async function removeExternal(deviceId, agentId) {
+  const id = String(agentId || '').trim();
+  if (!id) {
+    const e = new Error('缺少外部智能体');
+    e.status = 400;
+    throw e;
+  }
+  const devId = String(deviceId || '');
+  if (!devId || devId === 'self' || (node && devId === node.deviceId)) {
+    const out = removeExternalHere(id);
+    if (node) await node.tick();
+    return out;
+  }
+  if (!node) {
+    const e = new Error('设备网络没有启动，只能移除本机的外部智能体');
+    e.status = 503;
+    throw e;
+  }
+  const target = node.directory.list().find((d) => !d.self && (String(d.device_id) === devId || deviceLabel(d) === devId));
+  if (!target) {
+    const e = new Error('没有这台设备');
+    e.status = 404;
+    throw e;
+  }
+  if (!target.online) {
+    const e = new Error(`${deviceLabel(target)} 离线，等它上线再移除`);
+    e.status = 409;
+    throw e;
+  }
+  const resp = await node.proxy(target.device_id, {
+    method: 'POST', path: '/v1/devices/self/externals/remove',
+    headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({ id })),
+  });
+  const text = (await tunnel.readAll(resp)).toString('utf8');
+  let obj = null;
+  try { obj = JSON.parse(text); } catch { /* 非 JSON */ }
+  if (resp.status >= 400) {
+    const e = new Error(obj?.error?.message || `${deviceLabel(target)} 没移除：HTTP ${resp.status}`);
+    e.status = resp.status;
+    throw e;
+  }
+  return { ...(obj || { success: true }), device: deviceLabel(target) };
+}
+
 /** 隧道转来的任务：metadata.workspace → 本机路径；都没给时用默认工作区 */
 // ── 本机设置（盘点页选中本机时：接活、开放模型、工作区） ─────────────────────
 // 只在本机改：路径不出本机，接口也不在隧道白名单里
@@ -2065,5 +2128,6 @@ module.exports = {
   isMeshKey, isMeshRequest, isHop, checkIncoming, mapWorkspace, prevOfflineError, pullFile, pullInputs, selfDeviceId,
   devicesView, extraModels, extraHarnesses, reconnectNow, resetMesh, cleanupDevices,
   routeChat, routeAgentCreate, routeAgentById, resolveWorkspace, setName, setSelfName, installResource, installResourceHere,
+  removeExternal, removeExternalHere,
   _internal: { sseRewriter, rewriteResponse, parseMeshTaskId, describeSelf, buildAddressBook, displayAddressBook, isDesktopApp },
 };

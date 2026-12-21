@@ -20,6 +20,8 @@ const ALLOWED = [
   ['PUT', /^\/v1\/devices\/self\/name$/],
   // 把自己的资产装到另一台设备：只收这一条，不能拿隧道当通用代理
   ['POST', /^\/v1\/devices\/self\/resources$/],
+  // 在那台设备上移除它接入的外部智能体
+  ['POST', /^\/v1\/devices\/self\/externals\/remove$/],
   // 个人设备之间传文件：凭登记的凭证拉（mesh/files.js）
   ['GET', /^\/v1\/mesh\/files\/[A-Za-z0-9_-]{8,64}$/],
 ];

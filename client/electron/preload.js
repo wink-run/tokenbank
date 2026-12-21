@@ -91,6 +91,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     externalList: () => ipcRenderer.invoke('agent:externalList'),
     externalPair: () => ipcRenderer.invoke('agent:externalPair'),
     externalSet: (id, action, extra) => ipcRenderer.invoke('agent:externalSet', { id, action, ...(extra && typeof extra === 'object' ? extra : {}) }),
+    externalRemoveRemote: (params) => ipcRenderer.invoke('agent:externalRemoveRemote', params || {}),
     pickWorkingDir: (opts) => ipcRenderer.invoke('agent:pickWorkingDir', opts),
     pickFiles: (opts) => ipcRenderer.invoke('agent:pickFiles', opts),
     // 兼容旧调用
@@ -459,6 +460,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     createKey:         (d) => ipcRenderer.invoke('localConfig:createKey', d),
     deleteKey:         (id) => ipcRenderer.invoke('localConfig:deleteKey', id),
     bindKey:           (d) => ipcRenderer.invoke('localConfig:bindKey', d),
+    regenAgentKey:     ()  => ipcRenderer.invoke('localConfig:regenAgentKey'),
     setCloudConfig:    (d) => ipcRenderer.invoke('localConfig:setCloudConfig', d),
     getBilling:      ()  => ipcRenderer.invoke('localConfig:getBilling', billingAuth()),
     setBilling:      (d) => ipcRenderer.invoke('localConfig:setBilling', { ...d, ...billingAuth() }),

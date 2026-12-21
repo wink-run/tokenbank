@@ -23,8 +23,8 @@ test('multi-turn preserves target and refers to the prior response', () => {
   assert.match(next, /"previous_response_id":"RESPONSE_ID"/);
   assert.ok([first,next].every(s => s.includes('assistant:news@mine') && s.includes('$TOKENBANK_KEY')));
 });
-test('app calls use the app key and escape shell quotes', () => {
-  const [cmd] = examples.agentExamples('http://localhost:11430','codex','sync',"What's new?",'',true);
-  assert.ok(cmd.includes('$TOKENBANK_APP_KEY'));
+test('app calls use the gateway key and escape shell quotes', () => {
+  const [cmd] = examples.agentExamples('http://localhost:11430','codex','sync',"What's new?");
+  assert.ok(cmd.includes('$TOKENBANK_KEY'));
   assert.ok(cmd.includes("What'\\''s new?"));
 });

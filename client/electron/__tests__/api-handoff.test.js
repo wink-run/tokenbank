@@ -28,11 +28,11 @@ test('external, route and community targets use supported modes only', () => {
   }
 });
 
-test('app and model use app key with distinct request contracts', () => {
+test('agent calls use the gateway key and model calls use the app key', () => {
   const model = config(build(skill,{...opts,kind:'model',target:'news-model'}));
   const app = config(build(skill,{...opts,kind:'app'}));
-  assert.equal(app.key_env,'TOKENBANK_APP_KEY');
-  assert.equal(model.key_env,app.key_env);
+  assert.equal(app.key_env,'TOKENBANK_KEY');
+  assert.equal(model.key_env,'TOKENBANK_APP_KEY');
   assert.equal(model.model,'news-model');
   assert.equal(model.endpoint,'/v1/chat/completions');
   assert.equal(model.mode,'sync');

@@ -1,12 +1,11 @@
-import React, { useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useDisplayPolling } from '../hooks/usePageActivity';
 import { useLang } from '../store/lang';
-import { getApps, getGateway } from '../api/adapter';
+import { getGateway, getLocalConfig } from '../api/adapter';
 import { resolveLocalGatewayBase } from '../api/gatewayModels';
 
 import { useAuth } from '../store/index';
-import ApiSkill from './ApiSkill';
 import { DevicesSection } from '../pages/TokenDashboard';
 
 function GatewayPill({ label, url, running, t, full = false }) {
@@ -102,8 +101,7 @@ export function GatewayHeader({ agent = false, extra = null }) {
       </div>
       {open && (
         <div ref={panel} className="tb-soft-card rounded-2xl scroll-mt-3">
-          <GatewayControls gateway={gateway} onNavigate={() => setOpen(false)} />
-          <div className="px-5 pb-3"><ApiSkill general t={t} /></div>
+          <GatewayControls gateway={gateway} />
           {user && <DevicesSection key={user.id} focus={focus} />}
           {extra}
         </div>
@@ -112,13 +110,13 @@ export function GatewayHeader({ agent = false, extra = null }) {
   );
 }
 
-function GatewayControls({ gateway, onNavigate }) {
+function GatewayControls({ gateway }) {
   const { t } = useLang();
-  const navigate = useNavigate();
   const { status, refresh, error } = gateway;
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
-  const [apps, setApps] = useState(null);
+  const [gatewayKey, setGatewayKey] = useState('');
+  const [copied, setCopied] = useState(false);
   const desktop = window.electronAPI?.gateway;
   async function change(action) {
     if (busy || (action === 'stop' && !window.confirm(t('service.confirmStop')))) return;
@@ -130,18 +128,37 @@ function GatewayControls({ gateway, onNavigate }) {
     } catch (e) { setFailure(e.message); }
     finally { await refresh(); setBusy(false); }
   }
-  function openApps(apiAppId) {
-    onNavigate();
-    navigate('/gateway', { state: { gatewayTab: 'apps', apiAppId } });
-  }
-  async function toggleKeys() {
-    if (apps) { setApps(null); return; }
+  // 所有智能体共用这一把网关 Key，打开面板时读出来
+  useEffect(() => {
+    let live = true;
+    Promise.resolve(getLocalConfig().get()).then(cfg => {
+      if (live) setGatewayKey(String(cfg?.agent_api_key || ''));
+    }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  async function copyGatewayKey() {
     try {
-      setFailure('');
-      const result = await getApps().list();
-      const rows = Array.isArray(result) ? result : result?.apps || [];
-      setApps(rows.filter(a => !a.draft && a.api_key).map(({ id, name }) => ({ id, name })));
-    } catch (e) { setFailure(e.message); }
+      await navigator.clipboard.writeText(gatewayKey);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setFailure(t('service.copyFailed'));
+    }
+  }
+  // 重置后旧 Key 立刻失效，界面换成新 Key
+  async function resetGatewayKey() {
+    if (busy || !window.confirm(t('gw2.api.regenConfirm'))) return;
+    setBusy(true);
+    setFailure('');
+    try {
+      const r = await getLocalConfig().regenAgentKey();
+      if (r?.ok && r.api_key) setGatewayKey(String(r.api_key));
+      else setFailure(r?.error || t('service.gatewayKeyResetFailed'));
+    } catch (e) {
+      setFailure(e.message || t('service.gatewayKeyResetFailed'));
+    } finally {
+      setBusy(false);
+    }
   }
   const base = resolveLocalGatewayBase(status?.port);
   return (
@@ -160,13 +177,19 @@ function GatewayControls({ gateway, onNavigate }) {
           <GatewayPill full label={t('service.agentApi')} url={base + '/agent'} running={status.running} t={t} />
         </div>}
       {(failure || error) && <p role="alert" className="text-xs text-amber-600">{failure || error}</p>}
-      <button type="button" aria-expanded={!!apps} className="text-xs text-blue-500" onClick={toggleKeys}>{t('service.keys')} {apps ? '▴' : '▾'}</button>
-      {apps && <div className="flex flex-wrap gap-2">
-        <p className="w-full text-xs text-zinc-500">{t('service.keysHint')}</p>
-        {apps.map(a => <button key={a.id} type="button" className={button}
-          onClick={() => openApps(a.id)}>{a.name || a.id} ↗</button>)}
-        <button type="button" className={button} onClick={() => openApps()}>{t('gw2.generic.title')} ↗</button>
-      </div>}
+      <div className="space-y-2">
+        <p className="m-0 text-xs font-medium text-zinc-700 dark:text-zinc-200">{t('gw2.agentKey')}</p>
+        <p className="m-0 text-xs text-zinc-500">{t('service.gatewayKeyHint')}</p>
+        <div className="flex items-center gap-2 min-w-0 text-xs">
+          <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-600 dark:text-zinc-300" title={gatewayKey}>{gatewayKey || '…'}</code>
+          {gatewayKey && <button type="button" className={button} onClick={copyGatewayKey}>
+            {copied ? t('gateway.common.copied') : t('gateway.common.copy')}
+          </button>}
+          {gatewayKey && <button type="button" className={button} disabled={busy} onClick={resetGatewayKey}>
+            {t('gateway.common.reset')}
+          </button>}
+        </div>
+      </div>
     </div>
   );
 }

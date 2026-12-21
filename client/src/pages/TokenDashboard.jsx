@@ -817,13 +817,20 @@ export function DevicesSection({ focus }) {
               </span>
             </form>
           )}
+          {/* 本机设置放在设备互联卡片里，默认展开 */}
+          <details open className="pt-2 border-t border-zinc-100 dark:border-white/[0.06] space-y-2">
+            <summary className="cursor-pointer m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t(isNativeApp() ? 'profile.connectedDevice' : 'profile.thisDeviceSettings')}</summary>
+            <SelfDeviceSettings reloadToken={tick} />
+          </details>
         </div>
       ) : null}
-      {/* 本机：设备网络、接活、开放模型、中转、工作区 */}
-      <details key={String(mesh.enabled)} open={!mesh.enabled} className="tb-soft-tile rounded-xl px-3 py-3 space-y-2">
-        <summary className="cursor-pointer m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t(isNativeApp() ? 'profile.connectedDevice' : 'profile.thisDeviceSettings')}</summary>
-        <SelfDeviceSettings reloadToken={tick} />
-      </details>
+      {/* 拓扑卡片里已经带了本机设置；没有拓扑时仍放在设备互联里，默认展开 */}
+      {!(!mesh.loading && !mesh.enabled) && devices && (devices.length > 0 || mesh.devices.length > 0 || mesh.addressBookDevices?.length) ? null : (
+        <details open className="tb-soft-tile rounded-xl px-3 py-3 space-y-2">
+          <summary className="cursor-pointer m-0 text-xs font-medium text-zinc-600 dark:text-zinc-300">{t(isNativeApp() ? 'profile.connectedDevice' : 'profile.thisDeviceSettings')}</summary>
+          <SelfDeviceSettings reloadToken={tick} />
+        </details>
+      )}
     </section>
   );
 }

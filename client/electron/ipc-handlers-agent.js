@@ -345,6 +345,16 @@ function registerAgentHandlers() {
       return { success: true, result: fn(String(id || '')) };
     } catch (error) { return { success: false, error: error.message }; }
   });
+  // 外部智能体接在其他设备上：转到那台设备移除
+  ipcMain.handle('agent:externalRemoveRemote', async (_event, { id, deviceIds } = {}) => {
+    try {
+      const glue = require('./mesh/glue');
+      const ids = [...new Set((deviceIds || []).map((x) => String(x || '').trim()).filter(Boolean))];
+      if (!ids.length) throw new Error('没有这台设备');
+      for (const deviceId of ids) await glue.removeExternal(deviceId, id);
+      return { success: true };
+    } catch (error) { return { success: false, error: error.message }; }
+  });
 
   // 智能体接口能调的：通用、专业、外部智能体和路由
   ipcMain.handle('agent:harnesses', async () => {

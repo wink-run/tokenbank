@@ -6,6 +6,7 @@ import { resolveBrandIcon } from '../lib/brandIcons';
 import KimiAvatar from './KimiAvatar';
 import { useLang } from '../store/lang';
 import { DeviceChip } from './DeviceChips';
+import { deviceLabel } from '../api/meshDevices';
 
 /** 未命中品牌时的文字回退 */
 const FALLBACK_ICON = {
@@ -351,8 +352,9 @@ export default function AgentTabBar({
           const remote = agent.mesh?.device || null;
           const remoteOff = !!remote && !remote.online;
           const remoteBlocked = !!remote && remote.online && !!agent.mesh?.why;
+          const selfDev = Array.isArray(meshDevices) ? meshDevices.find((d) => d.self) : null;
           const deviceTag = meshDevices && groupOf(agent) !== 'hired'
-            ? (remote || { label: '', self: true, online: true, device_id: 'self' })
+            ? (remote || { label: deviceLabel(selfDev), self: true, online: true, device_id: selfDev?.device_id || 'self' })
             : null;
           const dimmed = (missing && !cursorNeedCli) || cursorNeedLogin || remoteOff || remoteBlocked;
           const versionLabel = !missing && !cursorNeedLogin && !isCommunity && !isCustom && agent.version

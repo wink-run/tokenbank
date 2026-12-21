@@ -91,6 +91,19 @@ test('密钥、策略组、网关状态、统计', async () => {
   assert.ok(Array.isArray(stats.body.app_usage));
 });
 
+test('网关 Key 重置后换成新钥匙', async () => {
+  const before = String((await rpc('localConfig:get')).body.result.agent_api_key || '');
+  const regen = (await rpc('localConfig:regenAgentKey')).body.result;
+  assert.equal(regen.ok, true);
+  assert.match(regen.api_key, /^sk-local-/);
+  assert.notEqual(regen.api_key, before);
+  assert.equal((await rpc('localConfig:get')).body.result.agent_api_key, regen.api_key);
+  const rest = (await request('/api/local-config/agent-key/regen', { method: 'POST' })).body;
+  assert.equal(rest.ok, true);
+  assert.match(rest.api_key, /^sk-local-/);
+  assert.notEqual(rest.api_key, regen.api_key);
+});
+
 test('未开放的 channel 调不到', async () => {
   const r = await rpc('app:setHideDockIcon', true);
   assert.equal(r.status, 404);

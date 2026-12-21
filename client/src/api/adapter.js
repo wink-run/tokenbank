@@ -66,6 +66,7 @@ const electronAdapter = {
     createKey:         (d) => window.electronAPI.localConfig.createKey(d),
     deleteKey:         (id) => window.electronAPI.localConfig.deleteKey(id),
     bindKey:           (d) => window.electronAPI.localConfig.bindKey(d),
+    regenAgentKey:     ()  => window.electronAPI.localConfig.regenAgentKey(),
     setCloudConfig:    (d) => window.electronAPI.localConfig.setCloudConfig(d),
   },
   config: {
@@ -116,6 +117,7 @@ const httpAdapter = {
       const { id, ...rest } = d || {};
       return adminFetch(`/api/local-config/keys/${id}/bind`, { method: 'POST', body: JSON.stringify(rest) });
     }),
+    regenAgentKey:     ()        => rpc('localConfig:regenAgentKey', [], () => adminFetch('/api/local-config/agent-key/regen', { method: 'POST' })),
     setCloudConfig:    (d)       => rpc('localConfig:setCloudConfig', [d || {}], () => adminFetch('/api/local-config/cloud-config', { method: 'POST', body: JSON.stringify(d) })),
   },
   config: {

@@ -3,9 +3,10 @@ export function callModes(kind) {
     ...(['app', 'pro'].includes(kind) ? ['follow'] : []), 'async'];
 }
 
-export function agentExamples(origin, harness, mode, input, follow, appKey = false) {
+export function agentExamples(origin, harness, mode, input, follow) {
   const url = origin + '/v1/agent/responses';
-  const auth = '-H "Authorization: Bearer $' + (appKey ? 'TOKENBANK_APP_KEY' : 'TOKENBANK_KEY') + '"';
+  // 通用智能体和其他智能体一样，调用都用网关 Key
+  const auth = '-H "Authorization: Bearer $TOKENBANK_KEY"';
   const join = [' ', String.fromCharCode(92), '\n  '].join('');
   const post = (text, options) => {
     const data = JSON.stringify({ input: text, ...options, metadata: { harness_id: harness } });

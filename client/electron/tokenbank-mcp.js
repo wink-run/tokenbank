@@ -35,17 +35,12 @@ async function rpc(msg, server) {
     case 'ping':
       return reply({});
     case 'resources/list':
-      return reply({ resources: canRead() ? [tools.GUIDE] : [] });
+      // 技能和其他资产一样走 tb_list_resources，不单独挂一份内置资源
+      return reply({ resources: [] });
     case 'resources/templates/list':
       return reply({ resourceTemplates: [] });
-    case 'resources/read': {
-      // A client URI is never used as a filesystem path.
-      if (!canRead() || ![tools.GUIDE.uri, 'tokenbank://skills/tokenbank-api/SKILL.md'].includes(msg.params?.uri)) return fail(-32002, 'Resource not found');
-      let text;
-      try { text = tools.readGuide(); } catch { return fail(-32002, 'Resource unavailable'); }
-      try { server.onCall?.('resources/read'); } catch { /* 只是记录 */ }
-      return reply({ contents: [{ uri: msg.params.uri, mimeType: tools.GUIDE.mimeType, text }] });
-    }
+    case 'resources/read':
+      return fail(-32002, 'Resource not found');
     case 'tools/list':
       try { return reply({ tools: await server.list() }); } catch (e) { return fail(-32000, e.message); }
     case 'tools/call': {

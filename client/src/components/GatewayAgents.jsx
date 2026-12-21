@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
-import ApiSkill from './ApiSkill';
 import ResultDraft from './ResultDraft';
 import { agentExamples, callModes } from '../lib/agent-examples';
 import { parseAssistantEditorContent } from '../lib/assistant-nl-create';
@@ -34,9 +33,9 @@ const SHELL = 'tb-table-shell rounded-xl overflow-hidden';
 const ROW = 'tb-table-row flex flex-col gap-1.5 px-3 py-3 md:grid md:items-center md:gap-x-2 md:px-2.5';
 const HEAD = 'tb-table-head hidden md:grid md:items-center md:gap-x-2 px-2.5 py-2.5';
 // 专业 / 外部同一套列：智能体 | 状态 | 今天 | 各自一列 | 操作。切换时表头不跳动
-const AGENT_GRID = 'md:grid-cols-[minmax(0,1.4fr)_5rem_minmax(5rem,1fr)_7rem_10rem]';
+const AGENT_GRID = 'md:grid-cols-[minmax(0,1.4fr)_5rem_minmax(5rem,1fr)_7rem_11rem]';
 // 我有多台设备时，「状态」后面多一列「所在设备」
-const AGENT_GRID_DEV = 'md:grid-cols-[minmax(0,1.4fr)_4rem_minmax(4rem,.8fr)_minmax(4rem,.8fr)_8rem_9rem]';
+const AGENT_GRID_DEV = 'md:grid-cols-[minmax(0,1.4fr)_4rem_minmax(4rem,.8fr)_minmax(4rem,.8fr)_8rem_11rem]';
 
 // 和网关页应用列表同一套：一行应用对应到它能跑的命令行智能体，用来和别的设备对齐
 const HARNESS_IDS = new Set(['claude-code', 'codex', 'cursor', 'kimi-code', 'pi']);
@@ -220,25 +219,16 @@ function gatewayBase(port) {
   } catch { return `http://127.0.0.1:${port || 11430}`; }
 }
 
-/** 某一行怎么从接口调用：在它下面展开。调用一律用网关 Key。hint 只写当前这个 tab 的写法。 */
-export function ApiToggle({ open, onClick, t }) {
-  return <button type="button" aria-expanded={open} onClick={onClick}
-    className={BTN + ' shrink-0 aria-expanded:!border-blue-400 aria-expanded:!text-blue-500'}>
-    {t(open ? 'gw2.pro.apiClose' : 'gw2.pro.api')}
-  </button>;
-}
-
 export function AgentExamples({ origin, harnessId, kind, hint, t }) {
   const [mode, setMode] = useState(kind === 'external' ? 'async' : ['app', 'pro'].includes(kind) ? 'stream' : 'sync');
-  const steps = agentExamples(origin, harnessId, mode, t('gw2.example.input'), t('gw2.example.followup'), kind === 'app');
+  const steps = agentExamples(origin, harnessId, mode, t('gw2.example.input'), t('gw2.example.followup'));
   return <div className="space-y-2 min-w-0">
     <div className="flex flex-wrap items-center gap-1.5">
       {callModes(kind).map(id => <button type="button" key={id} className={BTN + ' aria-pressed:!text-blue-500 aria-pressed:!border-blue-400'}
         aria-pressed={mode === id} onClick={() => setMode(id)}>{t('gw2.example.' + id)}</button>)}
     </div>
     <p className="text-xs text-zinc-500">{t('gw2.example.' + mode + 'Hint')}</p>
-    <ApiSkill origin={origin} target={harnessId} kind={kind} mode={mode} t={t}/>
-    <p className="text-xs break-all">{t('gw2.example.env', { key: kind === 'app' ? 'TOKENBANK_APP_KEY' : 'TOKENBANK_KEY' })}</p>
+    <p className="text-xs break-all">{t('gw2.example.env', { key: 'TOKENBANK_KEY' })}</p>
     {steps.map((curl, i) => <div key={i} className="rounded-xl border border-zinc-200 dark:border-zinc-700 overflow-hidden">
       <div className="flex flex-wrap justify-between items-center gap-2 px-3 py-2 bg-zinc-100 dark:bg-zinc-800">
         <code>{i && mode === 'async' ? 'GET /v1/agent/responses/{id}' : 'POST /v1/agent/responses'}</code>
@@ -271,6 +261,13 @@ export function AgentApiInline({ harnessId, note, hint, kind = 'pro', t }) {
           <span className="text-zinc-500 w-16 shrink-0">{t('gw2.agentKey')}</span>
           <code title={key} className={`flex-1 ${chip}`}>{key || '…'}</code>
           {key && <CopyText text={key} t={t} small />}
+          {key && (
+            <button type="button" className="text-xs px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-amber-400 hover:text-amber-600 transition-colors shrink-0" onClick={async () => {
+              if (!window.confirm(t('gw2.api.regenConfirm'))) return;
+              const r = await getLocalConfig().regenAgentKey().catch(() => null);
+              if (r?.ok && r.api_key) setKey(String(r.api_key));
+            }}>{t('gateway.common.reset')}</button>
+          )}
         </div>
         <div className="flex items-center gap-2 shrink-0 max-w-[46%]">
           <span className="text-zinc-500 shrink-0">harness_id</span>
@@ -297,8 +294,8 @@ function TodayCell({ st, onOpen, t }) {
   const text = st.tasks
     ? `${t('gw2.tasks', { n: st.tasks, ok: st.ok || 0 })}${st.remote ? t('gw2.tasksRemote', { n: st.remote }) : ''}`
     : t('gw2.noTasks');
-  const cls = 'text-xs tabular-nums whitespace-nowrap';
-  if (!st.tasks) return <span className={`${cls} text-zinc-600 dark:text-zinc-300`}>{text}</span>;
+  const cls = 'block max-w-full truncate text-xs tabular-nums';
+  if (!st.tasks) return <span className={`${cls} text-zinc-600 dark:text-zinc-300`} title={text}>{text}</span>;
   return (
     <button type="button" title={t('gw2.tasksOpen')}
       className={`${cls} text-left text-zinc-600 dark:text-zinc-300 rounded px-1 -mx-1 hover:bg-zinc-500/[0.06] dark:hover:bg-white/[0.06] cursor-pointer`}
@@ -382,13 +379,13 @@ function TaskSection({ n, title, hint, children }) {
   );
 }
 
-/** 今天的任务弹窗：先概览和列表，点明细再看输入输出 */
-function TodayTaskList({ activeOnly = false, agentId, target = agentId, returnTab, name, onClose, t }) {
+/** 今天的任务弹窗：先概览和列表，点明细再看输入输出。initialDays 用来打开更长的时间范围。 */
+function TodayTaskList({ activeOnly = false, agentId, target = agentId, returnTab, name, onClose, t, initialDays }) {
   const navigate = useNavigate();
   const [tasks, setTasks] = useState(null);
   const [err, setErr] = useState('');
   const [openId, setOpenId] = useState('');
-  const [days, setDays] = useState(activeOnly ? 0 : 1);
+  const [days, setDays] = useState(initialDays ?? (activeOnly ? 0 : 1));
   useEffect(() => {
     let live = true;
     setOpenId('');
@@ -498,7 +495,7 @@ function TodayTaskList({ activeOnly = false, agentId, target = agentId, returnTa
                           <span className="text-zinc-600 dark:text-zinc-300 tabular-nums">{durationOf(task)}</span>
                           <span className="text-right">
                             <button type="button" onClick={() => setOpenId(open ? '' : task.id)}
-                              className="text-xs px-2 py-0.5 rounded bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-400">
+                              className="text-xs px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300">
                               {t('gw2.task.detail')}
                             </button>
                           </span>
@@ -796,6 +793,18 @@ export function ProfessionalAgents() {
       right: Math.max(8, window.innerWidth - rect.right),
     }));
   };
+  // 只在其他设备上的专业智能体：使用菜单里放 API 接入和去游乐场
+  const openRemoteTryMenu = (e, meshKey, playId, online) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setTryMenu((prev) => (prev?.id === meshKey ? null : {
+      id: meshKey,
+      playId,
+      remote: true,
+      online,
+      top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 120)),
+      right: Math.max(8, window.innerWidth - rect.right),
+    }));
+  };
   const pasteOnApp = async (menu, app) => {
     const text = buildInvokeText(
       { type: 'assistant', name: menu.name, display_name: menu.name },
@@ -817,6 +826,37 @@ export function ProfessionalAgents() {
     const r = await agentApi().setAssistantRuntime?.(a.resourceId, runtimeAgentId);
     if (!r?.success) setRuntimeErr(r?.error || t('gw2.pro.runtimeFailed'));
     setReload(v => v + 1);
+  };
+  // 从专业智能体列表拿掉：撤掉投射，模板仍留在资产里
+  const removePro = async (a) => {
+    if (!a.resourceId) return;
+    if (!window.confirm(t('gw2.pro.removeConfirm', { name: a.name }))) return;
+    setRuntimeErr('');
+    try {
+      const listed = await window.electronAPI.resource.listResources({ type: 'assistant' });
+      const resource = (listed?.resources || []).find((r) => r.id === a.resourceId);
+      const projs = resource?.projections || [];
+      if (!projs.length) {
+        setRuntimeErr(t('gw2.pro.removeFailed'));
+        return;
+      }
+      for (const p of projs) {
+        const res = await window.electronAPI.resource.unproject({
+          resourceId: a.resourceId,
+          agentId: p.agentId,
+          ...(p.id ? { projectionId: p.id } : {}),
+        });
+        if (!res?.success) {
+          setRuntimeErr(res?.error || t('gw2.pro.removeFailed'));
+          return;
+        }
+      }
+      if (apiFor === a.id) setApiFor('');
+      setReload((v) => v + 1);
+      window.dispatchEvent(new Event('tb:agent-list-changed'));
+    } catch (e) {
+      setRuntimeErr(e?.message || t('gw2.pro.removeFailed'));
+    }
   };
   const rows = useMemo(() => {
     const list = agents.filter(a => a.type === 'assistant' && !a.guardian && a.id !== 'assistant:tb-guardian');
@@ -938,11 +978,9 @@ export function ProfessionalAgents() {
                             {t('gw2.pro.fix')}
                           </button>
                         ) : (
-                          <>
-                            <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === a.id} onClick={(e) => openTryMenu(e, a)}>{t('gw2.pro.try')}</button>
-                            <ApiToggle t={t} open={apiFor === a.id} onClick={() => setApiFor(apiFor === a.id ? '' : a.id)} />
-                          </>
+                          <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === a.id} onClick={(e) => openTryMenu(e, a)}>{t('gw2.pro.try')}</button>
                         )}
+                        <button type="button" className={BTN_DANGER} onClick={() => removePro(a)}>{t('gateway.common.delete')}</button>
                       </span>
                     </div>
                     {apiFor === a.id && <AgentApiInline harnessId={a.id} note={t('gw2.proApi.runsOn', { name: a.name, app: appName(a.runtimeAgentId) })} hint={t('gw2.api.hintPro')} t={t} />}
@@ -962,8 +1000,8 @@ export function ProfessionalAgents() {
                       <span className="min-w-0" onClick={e => e.stopPropagation()}><TodayCell st={stats[ra.id] || {}} onOpen={() => setTasksFor({ id: ra.id, name: ra.name, target })} t={t} /></span>
                       <span className={META}>{t('mesh.routeOnDevice')}</span>
                       <span className="flex flex-wrap gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
-                        <button type="button" className={BTN} disabled={!anyOnline} onClick={() => navigate('/debug', { state: { agentId: target } })}>{t('gw2.pro.tryPlay')}</button>
-                  <ApiToggle t={t} open={apiFor === meshKey} onClick={() => setApiFor(apiFor === meshKey ? '' : meshKey)} />
+                        <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === meshKey}
+                          onClick={(e) => openRemoteTryMenu(e, meshKey, target, anyOnline)}>{t('gw2.pro.try')}</button>
                       </span>
                     </div>
                     {apiFor === meshKey && <AgentApiInline harnessId={target} note={t('gw2.proApi.runsOn', { name: ra.name, app: appName(ra.app) })} hint={t('gw2.api.hintPro')} t={t} />}
@@ -983,22 +1021,35 @@ export function ProfessionalAgents() {
           className="fixed z-50 min-w-[11rem] max-w-[16rem] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 shadow-lg py-1 text-xs"
           style={{ top: tryMenu.top, right: tryMenu.right, maxHeight: Math.max(80, window.innerHeight - tryMenu.top - 8), overflowY: 'auto' }}
         >
+          {/* API 接入合进使用菜单，行上不再单独放按钮 */}
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
-            onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id, newSession: true } }); }}>
-            {t('reliability.newTask')}
+            onClick={() => { const id = tryMenu.id; setTryMenu(null); setApiFor(apiFor === id ? '' : id); }}>
+            {t(apiFor === tryMenu.id ? 'gw2.pro.apiClose' : 'gw2.pro.api')}
           </button>
-          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target }, returnTab: 'pro' } }); }}>{t('loops.createFromAgent')}</button>
-          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id, resumeSession: true } }); }}>{t('reliability.continueTask')}</button>
-          <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
-            onClick={() => { setTryMenu(null); navigate('/resources', { state: { resourceType: 'assistant', selectKey: 'r-' + tryMenu.resourceId } }); }}>
-            {t('gw2.pro.edit')}
-          </button>
-          {(tryMenu.apps && tryMenu.apps.length ? tryMenu.apps : [{ id: '', name: '' }]).map((app) => (
-            <button key={app.id || 'app'} type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700 truncate"
-              onClick={() => pasteOnApp(tryMenu, app.name)}>
-              {t('gw2.pro.tryPaste', { app: app.name || t('gw2.pro.tryApp') })}
+          {tryMenu.remote ? (
+            <button type="button" disabled={!tryMenu.online} className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-40"
+              onClick={() => { const playId = tryMenu.playId; setTryMenu(null); navigate('/debug', { state: { agentId: playId } }); }}>
+              {t('gw2.pro.tryPlay')}
             </button>
-          ))}
+          ) : (
+            <>
+              {/* 新任务、继续上次会话都进游乐场，菜单里只留一个入口 */}
+              <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
+                onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id } }); }}>
+                {t('gw2.pro.tryPlay')}
+              </button>
+              <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
+                onClick={() => { setTryMenu(null); navigate('/resources', { state: { resourceType: 'assistant', selectKey: 'r-' + tryMenu.resourceId } }); }}>
+                {t('gw2.pro.edit')}
+              </button>
+              {(tryMenu.apps && tryMenu.apps.length ? tryMenu.apps : [{ id: '', name: '' }]).map((app) => (
+                <button key={app.id || 'app'} type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700 truncate"
+                  onClick={() => pasteOnApp(tryMenu, app.name)}>
+                  {t('gw2.pro.tryPaste', { app: app.name || t('gw2.pro.tryApp') })}
+                </button>
+              ))}
+            </>
+          )}
         </div>
       )}
       {tasksFor && <TodayTaskList activeOnly={tasksFor.activeOnly} returnTab="pro" target={tasksFor.target} agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
@@ -1049,7 +1100,7 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoop
   useEffect(() => {
     if (!onGateway) return undefined;
     const api = agentApi();
-    Promise.all([
+    const pull = () => Promise.all([
       Promise.resolve(api.listAgents?.()).catch(() => null),
       Promise.resolve(api.listBlocked?.()).catch(() => null),
       Promise.resolve(api.externalList?.()).catch(() => null),
@@ -1060,17 +1111,21 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoop
       const ext = ex?.agents || [];
       setLocal({ pro: [...pros], broken: blockedIds.size, ext: ext.map(a => a.id), pending: ext.filter(a => a.status === 'pending').length });
     });
-    return undefined;
+    pull();
+    window.addEventListener('tb:agent-list-changed', pull);
+    return () => window.removeEventListener('tb:agent-list-changed', pull);
   }, [tab, onGateway]);
   useEffect(() => {
     if (!onGateway) return undefined;
     let alive = true;
     // 标签上的数字跟默认列表一致：最近用过的，不是整个市场
-    Promise.resolve(agentApi().listRecentCommunity?.()).then((r) => {
+    const pull = () => Promise.resolve(agentApi().listRecentCommunity?.()).then((r) => {
       if (!alive) return;
       setCommunityN((r?.agents || []).length);
     }).catch(() => {});
-    return () => { alive = false; };
+    pull();
+    window.addEventListener('tb:community-focus', pull);
+    return () => { alive = false; window.removeEventListener('tb:community-focus', pull); };
   }, [tab, onGateway]);
   useEffect(() => {
     if (!onGateway) return undefined;
@@ -1299,6 +1354,7 @@ export function ExternalAgents() {
   const [open, setOpen] = useState(false);
   const [stats, setStats] = useState({});
   const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
   const [apiFor, setApiFor] = useState('');
   const [tasksFor, setTasksFor] = useState(null);
   const [tryMenu, setTryMenu] = useState(null);
@@ -1321,7 +1377,20 @@ export function ExternalAgents() {
     const rect = e.currentTarget.getBoundingClientRect();
     setTryMenu((prev) => (prev?.id === a.id ? null : {
       id: a.id,
-      top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 150)),
+      active: a.status === 'active',
+      top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 180)),
+      right: Math.max(8, window.innerWidth - rect.right),
+    }));
+  };
+  // 只在其他设备上的外部智能体：使用菜单里放 API 接入和去游乐场
+  const openRemoteTryMenu = (e, meshKey, playId, online) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setTryMenu((prev) => (prev?.id === meshKey ? null : {
+      id: meshKey,
+      playId,
+      remote: true,
+      online,
+      top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 120)),
       right: Math.max(8, window.innerWidth - rect.right),
     }));
   };
@@ -1344,6 +1413,33 @@ export function ExternalAgents() {
     if (action === 'remove' && !window.confirm(t('gw2.ext.removeConfirm'))) return;
     setBusy(id + action);
     try { await agentApi().externalSet?.(id, action); } finally { setBusy(''); load(); }
+  };
+  // 接在其他设备上的：到那台设备上移除，名单等设备描述更新后再刷
+  const removeRemote = async (ra) => {
+    if (!window.confirm(t('gw2.ext.removeConfirm'))) return;
+    setBusy(ra.id + 'remove');
+    setErr('');
+    try {
+      const r = await agentApi().externalRemoveRemote?.({ id: ra.id, deviceIds: ra.devices.map((d) => d.device_id) });
+      if (r && r.success === false) {
+        const raw = String(r.error || '');
+        // 对端还是旧版本时，隧道会拒掉新路径
+        if (/path not allowed over device mesh/i.test(raw)) {
+          const device = ra.devices.map((d) => d.label).filter(Boolean).join('、') || t('mesh.otherDevices');
+          throw new Error(t('gw2.ext.removeNeedUpdate', { device }));
+        }
+        throw new Error(raw || t('gw2.ext.removeFailed'));
+      }
+      await mesh.refresh?.();
+      // 对端描述大约几秒才报到本机，再拉一次
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await mesh.refresh?.();
+      window.dispatchEvent(new Event('tb:agent-list-changed'));
+    } catch (e) {
+      setErr(e?.message || t('gw2.ext.removeFailed'));
+    } finally {
+      setBusy('');
+    }
   };
   const newCode = async () => {
     const r = await agentApi().externalPair?.();
@@ -1424,6 +1520,7 @@ export function ExternalAgents() {
           <button type="button" className={BTN_PRIMARY} onClick={() => setApiFor(a.id)}>{t('gw2.ext.whWantedGo')}</button>
         </div>
       ))}
+      {err && <p className="m-0 mb-2 text-xs text-red-600 dark:text-red-400" role="alert">{err}</p>}
       {rows.length === 0 && remoteExternals.length === 0 ? (
         <div className="py-6 text-center text-xs text-zinc-400">{t('gw2.ext.empty')}</div>
       ) : (
@@ -1486,10 +1583,7 @@ export function ExternalAgents() {
                     </>
                   ) : (
                     <>
-                      {a.status === 'active' && (
-                        <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === a.id} onClick={(e) => openTryMenu(e, a)}>{t('gw2.pro.try')}</button>
-                      )}
-                      <ApiToggle t={t} open={apiFor === a.id} onClick={() => setApiFor(apiFor === a.id ? '' : a.id)} />
+                      <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === a.id} onClick={(e) => openTryMenu(e, a)}>{t('gw2.pro.try')}</button>
                       {a.status === 'disabled'
                         ? <button type="button" className={BTN} disabled={!!busy} onClick={() => act(a.id, 'enable')}>{t('gw2.ext.enable')}</button>
                         : <button type="button" className={BTN} disabled={!!busy} onClick={() => act(a.id, 'disable')}>{t('gw2.ext.disable')}</button>}
@@ -1515,11 +1609,23 @@ export function ExternalAgents() {
                 <NameCell name={ra.name} meta={t('mesh.otherDevices')} />
                 <span className="min-w-0">{anyOnline ? <Status tone="ok">{t('mesh.statusRemote')}</Status> : <Status tone="off">{t('mesh.statusOffline')}</Status>}</span>
                 <span className="min-w-0"><DeviceChips inspect devices={ra.devices} /></span>
-                <span className={META}>—</span>
+                {/* 任务在那台设备上跑，点开后用明细看输入和输出 */}
+                <span className="min-w-0 overflow-hidden" onClick={e => e.stopPropagation()}>
+                  {stats[ra.id]?.tasks ? (
+                    <TodayCell st={stats[ra.id]} onOpen={() => setTasksFor({ id: ra.id, name: ra.name, target })} t={t} />
+                  ) : (
+                    <button type="button" title={t('mesh.remoteTasksTitle')}
+                      className="text-xs text-zinc-600 dark:text-zinc-300 rounded px-1 -mx-1 hover:bg-zinc-500/[0.06] dark:hover:bg-white/[0.06]"
+                      onClick={() => setTasksFor({ id: ra.id, name: ra.name, target, days: 30 })}>
+                      {t('mesh.remoteTasks')}
+                    </button>
+                  )}
+                </span>
                 <span className={META}>{t('mesh.routeOnDevice')}</span>
                 <span className="flex flex-wrap gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={e => e.stopPropagation()}>
-                  <button type="button" className={BTN} disabled={!anyOnline} onClick={() => navigate('/debug', { state: { agentId: target } })}>{t('gw2.pro.tryPlay')}</button>
-                  <ApiToggle t={t} open={apiFor === meshKey} onClick={() => setApiFor(apiFor === meshKey ? '' : meshKey)} />
+                  <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === meshKey}
+                    onClick={(e) => openRemoteTryMenu(e, meshKey, target, anyOnline)}>{t('gw2.pro.try')}</button>
+                  <button type="button" className={BTN_DANGER} disabled={!!busy || !anyOnline} onClick={() => removeRemote(ra)}>{t('gw2.ext.remove')}</button>
                 </span>
               </div>
               {apiFor === meshKey && <AgentApiInline harnessId={target} note={t('gw2.api.extNote', { name: ra.name })} kind="external" hint={t('gw2.api.hintExt')} t={t} />}
@@ -1534,15 +1640,18 @@ export function ExternalAgents() {
           className="fixed z-50 min-w-[11rem] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 shadow-lg py-1 text-xs"
           style={{ top: tryMenu.top, right: tryMenu.right, maxHeight: Math.max(80, window.innerHeight - tryMenu.top - 8), overflowY: 'auto' }}
         >
+          {/* API 接入合进使用菜单，行上不再单独放按钮 */}
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
-            onClick={() => { setTryMenu(null); navigate('/debug', { state: { agentId: tryMenu.id } }); }}>
+            onClick={() => { const id = tryMenu.id; setTryMenu(null); setApiFor(apiFor === id ? '' : id); }}>
+            {t(apiFor === tryMenu.id ? 'gw2.pro.apiClose' : 'gw2.pro.api')}
+          </button>
+          <button type="button" disabled={(tryMenu.remote && !tryMenu.online) || tryMenu.active === false} className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-40"
+            onClick={() => { const playId = tryMenu.playId || tryMenu.id; setTryMenu(null); navigate('/debug', { state: { agentId: playId } }); }}>
             {t('gw2.pro.tryPlay')}
           </button>
-          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700" onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target }, returnTab: 'ext' } }); }}>{t('loops.createFromAgent')}</button>
-
         </div>
       )}
-      {tasksFor && <TodayTaskList returnTab="ext" target={tasksFor.target} agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}
+      {tasksFor && <TodayTaskList activeOnly={tasksFor.activeOnly} returnTab="ext" target={tasksFor.target} agentId={tasksFor.id} name={tasksFor.name} initialDays={tasksFor.days} onClose={() => setTasksFor(null)} t={t} />}
     </section>
   );
 }
@@ -1683,12 +1792,13 @@ export function CommunityAgents() {
     };
   }, [tryMenu]);
 
-  const openTryMenu = (e, harness, name) => {
+  const openTryMenu = (e, harness, name, offline) => {
     const rect = e.currentTarget.getBoundingClientRect();
     setTryMenu((prev) => (prev?.id === harness ? null : {
       id: harness,
       name,
-      top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 160)),
+      offline: !!offline,
+      top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 190)),
       right: Math.max(8, window.innerWidth - rect.right),
     }));
   };
@@ -1712,6 +1822,21 @@ export function CommunityAgents() {
       return;
     }
     navigate('/debug', { state: { agentId } });
+  };
+
+  // 从最近用过里拿掉；之后再用会重新出现
+  const removeRecent = async (a, name) => {
+    if (!window.confirm(t('gw2.community.removeConfirm', { name }))) return;
+    setErr('');
+    try {
+      const r = await agentApi().forgetCommunity?.(a.id);
+      if (r && r.success === false) throw new Error(r.error || t('gateway.common.deleteFailed'));
+      if (apiFor === communityHarness(a)) setApiFor('');
+      await load();
+      window.dispatchEvent(new Event('tb:community-focus'));
+    } catch (e) {
+      setErr(e?.message || t('gateway.common.deleteFailed'));
+    }
   };
 
   const q = query.trim().toLowerCase();
@@ -1806,10 +1931,13 @@ export function CommunityAgents() {
                     {rateLabel ? ` · ${rateLabel}` : ''}
                   </span>
                   <span className="flex flex-wrap gap-2 md:justify-end [&>*]:flex-1 md:[&>*]:flex-none" onClick={(e) => e.stopPropagation()}>
-                    <button type="button" data-try-menu className={BTN} disabled={offline} aria-expanded={tryMenu?.id === harness} onClick={(e) => openTryMenu(e, harness, name)}>
+                    <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === harness} onClick={(e) => openTryMenu(e, harness, name, offline)}>
                       {t('gw2.pro.try')}
                     </button>
-                    <ApiToggle t={t} open={apiFor === harness} onClick={() => setApiFor(apiFor === harness ? '' : harness)} />
+                    {/* 最近用过的可以移出名单；市场里的名片不是自己的，不放删除 */}
+                    {!market && (
+                      <button type="button" className={BTN_DANGER} onClick={() => removeRecent(a, name)}>{t('gateway.common.delete')}</button>
+                    )}
                   </span>
                 </div>
                 {apiFor === harness && (
@@ -1831,18 +1959,18 @@ export function CommunityAgents() {
           className="fixed z-50 min-w-[11rem] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 shadow-lg py-1 text-xs"
           style={{ top: tryMenu.top, right: tryMenu.right }}
         >
+          {/* API 接入合进使用菜单，行上不再单独放按钮 */}
           <button type="button" className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700"
+            onClick={() => { const id = tryMenu.id; setTryMenu(null); setApiFor(apiFor === id ? '' : id); }}>
+            {t(apiFor === tryMenu.id ? 'gw2.pro.apiClose' : 'gw2.pro.api')}
+          </button>
+          <button type="button" disabled={!!tryMenu.offline} className="block w-full text-left px-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-40"
             onClick={() => {
               const a = rows.find((x) => communityHarness(x) === tryMenu.id);
               if (a) openPlayground(a);
             }}>
             {t('gw2.pro.tryPlay')}
           </button>
-          <button type="button" className="block w-full text-left px-3 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-700"
-            onClick={() => { const target = tryMenu.id; setTryMenu(null); navigate('/loops', { state: { createLoop: { target }, returnTab: 'community' } }); }}>
-            {t('loops.createFromAgent')}
-          </button>
-
         </div>
       )}
       {tasksFor && <TodayTaskList returnTab="community" target={tasksFor.target} agentId={tasksFor.id} name={tasksFor.name} onClose={() => setTasksFor(null)} t={t} />}

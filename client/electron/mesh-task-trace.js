@@ -98,6 +98,11 @@ function getTrace(taskId) {
   if (!task) return { error: 'not_found', notFound: true, steps: [] };
   const device = deviceOf(task);
   const steps = [{ kind: 'user', label: '任务', text: String(task.prompt || ''), ts: Number(task.created_at) || null }];
+  // 外部智能体经常只把结果送回来，步骤表是空的。Trace 里仍要能看到它的回复。
+  if (!rows.length) {
+    const text = String(parseJson(task.result, {}).summary || parseJson(task.result, {}).output || '').trim();
+    if (text) steps.push({ kind: 'assistant', label: 'AI', text, ts: Number(task.completed_at) || null });
+  }
   const toolCount = {};
   for (const s of rows) {
     const ts = Number(s.created_at) || null;

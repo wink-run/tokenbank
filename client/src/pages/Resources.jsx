@@ -1,5 +1,3 @@
-import ApiSkill from '../components/ApiSkill';
-import tokenBankGuide from '../../electron/skills/tokenbank-skill/SKILL.md?raw';
 import MemoryLibrary, { useMemoryCount } from '../components/MemoryLibrary';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -36,15 +34,6 @@ import {
 } from '../components/ResourceAssetCard';
 import { useLang } from '../store/lang';
 import { getSyncServerBase } from '../config';
-import {
-  PURPOSE_SLUGS,
-  aggregateTagsWithAi,
-  classifySkillsPurposeWithAi,
-  inferPurposeHeuristic,
-  loadAiPurposeMap,
-  resolvePurposes,
-  tagToPurpose,
-} from '../lib/resource-purpose';
 import {
   analyzeIdleSkillsWithAi,
   hasStoredPortrait,
@@ -106,9 +95,6 @@ function saveIdleDays(days) {
 
 // `.agents` / 自定义扫描等是公共 skill 目录，不是可筛选的 Agent 应用
 const NON_AGENT_APP_IDS = new Set(['agents-hub', 'tokenbank', 'custom', 'aweskill']);
-/** 未落入任何一级用途的筛选项 */
-const PURPOSE_OTHER = 'other';
-
 function isAgentAppId(agentId) {
   return !!agentId && !NON_AGENT_APP_IDS.has(agentId);
 }
@@ -455,14 +441,6 @@ export default function Resources() {
   // keep-alive：切到其它页时本页仍挂载，全局快捷键只在本页可见时生效
   const pageActive = location.pathname === '/resources';
   const { t, lang } = useLang();
-  // MCP 按需提供的只读技能，仅合入展示列表，不写入本机扫描、投射或清理数据。
-  const guideSkill = useMemo(() => ({
-    type: 'skill', source: 'builtin', name: 'tokenbank-skill',
-    description: lang === 'en'
-      ? 'Discover models, reuse assets and call agents through TokenBank.'
-      : '通过 TokenBank 查找模型、复用资产和调用智能体。',
-    tags: ['MCP', 'TokenBank', t('resources.source.builtin')],
-  }), [lang, t]);
   const mesh = useMeshDevices();
   const [installTo, setInstallTo] = useState(null);
   // 和设置页「同步账户密钥」同一个开关：开着这次才把技能 Key 装过去
@@ -538,8 +516,6 @@ export default function Resources() {
   const [skillInstallOpen, setSkillInstallOpen] = useState(false);
   /** 提示词子筛选：'' | 'text' | 'image' */
   const [promptKindFilter, setPromptKindFilter] = useState('');
-  /** 用途筛选（空 = 全部；值为 purpose slug） */
-  const [tagFilter, setTagFilter] = useState('');
   /** Hit-or-Exit 分层：'' | active | pending | dormant | cold | shelf */
   // 智能功能前置条件：模型（网关 model:auto）+ 应用（看护执行引擎的运行应用）
   const ai = useAiReadiness();
@@ -568,20 +544,11 @@ export default function Resources() {
     } catch { /* ignore */ }
     return '';
   });
-  /** AI / 静态聚合后的 tag→用途 映射 */
-  const [purposeAiMap, setPurposeAiMap] = useState(loadAiPurposeMap);
-  const purposeAiMapRef = useRef(purposeAiMap);
-  purposeAiMapRef.current = purposeAiMap;
-  /** 个性化推荐结果变更时递增，刷新用途芯片 */
-  const [recoPurposeRev, setRecoPurposeRev] = useState(0);
   const [customScanDirs, setCustomScanDirs] = useState(readScanCustomDirs);
   const [defaultScanRoots, setDefaultScanRoots] = useState([]);
   const [scanning, setScanning] = useState(false);
-  // 用 ref 做重入守卫，避免 scanning/autoTagging 进 runScan deps → 重建 loadAll → 误触发「搜索中」
+  // 用 ref 做重入守卫，避免 scanning 进 runScan deps → 重建 loadAll → 误触发「搜索中」
   const scanningRef = useRef(false);
-  const autoTaggingRef = useRef(false);
-  /** 扫描后自动打标进行中（禁用再次扫描） */
-  const [autoTagging, setAutoTagging] = useState(false);
   const [scanExpanded, setScanExpanded] = useState(false);
   const [showMissingRoots, setShowMissingRoots] = useState(false);
   const [lastScan, setLastScan] = useState(null);
@@ -715,125 +682,11 @@ export default function Resources() {
     } catch { /* ignore */ }
   }, [scanFilters]);
 
-  /** 扫描后 AI 打标；有未打标时才跑模型。返回是否实际进入打标 */
-  const aiTagInflightRef = useRef(false);
-  const aiTagAbortRef = useRef(null);
-  const aiTagCancelledRef = useRef(false);
-  /** 取消自动打标并立刻恢复可扫描状态（避免卡死） */
-  const cancelAutoTagging = useCallback(() => {
-    aiTagCancelledRef.current = true;
-    try { aiTagAbortRef.current?.abort(); } catch { /* ignore */ }
-    aiTagInflightRef.current = false;
-    autoTaggingRef.current = false;
-    scanningRef.current = false;
-    setAutoTagging(false);
-    setScanning(false);
-    setMsg(t('resources.autoTaggingCancelled'));
-  }, [t]);
-
-  const silentAiTagAfterScan = useCallback(async (discoveredItems, aiMap = {}, { onTagging, signal } = {}) => {
-    if (!window.electronAPI?.resource?.listResources) return false;
-    if (aiTagInflightRef.current) return false;
-    aiTagInflightRef.current = true;
-    const aborted = () => !!signal?.aborted;
-    try {
-      if (aborted()) return false;
-      const resRes = await window.electronAPI.resource.listResources({ type: 'skill' });
-      if (aborted()) return false;
-      const managedList = resRes.success ? (resRes.resources || []) : [];
-      if (!managedList.length) return false;
-      const byId = new Map(managedList.map((r) => [r.id, r]));
-      // 仅未归入任何用途的技能；已打标的一律跳过（不先整表 setResources，避免列表闪空）
-      const targets = (discoveredItems || []).filter((item) => {
-        if (!item.resourceId) return false;
-        const managed = byId.get(item.resourceId);
-        if (!managed) return false;
-        return resolvePurposes(managed, aiMap).length === 0;
-      });
-      if (!targets.length) return false;
-
-      // 确有未打标项：通知 UI 进入「自动打标中」
-      if (typeof onTagging === 'function') onTagging();
-      if (aborted()) return false;
-
-      const mapped = await classifySkillsPurposeWithAi(targets.map((item) => {
-        const managed = byId.get(item.resourceId);
-        return {
-          id: item.resourceId,
-          name: item.name || managed?.name || '',
-          description: item.description || managed?.description || '',
-        };
-      }), { signal });
-      if (aborted()) return false;
-
-      // AI 返回后再拉一次，跳过本轮已被其它路径打上用途的项
-      try {
-        const again = await window.electronAPI.resource.listResources({ type: 'skill' });
-        if (again?.success) {
-          for (const r of again.resources || []) byId.set(r.id, r);
-        }
-      } catch { /* ignore */ }
-
-      const taggedIds = new Set();
-      for (const item of targets) {
-        if (aborted()) break;
-        const existing = byId.get(item.resourceId);
-        if (!existing) continue;
-        // 落库前再确认一次，避免并发/同步后已打标被覆盖
-        if (resolvePurposes(existing, aiMap).length > 0) continue;
-        // AI 结果优先；缺失时用名称/简介启发式，避免残留「其它」
-        const purpose = PURPOSE_SLUGS.includes(mapped[item.resourceId])
-          ? mapped[item.resourceId]
-          : inferPurposeHeuristic(
-            item.name || existing.name || '',
-            item.description || existing.description || '',
-          );
-        const kept = resourceTags(existing).filter((tag) => {
-          if (PURPOSE_SLUGS.includes(tag)) return false;
-          return !tagToPurpose(tag, aiMap);
-        });
-        try {
-          const saveRes = await window.electronAPI.resource.saveResource({
-            id: existing.id,
-            type: 'skill',
-            name: existing.name,
-            display_name: existing.display_name || existing.name,
-            description: existing.description || item.description || '',
-            content: existing.content || item.content || '',
-            metadata: { ...(existing.metadata || {}), tags: [...kept, purpose] },
-          });
-          if (!saveRes.success || !saveRes.resource) continue;
-          byId.set(saveRes.resource.id, saveRes.resource);
-          taggedIds.add(saveRes.resource.id);
-        } catch { /* 单条失败继续 */ }
-      }
-      if (aborted() || !taggedIds.size) return true;
-      setDiscovered((prev) => prev.map((item) => {
-        const r = item.resourceId ? byId.get(item.resourceId) : null;
-        if (!r || !taggedIds.has(r.id)) return item;
-        return {
-          ...item,
-          metadata: r.metadata || {},
-          description: r.description || item.description,
-        };
-      }));
-      // 只局部合并已打标项，避免整表替换导致短暂空白
-      setResources((prev) => prev.map((r) => (taggedIds.has(r.id) ? (byId.get(r.id) || r) : r)));
-      return true;
-    } catch (e) {
-      if (e?.name === 'AbortError') return false;
-      // 打标失败不阻断扫描结果
-      return false;
-    } finally {
-      aiTagInflightRef.current = false;
-    }
-  }, []);
-
   // announce=false：首屏自动扫描不弹「扫描完成」提示（仅手动扫描时告知结果）
-  const runScan = useCallback(async ({ silent = false, autoTag = !silent, announce = true } = {}) => {
+  const runScan = useCallback(async ({ silent = false, announce = true } = {}) => {
     if (!window.electronAPI?.resource) return;
-    // 自动打标未结束时禁止再次手动扫描（读 ref，勿依赖 scanning state 以免重建 loadAll）
-    if (!silent && (scanningRef.current || autoTaggingRef.current || aiTagInflightRef.current)) return;
+    // 扫描进行中禁止再次手动扫描（读 ref，勿依赖 scanning state 以免重建 loadAll）
+    if (!silent && scanningRef.current) return;
     if (!silent) {
       scanningRef.current = true;
       setScanning(true);
@@ -870,28 +723,6 @@ export default function Resources() {
           });
           setMsg(scanHint);
         }
-        // 仅手动扫描才自动打标；首屏/静默刷新绝不进入，避免 loading 卡死空白与重复打标
-        if (autoTag && !silent) {
-          // 扫描 UI 先结束，列表可交互；打标单独占 autoTagging
-          scanningRef.current = false;
-          setScanning(false);
-          const ac = new AbortController();
-          aiTagCancelledRef.current = false;
-          aiTagAbortRef.current = ac;
-          try {
-            await silentAiTagAfterScan(nextDiscovered, purposeAiMapRef.current, {
-              signal: ac.signal,
-              onTagging: () => {
-                if (aiTagCancelledRef.current) return;
-                autoTaggingRef.current = true;
-                setAutoTagging(true);
-                setMsg(t('resources.autoTagging'));
-              },
-            });
-          } finally {
-            if (aiTagAbortRef.current === ac) aiTagAbortRef.current = null;
-          }
-        }
       } else if (!silent) {
         setError(scanRes.error || t('resources.scanFailed'));
       }
@@ -902,17 +733,12 @@ export default function Resources() {
       if (!silent) setError(e.message);
     } finally {
       if (!silent) {
-        const cancelled = aiTagCancelledRef.current;
-        autoTaggingRef.current = false;
         scanningRef.current = false;
-        setAutoTagging(false);
         setScanning(false);
-        // 取消时保留「已取消」提示；正常结束恢复扫描摘要
-        if (!cancelled && scanHint) setMsg(scanHint);
-        aiTagCancelledRef.current = false;
+        if (scanHint) setMsg(scanHint);
       }
     }
-  }, [scanFilters, refreshDefaultScanRoots, silentAiTagAfterScan, t]);
+  }, [scanFilters, refreshDefaultScanRoots, t]);
 
   // 看护资产体检的小标签（质量 / 安全 / 重复 / 新版本），按资产 id 索引
   const [assetFlags, setAssetFlags] = useState({});
@@ -945,8 +771,8 @@ export default function Resources() {
   }, []);
 
   const loadAll = useCallback(async ({ silent = false } = {}) => {
-    // 先扫描即纳管（入库），再读取 resources；打标不跟首屏走，避免整页空白
-    await runScan({ silent, autoTag: false, announce: false });
+    // 先扫描即纳管（入库），再读取 resources
+    await runScan({ silent, announce: false });
     await loadBase({ silent });
     loadAssetFlags();
   }, [loadBase, runScan, loadAssetFlags]);
@@ -1129,7 +955,7 @@ export default function Resources() {
     // 网关里还没有模板时点「一句话生成」：直接打开智能体的一句话生成
     if (wantCreate === 'assistant') {
       changeViewTab('managed');
-      openEditor(createForm({ presetType: 'assistant', typeFilter, promptKindFilter, tagFilter }));
+      openEditor(createForm({ presetType: 'assistant', typeFilter, promptKindFilter }));
     }
     navigate(location.pathname, { replace: true, state: null });
   }, [location.state]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1647,7 +1473,6 @@ export default function Resources() {
         managed: true,
         resourceId: resource.id,
         projections,
-        // 打标后同步 metadata，用途芯片可立刻更新
         metadata: resource.metadata || {},
         authorityPath: resource.authorityPath || resource.metadata?.authorityPath || null,
         type: 'skill',
@@ -1850,11 +1675,7 @@ export default function Resources() {
     setIdleAiMeta({ source: '', error: '' });
     setIdleAiProgress({ done: 0, total: (items || []).length, batch: 0, batches: 0 });
     try {
-      // 附上用途标签，供模型从「习惯/画像/质量」综合判断
-      const enriched = (items || []).map((it) => ({
-        ...it,
-        purposes: purposesOf(it),
-      }));
+      const enriched = items || [];
       const { map, source, error, skippedHeuristic } = await analyzeIdleSkillsWithAi(enriched, {
         days,
         lang: lang === 'en' ? 'en' : 'zh',
@@ -2429,10 +2250,14 @@ export default function Resources() {
       openMcpCreate();
       return;
     }
-    openEditor(createForm({ presetType, pickType, typeFilter, promptKindFilter, tagFilter }));
+    openEditor(createForm({ presetType, pickType, typeFilter, promptKindFilter }));
   }
 
   function openEditEditor(resource) {
+    if (isBuiltinResource(resource)) {
+      setError(t('resources.builtinSkillLocked'));
+      return;
+    }
     openEditor(editForm(resource));
   }
 
@@ -2508,30 +2333,6 @@ export default function Resources() {
     return promptKindOf(r) === promptKindFilter;
   };
 
-  /** 资源用途列表（含发现项从已纳管补 tags） */
-  const purposesOf = useCallback((item, managedLookup) => {
-    let probe = item;
-    if (managedLookup && !(resourceTags(item).length || item?.metadata?.category)) {
-      if (item?.resourceId && managedLookup.get(item.resourceId)) {
-        probe = managedLookup.get(item.resourceId);
-      } else if (item?.name) {
-        const byName = [...managedLookup.values()].find(
-          r => r.name === item.name && r.type === (item.type || 'skill'),
-        );
-        if (byName) probe = byName;
-      }
-    }
-    return resolvePurposes(probe, purposeAiMap);
-  }, [purposeAiMap]);
-
-  /** 用途匹配（other = 未归入任一一级用途） */
-  const matchTag = (item, managedLookup) => {
-    if (!tagFilter) return true;
-    const ps = purposesOf(item, managedLookup);
-    if (tagFilter === PURPOSE_OTHER) return ps.length === 0;
-    return ps.includes(tagFilter);
-  };
-
   /** 名称/描述/标签本地搜索（不再靠后端 query 重扫） */
   const matchQuery = useCallback((item) => {
     const q = String(debouncedQuery || '').trim().toLowerCase();
@@ -2550,7 +2351,7 @@ export default function Resources() {
   const filteredCatalog = catalog.filter(r =>
     !isBuiltinResource(r)
     && (!typeFilter || r.type === typeFilter)
-    && matchPromptKind(r) && matchTag(r) && matchQuery(r),
+    && matchPromptKind(r) && matchQuery(r),
   );
   const discoveredCount = scanStats?.totalOnDisk ?? discovered.length;
   const showSkillTabs = !typeFilter || typeFilter === 'skill';
@@ -2636,9 +2437,9 @@ export default function Resources() {
       : text);
   }, [lang, t]);
 
-  // 内置技能加一。其余技能优先按本机扫描计数，扫描为空时回退已纳管技能。
+  // 技能优先按本机扫描计数，扫描为空时回退已纳管技能。
   const typeCounts = useMemo(() => {
-    const skill = 1 + (discovered.length > 0 ? discoveredCount : resources.filter(r => r.type === 'skill').length);
+    const skill = discovered.length > 0 ? discoveredCount : resources.filter(r => r.type === 'skill').length;
     const prompt = shownResources.filter(r => r.type === 'prompt').length;
     const assistant = shownResources.filter(r => r.type === 'assistant').length;
     return { all: skill + prompt + assistant, skill, prompt, assistant, mcp: mcpCount || 0 };
@@ -2787,143 +2588,13 @@ export default function Resources() {
 
   const filteredDiscovered = discovered
     .filter(item => !effectiveAppFilter || (item.agents || []).some(a => a.agentId === effectiveAppFilter))
-    .filter(item => matchTag(item, resourcesById))
     .filter(item => matchQuery(item));
-
-  /**
-   * 用途芯片：只展示「当前 Tab + 类型 + 应用筛选」下至少有一张卡片的用途。
-   * 不计入 tagFilter 本身，否则选中后其它芯片会全部消失。
-   * 同时统计各用途数量（一项可归入多个用途）与「全部」可见项总数。
-   */
-  const { availableTags, purposeCounts, purposeTotal, purposeOther } = useMemo(() => {
-    const counts = Object.fromEntries(PURPOSE_SLUGS.map(s => [s, 0]));
-    let total = 0;
-    let other = 0;
-
-    const visit = (item, managedLookup) => {
-      total += 1;
-      const ps = purposesOf(item, managedLookup).filter(p => counts[p] != null);
-      if (!ps.length) {
-        other += 1;
-        return;
-      }
-      for (const p of ps) counts[p] += 1;
-    };
-
-    if (viewTab === 'managed') {
-      // 与 renderLocalList 可见行对齐（不含用途筛选）
-      if (!typeFilter || typeFilter !== 'skill') {
-        const managedItems = typeFilter
-          ? resources.filter(r => r.type === typeFilter)
-          : resources.filter(r => r.type !== 'skill');
-        for (const r of managedItems) {
-          if (r.type === 'prompt' && !matchPromptKind(r)) continue;
-          if (effectiveAppFilter
-            && !(r.projections || []).some(p => p.agentId === effectiveAppFilter)) continue;
-          visit(r);
-        }
-      }
-      if (!typeFilter || typeFilter === 'skill') {
-        visit(guideSkill);
-        for (const item of discovered) {
-          if (effectiveAppFilter
-            && !(item.agents || []).some(a => a.agentId === effectiveAppFilter)) continue;
-          visit(item, resourcesById);
-        }
-      }
-    } else {
-      // 推荐 Tab：个性化缓存 + 下方社区目录
-      try {
-        const rt = typeFilter === 'prompt' || typeFilter === 'assistant' ? typeFilter : 'skill';
-        const raw = localStorage.getItem(`tokenbank.resources.recommend.last.${rt}`);
-        const doc = raw ? JSON.parse(raw) : null;
-        for (const rec of (doc?.items || [])) {
-          total += 1;
-          const cat = String(rec?.category || '').trim();
-          if (!cat) { other += 1; continue; }
-          const purpose = PURPOSE_SLUGS.includes(cat) ? cat : tagToPurpose(cat, purposeAiMap);
-          if (!purpose || counts[purpose] == null) { other += 1; continue; }
-          counts[purpose] += 1;
-        }
-      } catch { /* ignore */ }
-      for (const r of catalog) {
-        if (typeFilter && r.type && r.type !== typeFilter) continue;
-        if (!matchPromptKind(r)) continue;
-        visit(r);
-      }
-    }
-
-    return {
-      availableTags: PURPOSE_SLUGS.filter(s => counts[s] > 0),
-      purposeCounts: counts,
-      purposeTotal: total,
-      purposeOther: other,
-    };
-  }, [
-    viewTab, typeFilter, promptKindFilter, effectiveAppFilter,
-    resources, discovered, catalog, resourcesById, purposeAiMap,
-    recoPurposeRev, purposesOf, guideSkill,
-  ]);
-
-  // 用途筛选项已不存在时回退（含「其它」）
-  useEffect(() => {
-    if (!tagFilter) return;
-    if (tagFilter === PURPOSE_OTHER) {
-      if (purposeOther <= 0) setTagFilter('');
-      return;
-    }
-    if (availableTags.length && !availableTags.includes(tagFilter)) {
-      setTagFilter('');
-    }
-  }, [tagFilter, availableTags, purposeOther]);
-
-  // 未知原始标签 → 调本地网关 AI 归入用途（有缓存，失败静默）
-  useEffect(() => {
-    const raw = new Set();
-    const collect = (item) => {
-      if (typeFilter && item.type && item.type !== typeFilter) return;
-      for (const t of resourceTags(item)) raw.add(t);
-      if (item?.metadata?.category) raw.add(item.metadata.category);
-    };
-    catalog.forEach(collect);
-    resources.forEach(collect);
-    discovered.forEach(collect);
-    const unknown = [...raw].filter(t => !tagToPurpose(t, purposeAiMap));
-    if (!unknown.length) return undefined;
-    let cancelled = false;
-    aggregateTagsWithAi(unknown, purposeAiMap).then((next) => {
-      if (cancelled) return;
-      const grew = unknown.some((t) => {
-        const k = String(t || '').trim().toLowerCase().replace(/[_\s]+/g, '-');
-        return next[k] && next[k] !== purposeAiMap[k];
-      });
-      if (grew) setPurposeAiMap(next);
-    });
-    return () => { cancelled = true; };
-  }, [catalog, resources, discovered, typeFilter]); // eslint-disable-line react-hooks/exhaustive-deps -- 仅资源变化时尝试 AI 归类
 
   // Skill / Prompt / 智能体均可按主公（Cursor 等）筛选投射目标
   const showAppFilterBar = !typeFilter
     || typeFilter === 'skill'
     || typeFilter === 'prompt'
     || typeFilter === 'assistant';
-
-  /** 用途筛选条：零散 tag 已聚合成 SkillHub 一级用途 */
-  function purposeLabel(slug) {
-    if (slug === PURPOSE_OTHER) return t('resources.tagFilterOther');
-    const key = `resources.reco.cat.${slug}`;
-    const v = t(key);
-    return v === key ? slug : v;
-  }
-
-  /** 用途芯片：玻璃底 + 选中亮片，去掉蓝边网页感 */
-  function purposeChipClass(active, size = 'md') {
-    const pad = size === 'sm' ? 'text-[10px] px-2 py-0.5 rounded-md' : 'text-[11px] px-2.5 py-1 rounded-lg';
-    const round = size === 'sm' ? '!rounded-md' : '!rounded-lg';
-    return active
-      ? `tb-press tb-soft-bubble ${pad} text-zinc-900 dark:text-zinc-100 font-medium`
-      : `tb-press tb-soft-tile ${pad} ${round} text-zinc-600 dark:text-zinc-400`;
-  }
 
   /** 用量徽标：行自身优先，Skill 扫描行回退已纳管资源 */
   function renderUseCountBadge(item) {
@@ -3208,7 +2879,6 @@ export default function Resources() {
       : (typeFilter ? resourcesInType : shownResources.filter(r => r.type !== 'skill')))
       .filter(r => {
         if (r.type === 'prompt' && !matchPromptKind(r)) return false;
-        if (!matchTag(r)) return false;
         if (!matchQuery(r)) return false;
         if (!matchLayer(r)) return false;
         if (!effectiveAppFilter) return true;
@@ -3224,14 +2894,12 @@ export default function Resources() {
         ? filteredDiscovered
         : resources
           .filter(r => r.type === 'skill')
-          .filter(r => matchTag(r) && matchQuery(r))
+          .filter(r => matchQuery(r))
           .filter(r => !effectiveAppFilter
             || (r.projections || []).some(p => p.agentId === effectiveAppFilter));
     const skillRows = skillBase.filter(matchLayer);
 
-    const showGuide = showSkills && !layerFilter
-      && matchTag(guideSkill) && matchQuery(guideSkill);
-    if (!showGuide && managedRows.length + skillRows.length === 0) {
+    if (managedRows.length + skillRows.length === 0) {
       // 有本机 skill / 资源,但被来源应用筛选过滤空了
       if (showAppFilterBar && effectiveAppFilter && (discovered.length > 0 || resources.length > 0)) {
         return (
@@ -3240,18 +2908,6 @@ export default function Resources() {
               <p className="text-xs text-zinc-400">{t('resources.emptyDiscoveredFiltered')}</p>
               <button type="button" onClick={() => changeAppFilter('')} className="text-xs text-blue-600 hover:underline">
                 {t('resources.clearAppFilter')}
-              </button>
-            </div>
-          </div>
-        );
-      }
-      if (tagFilter && (discovered.length > 0 || resources.length > 0)) {
-        return (
-          <div className="space-y-3">
-            <div className="text-center py-10 space-y-2">
-              <p className="text-xs text-zinc-400">{t('resources.emptyTagFiltered')}</p>
-              <button type="button" onClick={() => setTagFilter('')} className="text-xs text-blue-600 hover:underline">
-                {t('resources.clearTagFilter')}
               </button>
             </div>
           </div>
@@ -3302,12 +2958,9 @@ export default function Resources() {
         return n ? { ...row, key: `${row.key}#${n}` } : row;
       })
       .map(toLibraryItem);
-    if (showGuide) {
-      rows.unshift(toLibraryItem({ key: 'builtin:tokenbank-skill', kind: 'guide', item: guideSkill }));
-    }
     // 同系列技能折叠成一组；搜索时全部展开
     const searching = !!debouncedQuery;
-    const blocks = groupBySeries(rows, (li) => (li.kind !== 'guide' && li.type === 'skill' ? seriesKeyOf(li.linked || li.item) : ''));
+    const blocks = groupBySeries(rows, (li) => (li.type === 'skill' ? seriesKeyOf(li.linked || li.item) : ''));
     const isOpen = (g) => searching || openSeries.has(g.key) || g.rows.some(r => r.key === selectedKey);
     const visibleRows = blocks.flatMap(b => (b.group ? (isOpen(b.group) ? b.group.rows : []) : [b.row]));
     visibleKeysRef.current = visibleRows.map(r => r.key);
@@ -3378,9 +3031,8 @@ export default function Resources() {
       life: classifyLifecycle(probe),
       useCount: Math.max(0, Number(item.use_count ?? linked?.use_count ?? 0) || 0),
       lastUsed: Number(item.last_used_at ?? linked?.last_used_at ?? 0) || 0,
-      purposes: disc ? purposesOf(item, resourcesById) : purposesOf(item),
       resourceId: disc ? item.resourceId : item.id,
-      builtin: !disc && isBuiltinResource(item),
+      builtin: isBuiltinResource(disc ? (linked || item) : item),
     };
   }
 
@@ -3422,10 +3074,10 @@ export default function Resources() {
     const pushed = isPushedToCommunity(recTarget, catalog) || (disc && isPushedToCommunity(li.linked, catalog));
     const recKey = `rec-${li.resourceId}`;
     const canRec = disc
-      ? !!li.resourceId
+      ? !!li.resourceId && !li.builtin
       : (['skill', 'prompt', 'assistant'].includes(item.type) && !li.builtin && item.source !== 'builtin' && !item.metadata?.builtin);
     return [
-      !disc && {
+      !disc && !li.builtin && {
         key: 'edit',
         label: t('resources.edit'),
         disabled: busy === 'editor' || busy === 'cleanup',
@@ -3457,7 +3109,7 @@ export default function Resources() {
           setInstallTo({ resourceId: li.resourceId, name: li.name });
         },
       },
-      disc && li.resourceId && {
+      disc && li.resourceId && !li.builtin && {
         key: 'uninstall',
         label: t('resources.uninstall'),
         danger: true,
@@ -3575,7 +3227,6 @@ export default function Resources() {
 
   /** 行的状态：有问题（管家体检或依赖缺失）> 有新版本 > 在用 > 没在用，带一句原因 */
   function rowState(li) {
-    if (li.kind === 'guide') return { kind: 'active', word: t('resources.source.builtin') };
     const f = (li.resourceId && assetFlags[li.resourceId]) || {};
     if (f.security === 'high') return { kind: 'issue', word: t('resources.state.issue'), why: t('resources.row.whyRisk'), act: 'look' };
     const needEnv = li.resourceId && envMissing[li.resourceId];
@@ -3651,6 +3302,9 @@ export default function Resources() {
           chips={(
             <>
               <span className={`shrink-0 text-[10px] px-1.5 py-px rounded font-medium ${visual.chip}`}>{typeBadge(li.type, t)}</span>
+              {li.builtin && (
+                <span className="shrink-0 text-[10px] px-1.5 py-px rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">{t('resources.source.builtin')}</span>
+              )}
               {it.contentChanged && (
                 <span className="shrink-0 text-[10px] px-1.5 py-px rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">{t('resources.contentChanged')}</span>
               )}
@@ -3670,9 +3324,7 @@ export default function Resources() {
             : <span className="truncate text-zinc-500 dark:text-zinc-400">· {rs.why}</span>)}
         </div>
         <div className="hidden md:block min-w-0 overflow-hidden">
-          {li.kind === 'guide'
-            ? <span className="text-xs text-zinc-500">{lang === 'en' ? 'All agents' : '全部可用'}</span>
-            : renderAppNames(li.apps, li.type, li)}
+          {renderAppNames(li.apps, li.type, li)}
         </div>
         <div className="hidden md:flex items-start gap-1.5 text-[11px] min-w-0">
           <span className={`mt-1 w-1.5 h-1.5 rounded-full shrink-0 ${stateDot}`} aria-hidden />
@@ -3702,12 +3354,7 @@ export default function Resources() {
               {rs.config ? t('resources.env.rowAct') : rs.kind === 'update' ? t('resources.row.seeUpdate') : t('resources.row.look')}
             </button>
           ) : null}
-          {li.kind === 'guide' ? (
-            <button type="button" className="tb-press text-xs text-blue-600 dark:text-blue-400"
-              onClick={() => setSelectedKey(sel ? null : li.key)}>
-              {t(sel ? 'resources.collapse' : 'resources.row.look')}
-            </button>
-          ) : <AssetMoreMenu label={t('resources.moreActions')} items={libraryMenuItems(li)} />}
+          <AssetMoreMenu label={t('resources.moreActions')} items={libraryMenuItems(li)} />
         </div>
       </li>
     );
@@ -3724,23 +3371,6 @@ export default function Resources() {
 
   /** 右侧详情面板（资产库） */
   function renderInspector(li) {
-    if (li.kind === 'guide') {
-      return (
-        <LibraryInspector
-          logo={<AssetLogo type="skill" name={li.name} />}
-          title={li.name}
-          chips={<span className="text-xs text-zinc-500">{t('resources.source.builtin')}</span>}
-          desc={li.desc}
-          closeLabel={t('resources.collapse')}
-          onClose={() => setSelectedKey(null)}
-        >
-          <ApiSkill general t={t} />
-          <InspectorSection title={t('resources.preview')}>
-            <InspectorPreview text={tokenBankGuide} />
-          </InspectorSection>
-        </LibraryInspector>
-      );
-    }
     const it = li.item;
     const visual = typeVisual(li.type);
     const previewSrc = li.kind === 'discovered' ? (li.linked || it) : it;
@@ -3756,6 +3386,9 @@ export default function Resources() {
         chips={(
           <>
             <span className={`text-[10px] px-1.5 py-px rounded font-medium ${visual.chip}`}>{typeBadge(li.type, t)}</span>
+            {li.builtin && (
+              <span className="text-[10px] px-1.5 py-px rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">{t('resources.source.builtin')}</span>
+            )}
             <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500">
               <span className={`w-1.5 h-1.5 rounded-full ${['prompt', 'skill', 'assistant'].includes(li.type) ? (li.useCount ? 'bg-emerald-500' : 'bg-zinc-300') : (LIFE_DOT[li.life.layer] || 'bg-zinc-300')}`} aria-hidden />
               {['prompt', 'skill', 'assistant'].includes(li.type)
@@ -3767,7 +3400,7 @@ export default function Resources() {
             )}
           </>
         )}
-        desc={li.desc}
+        desc={li.builtin ? `${li.desc || ''}${li.desc ? ' · ' : ''}${t('resources.builtinSkillLocked')}` : li.desc}
         stats={[
           [t('resources.col.uses'), li.useCount || '0'],
           [t('resources.stat.lastUsed'), fmtAgo(li.lastUsed)],
@@ -3843,16 +3476,10 @@ export default function Resources() {
             </InspectorSection>
           );
         })()}
-        {li.purposes.length > 0 && (
-          <InspectorSection title={t('resources.filter.purpose')}>
-            <div className="flex flex-wrap gap-1.5">
-              {li.purposes.map(slug => (
-                <button key={slug} type="button" onClick={() => setTagFilter(tagFilter === slug ? '' : slug)}
-                  className={purposeChipClass(tagFilter === slug, 'sm')}>{purposeLabel(slug)}</button>
-              ))}
-              {renderAssistantBoundBadge(li.type, it.name)}
-            </div>
-          </InspectorSection>
+        {renderAssistantBoundBadge(li.type, it.name) && (
+          <div className="flex flex-wrap gap-1.5">
+            {renderAssistantBoundBadge(li.type, it.name)}
+          </div>
         )}
         {li.path && (
           <InspectorSection title={t('resources.skillLocation')}>
@@ -3867,6 +3494,7 @@ export default function Resources() {
             <ResourceVersions
               resourceId={li.resourceId}
               version={(resourcesById.get(li.resourceId) || it).updated_at}
+              readOnly={!!li.builtin}
               t={t}
               onError={setError}
               onRestored={(r) => {
@@ -3977,7 +3605,6 @@ export default function Resources() {
     const visual = typeVisual(item.type);
     const name = resourceDisplayName(item.type, item);
     const builtin = isBuiltinResource(item);
-    const purposes = purposesOf(item);
     const preview = buildPreviewText(item.type, item);
     return (
       <LibraryInspector
@@ -4029,16 +3656,6 @@ export default function Resources() {
                   </button>
                 ))}
               </div>
-            </div>
-          </InspectorSection>
-        )}
-        {purposes.length > 0 && (
-          <InspectorSection title={t('resources.filter.purpose')}>
-            <div className="flex flex-wrap gap-1.5">
-              {purposes.map(slug => (
-                <button key={slug} type="button" onClick={() => setTagFilter(tagFilter === slug ? '' : slug)}
-                  className={purposeChipClass(tagFilter === slug, 'sm')}>{purposeLabel(slug)}</button>
-              ))}
             </div>
           </InspectorSection>
         )}
@@ -4352,18 +3969,6 @@ export default function Resources() {
               ]}
             />
           )}
-          {!isMcp && (availableTags.length > 0 || purposeOther > 0) && (
-            <FilterMenu
-              label={t('resources.filter.purpose')}
-              value={tagFilter}
-              allLabel={t('resources.tagFilterAll')}
-              onChange={setTagFilter}
-              options={[
-                ...availableTags.map(slug => ({ value: slug, label: purposeLabel(slug), count: purposeCounts[slug] || 0 })),
-                ...(purposeOther > 0 ? [{ value: PURPOSE_OTHER, label: purposeLabel(PURPOSE_OTHER), count: purposeOther }] : []),
-              ]}
-            />
-          )}
           {!isMcp && viewTab === 'managed' && showAppFilterBar && appFilterOptions.length > 1 && (
             <FilterMenu
               label={t('resources.filter.app')}
@@ -4424,16 +4029,13 @@ export default function Resources() {
               </span>
               <button
                 type="button"
-                disabled={(!autoTagging && scanning) || busy === 'cleanup' || busy === 'editor'}
-                onClick={autoTagging ? cancelAutoTagging : runScan}
+                disabled={scanning || busy === 'cleanup' || busy === 'editor'}
+                onClick={() => runScan()}
                 className="tb-press ml-auto text-xs px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 shrink-0"
               >
-                {autoTagging
-                  ? t('resources.autoTaggingCancel')
-                  : (scanning ? t('resources.scanning') : t('resources.scanStart'))}
+                {scanning ? t('resources.scanning') : t('resources.scanStart')}
               </button>
             </div>
-            <AiNeedNotice model={ai.model} agent={null} feature={t('resources.aiNeed.feat.tagging')} compact onRetry={() => ai.refresh()} />
             {lastScan && (
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 flex flex-wrap gap-x-3">
                 <span>{t('resources.scanLast.total', { n: lastScan.total })}</span>
@@ -4561,13 +4163,8 @@ export default function Resources() {
                 {filteredCatalog.length === 0 ? (
                   <div className={`${LIB_LIST_CLS} text-center py-8 space-y-2`}>
                     <p className="text-xs text-zinc-400">
-                      {tagFilter ? t('resources.emptyTagFiltered') : t('resources.emptyCatalog')}
+                      {t('resources.emptyCatalog')}
                     </p>
-                    {tagFilter && (
-                      <button type="button" onClick={() => setTagFilter('')} className="text-xs text-blue-600 hover:underline">
-                        {t('resources.clearTagFilter')}
-                      </button>
-                    )}
                   </div>
                 ) : (
                   <ul className={LIB_LIST_CLS} role="listbox" aria-label={t('resources.catalogSection')}>

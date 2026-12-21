@@ -387,6 +387,20 @@ function registerCoreHandlers(ctx) {
     syncGatewayFromConfig(cfg);
     return key;
   });
+  // 网关 Key 重置：旧钥匙立刻作废，网关改认新钥匙
+  ipcMain.handle('localConfig:regenAgentKey', () => {
+    try {
+      const cfg = readLocalConfig();
+      const key = 'sk-local-' + rndHex(16);
+      cfg.agent_api_key = key;
+      writeLocalConfig(cfg);
+      try { gateway?.setAgentApiKey?.(key); } catch { /* 网关还没起来时，下次同步会带上 */ }
+      try { syncGatewayFromConfig(cfg); } catch { /* 同步失败不挡这次重置 */ }
+      return { ok: true, api_key: key };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
   ipcMain.handle('localConfig:setCloudConfig', (_e, { url, token } = {}) => {
     const cfg = readLocalConfig();
     cfg.cloud_config = { url: url || null, token: token || null };

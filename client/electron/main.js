@@ -2738,7 +2738,9 @@ function scheduleSkillReconcile(delayMs = 3000) {
   skillReconcileTimer = setTimeout(() => {
     skillReconcileTimer = null;
     try {
-      const r = require('./resource-manager').ensureSkillsInManagedApps();
+      const rm = require('./resource-manager');
+      try { rm.ensureBuiltinSkill(); } catch (e) { console.warn('[skills] tokenbank-skill:', e.message); }
+      const r = rm.ensureSkillsInManagedApps();
       if (r.added.length) {
         console.log(`[skills] 自动补齐 ${r.added.length} 处`);
         try { mainWindow?.webContents?.send('resources:changed'); } catch { /* 窗口没开 */ }

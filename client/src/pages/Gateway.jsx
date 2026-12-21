@@ -1,4 +1,3 @@
-import ApiSkill from '../components/ApiSkill';
 import { GatewayHeader } from '../components/GatewayService';
 import { useDisplayPolling } from '../hooks/usePageActivity';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
@@ -15,7 +14,7 @@ import { APP_ICONS, isAppIcon, appIconSvg } from '../lib/appIcons';
 import { useLang } from '../store/lang';
 import Loops from './Loops';
 import { isNativeApp } from '../platform/native';
-import { AgentsSubTabs, AgentRoutesPanel, AgentApiInline, AgentExamples, ApiToggle, ROW_BUTTON_CLASS, MAIN_BUTTON_CLASS, requestNewPro, focusCommunityAgent } from '../components/GatewayAgents';
+import { AgentsSubTabs, AgentRoutesPanel, AgentApiInline, AgentExamples, MAIN_BUTTON_CLASS, requestNewPro, focusCommunityAgent } from '../components/GatewayAgents';
 import { useAuth } from '../store/index';
 import RouteSelect, { tierOptgroups, usableSceneRoutes, formatModelDropdownLabel } from '../components/RouteSelect';
 import {
@@ -96,10 +95,20 @@ function CallMethodBlock({ title, path, curl, t, badge }) {
 /** 通用智能体行内的接入说明：Key、路由、调用示例、已绑定的提示词和 MCP */
 function AppApiInline({ app, routes, availableModels, localBase, t, onRegenKey, onRouteChange, onUpdate }) {
   const [copied, setCopied] = useState(false);
+  const [copiedGw, setCopiedGw] = useState(false);
+  const [gatewayKey, setGatewayKey] = useState('');
   const [intercept, setIntercept] = useState(app.model_intercept || '');
   useEffect(() => { setIntercept(app.model_intercept || ''); }, [app.id, app.model_intercept]);
   const [pickedHarness, setPickedHarness] = useState('');
   useEffect(() => { setPickedHarness(''); }, [app.id]);
+  // 智能体调用统一用网关 Key，和这个应用自己的模型 Key 分开显示
+  useEffect(() => {
+    let live = true;
+    Promise.resolve(getLocalConfig().get()).then(cfg => {
+      if (live) setGatewayKey(String(cfg?.agent_api_key || ''));
+    }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   const origin = (localBase || resolveLocalGatewayBase()).replace(/\/v1\/?$/, '');
   const key = app.api_key || '';
   const keyPh = key || '$TOKENBANK_APP_KEY';
@@ -110,9 +119,13 @@ function AppApiInline({ app, routes, availableModels, localBase, t, onRegenKey, 
   const routeVal = (app.route_multi_select ? routeIds[0] : routeId) || savedIds[0] || '';
   const model = exampleModelFromRoute(routeVal, routes, availableModels).model || 'gpt-4o';
   const modelCurl = `curl ${origin}/v1/chat/completions \\\n  -H "Authorization: Bearer ${keyPh}" \\\n  -H "content-type: application/json" \\\n  -d '{"model":"${model}","messages":[{"role":"user","content":"Hello!"}]}'`;
-  const [showModel, setShowModel] = useState(false);
+  const [callView, setCallView] = useState('');
+  // 使用智能体里再分：接口调用 / 在智能体中使用
+  const [agentPane, setAgentPane] = useState('api');
+  useEffect(() => { setAgentPane('api'); }, [app.id]);
   const target = pickedHarness || harness;
-  const modelView = showModel || !target;
+  // 接口调用只分智能体和模型。没选过时，能调智能体就先看智能体。
+  const view = callView || (target ? 'agent' : 'model');
   const showRoute = (isKeyApp(app.link_method) || app.link_method === 'shim'
     || (app.link_method === 'session' && app.route_bindable !== false))
     && app.route_bindable !== false;
@@ -122,86 +135,147 @@ function AppApiInline({ app, routes, availableModels, localBase, t, onRegenKey, 
     if (next === (app.model_intercept || '')) return;
     onUpdate?.({ id: app.id, model_intercept: next || null });
   };
+  // 资产是打开这个智能体后直接在对话里用的，放在智能体页里说明
+  const assetSection = (
+    <AppBoundAssetsSection
+      app={app}
+      debugOrigin={origin}
+      debugKey={keyPh}
+      defaultHarnessId={harness}
+      hideDefaultCurl
+      inAgent={!!target}
+      hideTitle={!!target}
+      onHarnessChange={setPickedHarness}
+    />
+  );
   return (
     <div className="tb-table-row px-3 md:px-2.5 py-3 bg-zinc-50/60 dark:bg-white/[0.02] space-y-2 text-xs text-zinc-600 dark:text-zinc-300 border-t border-zinc-100 dark:border-zinc-800">
-      {(key || showRoute) && (
-        <div className="flex items-center justify-between gap-3 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            {key && (
-              <>
-                <span className="text-zinc-500 w-16 shrink-0">API Key</span>
-                <code title={key} className="min-w-0 flex-1 truncate font-mono text-[11px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">{key}</code>
-                <button type="button" onClick={() => { navigator.clipboard.writeText(key); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
-                  className="text-xs px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-blue-400 hover:text-blue-500 transition-colors shrink-0">
-                  {copied ? t('gateway.common.copied') : t('gateway.common.copy')}
-                </button>
-                {onRegenKey && (
-                  <button type="button" onClick={() => onRegenKey(app.id)}
-                    className="text-xs px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-amber-400 hover:text-amber-600 transition-colors shrink-0">{t('gateway.common.reset')}</button>
+      {/* 主标签用下划线，和下方的调用方式、资产标签区分开 */}
+      <div role="tablist" className="flex items-end gap-1 border-b border-zinc-200 dark:border-zinc-700">
+        {target && (
+          <button type="button" role="tab" aria-selected={view === 'agent'} onClick={() => setCallView('agent')}
+            className={`shrink-0 px-3 py-1.5 text-sm font-medium border-b-2 -mb-px transition-colors ${view === 'agent' ? 'border-blue-500 text-zinc-900 dark:text-white' : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
+            {t('gateway.app.tabUseAgent')}
+          </button>
+        )}
+        <button type="button" role="tab" aria-selected={view === 'model'} onClick={() => setCallView('model')}
+          className={`shrink-0 px-3 py-1.5 text-sm font-medium border-b-2 -mb-px transition-colors ${view === 'model' ? 'border-blue-500 text-zinc-900 dark:text-white' : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
+          {t('gateway.app.tabSwitchModel')}
+        </button>
+      </div>
+      {view === 'model' ? (
+        <div className="space-y-2">
+          <div className="text-sm font-medium text-zinc-700 dark:text-zinc-200">{t('gateway.app.apiCallTitle')}</div>
+          {(key || showRoute) && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-3 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  {key && (
+                    <>
+                      <span className="text-zinc-500 w-16 shrink-0">{t('gateway.app.modelKey')}</span>
+                      <code title={key} className="min-w-0 flex-1 truncate font-mono text-[11px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">{key}</code>
+                      <button type="button" onClick={() => { navigator.clipboard.writeText(key); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
+                        className="text-xs px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-blue-400 hover:text-blue-500 transition-colors shrink-0">
+                        {copied ? t('gateway.common.copied') : t('gateway.common.copy')}
+                      </button>
+                      {onRegenKey && (
+                        <button type="button" onClick={() => onRegenKey(app.id)}
+                          className="text-xs px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-amber-400 hover:text-amber-600 transition-colors shrink-0">{t('gateway.common.reset')}</button>
+                      )}
+                    </>
+                  )}
+                </div>
+                {showRoute && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-zinc-500 shrink-0">{t('gateway.apps.colRoute')}</span>
+                    <div className="w-52 min-w-[10rem]">
+                      <RouteSelect
+                        compact
+                        multi={!!app.route_multi_select}
+                        value={routeId}
+                        values={routeIds}
+                        onChange={(val) => {
+                          if (app.route_multi_select) onRouteChange?.(val[0] || null, val);
+                          else onRouteChange?.(val || null, val ? [val] : []);
+                        }}
+                        routes={routes}
+                        availableModels={availableModels}
+                        t={t}
+                        isManual={app.link_method === 'manual'}
+                      />
+                    </div>
+                  </div>
                 )}
-              </>
-            )}
-          </div>
-          {showRoute && (
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="text-zinc-500 shrink-0">{t('gateway.apps.colRoute')}</span>
-              <div className="w-52 min-w-[10rem]">
-                <RouteSelect
-                  compact
-                  multi={!!app.route_multi_select}
-                  value={routeId}
-                  values={routeIds}
-                  onChange={(val) => {
-                    if (app.route_multi_select) onRouteChange?.(val[0] || null, val);
-                    else onRouteChange?.(val || null, val ? [val] : []);
-                  }}
-                  routes={routes}
-                  availableModels={availableModels}
-                  t={t}
-                  isManual={app.link_method === 'manual'}
-                />
               </div>
+              {key && <p className="m-0 text-zinc-400 dark:text-zinc-500">{t('gateway.app.modelKeyHint')}</p>}
             </div>
           )}
+          {showRoute && app.route_multi_select && (
+            <p className="m-0 text-zinc-400 dark:text-zinc-500">{t('gateway.app.routeMultiHint')}</p>
+          )}
+          {app.link_method === 'manual' && (
+            <div>
+              <div className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1">{t('gateway.app.modelIntercept')}</div>
+              <input value={intercept} onChange={e => setIntercept(e.target.value)} onBlur={commitIntercept}
+                placeholder={t('gateway.app.modelInterceptPlaceholder')}
+                className="w-full text-sm bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg px-3 py-1.5 outline-none focus:border-blue-400 text-zinc-800 dark:text-zinc-200 font-mono" />
+              <div className="text-xs text-zinc-400 mt-1">{t('gateway.app.modelInterceptHint')}</div>
+            </div>
+          )}
+          <CallMethodBlock title={t('gateway.app.callModel')} path="POST /v1/chat/completions" curl={modelCurl} t={t} badge="sync" />
+          {showAccess && (
+            <div>
+              <div className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-2">{t('gateway.app.accessConfig')}</div>
+              <KeyConfigPanel apiKey={key} localBase={localBase || resolveLocalGatewayBase()}
+                {...(routeVal ? exampleModelFromRoute(routeVal, routes, availableModels) : {})}
+                hideAuto />
+            </div>
+          )}
+          {!target && <p>{t('gateway.app.callAgentUnavailable')}</p>}
+          {/* 没有智能体页时，资产仍在这个应用里用 */}
+          {!target && assetSection}
         </div>
-      )}
-      {showRoute && app.route_multi_select && (
-        <p className="m-0 text-zinc-400 dark:text-zinc-500">{t('gateway.app.routeMultiHint')}</p>
-      )}
-      {app.link_method === 'manual' && (
-        <div>
-          <div className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1">{t('gateway.app.modelIntercept')}</div>
-          <input value={intercept} onChange={e => setIntercept(e.target.value)} onBlur={commitIntercept}
-            placeholder={t('gateway.app.modelInterceptPlaceholder')}
-            className="w-full text-sm bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg px-3 py-1.5 outline-none focus:border-blue-400 text-zinc-800 dark:text-zinc-200 font-mono" />
-          <div className="text-xs text-zinc-400 mt-1">{t('gateway.app.modelInterceptHint')}</div>
-        </div>
-      )}
-      <div className="space-y-2">
-        <div className="flex items-center gap-2">
-          {target && <button type="button" className={ROW_BUTTON_CLASS + ' aria-pressed:!text-blue-500 aria-pressed:!border-blue-400'} aria-pressed={!modelView} onClick={() => setShowModel(false)}>{t('gateway.app.callAgent')}</button>}
-          <button type="button" className={ROW_BUTTON_CLASS + ' aria-pressed:!text-blue-500 aria-pressed:!border-blue-400'} aria-pressed={modelView} onClick={() => setShowModel(true)}>{t('gateway.app.callModel')}</button>
-          <code className="truncate">{modelView ? model : target}</code>
-        </div>
-        {modelView && <ApiSkill origin={origin} target={model} kind="model" mode="sync" t={t}/>}
-        {modelView ? <CallMethodBlock title={t('gateway.app.callModel')} path="POST /v1/chat/completions" curl={modelCurl} t={t} badge="sync" />
-          : <AgentExamples origin={origin} harnessId={target} kind="app" hint={t('gw2.example.appHint')} t={t}/>}
-        {!target && <p>{t('gateway.app.callAgentUnavailable')}</p>}
-      </div>
-      <AppBoundAssetsSection
-        app={app}
-        debugOrigin={origin}
-        debugKey={keyPh}
-        defaultHarnessId={harness}
-        hideDefaultCurl
-        onHarnessChange={setPickedHarness}
-      />
-      {showAccess && (
-        <div>
-          <div className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-2">{t('gateway.app.accessConfig')}</div>
-          <KeyConfigPanel apiKey={key} localBase={localBase || resolveLocalGatewayBase()}
-            {...(routeVal ? exampleModelFromRoute(routeVal, routes, availableModels) : {})}
-            hideAuto />
+      ) : (
+        <div className="space-y-2">
+          {/* 二级标签：分段样式，和上方下划线主标签、下方资产标签区分 */}
+          <div role="tablist" className="inline-flex rounded-lg bg-zinc-100 dark:bg-zinc-800 p-0.5">
+            <button type="button" role="tab" aria-selected={agentPane === 'api'} onClick={() => setAgentPane('api')}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors ${agentPane === 'api' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-white shadow-sm' : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
+              {t('gateway.app.apiCallTitle')}
+            </button>
+            <button type="button" role="tab" aria-selected={agentPane === 'use'} onClick={() => setAgentPane('use')}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors ${agentPane === 'use' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-white shadow-sm' : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
+              {t('gateway.app.agentUseTitle')}
+            </button>
+          </div>
+          {agentPane === 'api' ? (
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-zinc-500 w-16 shrink-0">{t('gw2.agentKey')}</span>
+                  <code title={gatewayKey} className="min-w-0 flex-1 truncate font-mono text-[11px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">{gatewayKey || '…'}</code>
+                  {gatewayKey && (
+                    <button type="button" onClick={() => { navigator.clipboard.writeText(gatewayKey); setCopiedGw(true); setTimeout(() => setCopiedGw(false), 1500); }}
+                      className="text-xs px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-blue-400 hover:text-blue-500 transition-colors shrink-0">
+                      {copiedGw ? t('gateway.common.copied') : t('gateway.common.copy')}
+                    </button>
+                  )}
+                  {gatewayKey && (
+                    <button type="button" onClick={async () => {
+                      if (!window.confirm(t('gw2.api.regenConfirm'))) return;
+                      const r = await getLocalConfig().regenAgentKey().catch(() => null);
+                      if (r?.ok && r.api_key) setGatewayKey(String(r.api_key));
+                    }}
+                      className="text-xs px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-amber-400 hover:text-amber-600 transition-colors shrink-0">
+                      {t('gateway.common.reset')}
+                    </button>
+                  )}
+                </div>
+                <p className="m-0 text-zinc-400 dark:text-zinc-500">{t('service.gatewayKeyHint')}</p>
+              </div>
+              <AgentExamples origin={origin} harnessId={target} kind="app" hint={t('gw2.example.appHint')} t={t}/>
+            </div>
+          ) : assetSection}
         </div>
       )}
     </div>
@@ -954,17 +1028,8 @@ function prepareResourcesNav(agentId) {
   } catch { /* ignore */ }
 }
 
-/** 跳转 MCP 配置页前写入供给源 Tab + 应用筛选 */
-function prepareMcpNav(agentId) {
-  try {
-    localStorage.setItem('tokenbank.providers.supplyTab', 'mcp');
-    localStorage.setItem('tokenbank.providers.mcpAgentTab', agentId || '');
-    localStorage.setItem('tokenbank.providers.mcpViewTab', 'managed');
-  } catch { /* ignore */ }
-}
-
-/** 编辑页：只读展示当前智能体已投射的资源与已绑定的 MCP */
-function AppBoundAssetsSection({ app, onClose, debugOrigin = '', debugKey = '', defaultHarnessId = '', hideDefaultCurl = false, onHarnessChange }) {
+/** 编辑页：只读展示当前应用已启用的资产。MCP 归在工具里。 */
+function AppBoundAssetsSection({ app, onClose, debugOrigin = '', debugKey = '', defaultHarnessId = '', hideDefaultCurl = false, inAgent = false, hideTitle = false, onHarnessChange }) {
   const { t, lang } = useLang();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
@@ -976,7 +1041,6 @@ function AppBoundAssetsSection({ app, onClose, debugOrigin = '', debugKey = '', 
   const isAgentApp = !!(app?.agent_id || app?.preset_id);
   // 跳转筛选：智能体用 agent_id；API 应用回退 app.id
   const resourceFilterId = app?.agent_id || app?.preset_id || app?.id || '';
-  const mcpFilterId = app?.agent_id || app?.preset_id || app?.id || '';
   const invokeLang = lang === 'en' ? 'en' : 'zh';
 
   useEffect(() => {
@@ -1024,7 +1088,7 @@ function AppBoundAssetsSection({ app, onClose, debugOrigin = '', debugKey = '', 
   useEffect(() => {
     if (!selectedKey) return;
     const keys = [
-      ...resources.map((r) => `res:${r.id || `${r.type}-${r.name}`}`),
+      ...resources.filter((r) => r.type !== 'assistant').map((r) => `res:${r.id || `${r.type}-${r.name}`}`),
       ...mcps.map((s) => `mcp:${s.id || s.name}`),
     ];
     if (!keys.includes(selectedKey)) setSelectedKey('');
@@ -1058,33 +1122,27 @@ function AppBoundAssetsSection({ app, onClose, debugOrigin = '', debugKey = '', 
     navigate('/resources');
   }
 
-  function goMcp(e) {
-    e?.preventDefault?.();
-    prepareMcpNav(mcpFilterId);
-    onClose?.();
-    navigate('/providers');
-  }
-
   // 当前选中项对应的试用口令
   const selectedRes = resources.find((r) => `res:${r.id || `${r.type}-${r.name}`}` === selectedKey);
   const selectedMcp = mcps.find((s) => `mcp:${s.id || s.name}` === selectedKey);
   const exampleText = selectedRes
     ? buildInvokeText(selectedRes, invokeLang)
     : (selectedMcp ? buildMcpInvokeText(selectedMcp, invokeLang) : '');
-
-  const chipBase = 'inline-flex items-center gap-1 max-w-full text-xs px-2.5 py-1.5 rounded-md border transition-colors';
-  const chipIdle = 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/40 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-500';
-  const chipActive = 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300';
+  // 资产标签做成小圆角标签，和上方主标签、调用方式按钮分开
+  const chipBase = 'inline-flex items-center gap-1 max-w-full text-[11px] px-2 py-1 rounded-full border transition-colors';
+  const chipIdle = 'border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/50 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-500';
+  const chipActive = 'border-blue-400 bg-blue-50 dark:bg-blue-900/25 text-blue-700 dark:text-blue-300';
   const linkCls = 'text-xs text-blue-600 dark:text-blue-400 hover:underline shrink-0';
 
-  // 按类型分组，避免智能体/提示词/技能混在一起
-  const RESOURCE_TYPE_ORDER = ['assistant', 'prompt', 'skill'];
+  // 智能体和专业智能体列表重复，不在这里展示。MCP 属于资产里的工具。
+  const visibleResources = resources.filter((r) => r.type !== 'assistant' && r.type !== 'mcp');
+  const RESOURCE_TYPE_ORDER = ['prompt', 'skill'];
   const resourcesByType = RESOURCE_TYPE_ORDER.map((type) => ({
     type,
-    items: resources.filter((r) => r.type === type),
+    items: visibleResources.filter((r) => r.type === type),
   })).filter((g) => g.items.length > 0);
   // 未归类类型单独一组
-  const otherResources = resources.filter((r) => !RESOURCE_TYPE_ORDER.includes(r.type));
+  const otherResources = visibleResources.filter((r) => !RESOURCE_TYPE_ORDER.includes(r.type));
   if (otherResources.length) {
     resourcesByType.push({ type: 'other', items: otherResources });
   }
@@ -1108,7 +1166,7 @@ function AppBoundAssetsSection({ app, onClose, debugOrigin = '', debugKey = '', 
 
   // 没有可展示的绑定时，配置弹窗里仍留一条调试示例。接入面板自己已经有示例，这里改展示绑定区。
   if (!hideDefaultCurl && matchIds.size === 0) return agentCurlBlock;
-  if (!hideDefaultCurl && !loading && !isAgentApp && resources.length === 0 && mcps.length === 0) return agentCurlBlock;
+  if (!hideDefaultCurl && !loading && !isAgentApp && visibleResources.length === 0 && mcps.length === 0) return agentCurlBlock;
 
   function renderResourceChips(items) {
     return (
@@ -1133,11 +1191,11 @@ function AppBoundAssetsSection({ app, onClose, debugOrigin = '', debugKey = '', 
   }
 
   return (
-    <div>
-      <div className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1">{t('gateway.app.boundAssets')}</div>
-      {/* 使用说明：投射 vs 中转 + 去哪改 + 复制试用 */}
+    <div className={inAgent && !hideTitle ? 'rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white/80 dark:bg-zinc-900/30 px-3 py-2.5' : ''}>
+      {!hideTitle && <div className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1">{t(inAgent ? 'gateway.app.agentUseTitle' : 'gateway.app.boundAssets')}</div>}
+      {/* 智能体页说明直接在对话里用；其它入口仍写这个应用里怎么用 */}
       <div className="text-xs text-zinc-400 leading-relaxed mb-2">
-        {t('gateway.app.boundHint')}
+        {t(inAgent ? 'gateway.app.agentUseHint' : 'gateway.app.boundHint')}
         {/* WorkBuddy 投射 MCP 后须在客户端「信任」自定义连接器 */}
         {String(app?.agent_id || app?.preset_id || app?.id || '').includes('workbuddy') && (
           <span className="block mt-1 text-amber-600 dark:text-amber-400">
@@ -1147,24 +1205,23 @@ function AppBoundAssetsSection({ app, onClose, debugOrigin = '', debugKey = '', 
       </div>
       {loading ? (
         <div className="text-xs text-zinc-400">{t('gateway.app.boundLoading')}</div>
-      ) : (resources.length === 0 && mcps.length === 0) ? (
+      ) : (visibleResources.length === 0 && mcps.length === 0) ? (
         <div className="space-y-1.5">
           <div className="text-xs text-zinc-400">{t('gateway.app.boundEmpty')}</div>
           <div className="flex flex-wrap gap-3">
             <button type="button" onClick={goResources} className={linkCls}>{t('gateway.app.boundGoResources')} →</button>
-            <button type="button" onClick={goMcp} className={linkCls}>{t('gateway.app.boundGoMcp')} →</button>
           </div>
           {agentCurlBlock}
         </div>
       ) : (
         <div className="space-y-2.5">
-          {(resources.length > 0 || isAgentApp) && (
+          {(visibleResources.length > 0 || mcps.length > 0 || isAgentApp) && (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs text-zinc-400">{t('gateway.app.boundResources')}</div>
                 <button type="button" onClick={goResources} className={linkCls}>{t('gateway.app.boundGoResources')} →</button>
               </div>
-              {resources.length > 0 ? (
+              {(visibleResources.length > 0 || mcps.length > 0) ? (
                 <div className="space-y-2">
                   {resourcesByType.map((g) => (
                     <div key={g.type}>
@@ -1177,6 +1234,33 @@ function AppBoundAssetsSection({ app, onClose, debugOrigin = '', debugKey = '', 
                       ) : null}
                     </div>
                   ))}
+                  {mcps.length > 0 && (
+                    <div>
+                      {/* MCP 在资产页归入工具，这里按同一类型列出 */}
+                      <div className="text-[11px] text-zinc-400 mb-1">{typeLabel('mcp')}</div>
+                      <BoundChipFold t={t} itemCount={mcps.length}>
+                        {mcps.map((s) => {
+                          const key = `mcp:${s.id || s.name}`;
+                          const active = selectedKey === key;
+                          const tags = mcpBindTags(s);
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setSelectedKey(active ? '' : key)}
+                              className={`${chipBase} ${active ? chipActive : chipIdle}`}
+                              title={s.display_name || s.name}
+                            >
+                              <span className="truncate">{s.display_name || s.name || s.id}</span>
+                              {tags.map((tag) => (
+                                <span key={tag} className={`text-[10px] shrink-0 ${active ? 'text-blue-400' : 'text-zinc-400'}`}>{tag}</span>
+                              ))}
+                            </button>
+                          );
+                        })}
+                      </BoundChipFold>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="text-xs text-zinc-400">{t('gateway.app.boundEmpty')}</div>
@@ -1184,40 +1268,9 @@ function AppBoundAssetsSection({ app, onClose, debugOrigin = '', debugKey = '', 
               {!hasAssistant && agentCurlBlock}
             </div>
           )}
-          {!(resources.length > 0 || isAgentApp) && agentCurlBlock}
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <div className="text-xs text-zinc-400">{t('gateway.app.boundMcp')}</div>
-              <button type="button" onClick={goMcp} className={linkCls}>{t('gateway.app.boundGoMcp')} →</button>
-            </div>
-            {mcps.length > 0 ? (
-              <BoundChipFold t={t} itemCount={mcps.length}>
-                {mcps.map((s) => {
-                  const key = `mcp:${s.id || s.name}`;
-                  const active = selectedKey === key;
-                  const tags = mcpBindTags(s);
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setSelectedKey(active ? '' : key)}
-                      className={`${chipBase} ${active ? chipActive : chipIdle}`}
-                      title={s.display_name || s.name}
-                    >
-                      <span className="truncate">{s.display_name || s.name || s.id}</span>
-                      {tags.map((tag) => (
-                        <span key={tag} className={`text-[10px] shrink-0 ${active ? 'text-blue-400' : 'text-zinc-400'}`}>{tag}</span>
-                      ))}
-                    </button>
-                  );
-                })}
-              </BoundChipFold>
-            ) : (
-              <div className="text-xs text-zinc-400">{t('gateway.app.boundEmpty')}</div>
-            )}
-          </div>
+          {!(visibleResources.length > 0 || mcps.length > 0 || isAgentApp) && agentCurlBlock}
 
-          {/* 单一试用示例：对齐接入配置的请求示例（点芯片切换 + 复制） */}
+          {/* 点资产标签后，在这里给出这个应用里的使用说明 */}
           {exampleText && (
             <div className="border border-zinc-200 dark:border-zinc-700 rounded-xl overflow-hidden">
               <div className="flex items-center bg-zinc-50 dark:bg-zinc-800/60 border-b border-zinc-200 dark:border-zinc-700 px-3 py-2">
@@ -1380,7 +1433,7 @@ function ManualAddPanel({ app, routes, availableModels = [], localBase = '', onU
         {/* API Key */}
         {app.api_key && (
           <div>
-            <div className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-2">API Key</div>
+            <div className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-2">{t('gateway.app.modelKey')}</div>
             <div className="flex items-center gap-2">
               <code className="flex-1 text-xs font-mono bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded px-2 py-1.5 text-zinc-600 dark:text-zinc-400 truncate">{app.api_key}</code>
               <button onClick={() => { navigator.clipboard.writeText(app.api_key); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
@@ -1510,7 +1563,7 @@ export function SessionTraceModal({ app, sessionId, traceAgentId, onClose }) {
   const clientLabel = CLIENT_LABELS[trace?.client] || trace?.client || agentId || 'agent';
 
   return createPortal(
-    <div className="electron-no-drag fixed inset-0 z-[80] flex items-center justify-center bg-black/50" onClick={onClose}>
+    <div className="electron-no-drag fixed inset-0 z-[90] flex items-center justify-center bg-black/50" onClick={onClose}>
       <div className="bg-white dark:bg-zinc-800 rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-700 w-full max-w-4xl mx-4 max-h-[92vh] overflow-hidden flex flex-col"
         onClick={e => e.stopPropagation()}>
         <div className="px-5 py-3 border-b border-zinc-200 dark:border-zinc-800 shrink-0 space-y-2">
@@ -3475,10 +3528,10 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                       {/* 操作区 */}
                       <div className="relative min-w-0" onClick={e => e.stopPropagation()}>
                         <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0 max-w-full">
-                      <ApiToggle t={t} open={apiAppId === app.id} onClick={() => setApiAppId(id => id === app.id ? '' : app.id)}/>
                       {(() => {
                         const harnessId = runnableHarnessId(app);
                         const menuOpen = testMenuId === app.id;
+                        const apiOpen = apiAppId === app.id;
                         const itemCls = 'block w-full text-left whitespace-nowrap px-2.5 py-1 text-[11px] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-700/60';
                         const closeMenu = () => { setTestMenuId(null); setTestMenuBox(null); };
                         return (
@@ -3487,7 +3540,7 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                               if (menuOpen) { closeMenu(); return; }
                               const r = e.currentTarget.getBoundingClientRect();
                               // 靠窗口底部时向上展开，避免后几项被裁掉
-                              const itemCount = (app.link_method === 'manual' ? 3 : 4) + (harnessId ? 2 : 0);
+                              const itemCount = (app.link_method === 'manual' ? 4 : 5) + (harnessId ? 2 : 0);
                               const menuH = itemCount * 28 + 12;
                               const spaceBelow = window.innerHeight - r.bottom;
                               const openUp = spaceBelow < menuH + 8;
@@ -3504,6 +3557,11 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                             {menuOpen && testMenuBox && createPortal(
                               <div data-try-menu className="fixed z-[90] min-w-[9.5rem] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 shadow-lg py-1"
                                 style={{ top: testMenuBox.top, bottom: testMenuBox.bottom, right: testMenuBox.right }}>
+                                {/* API 接入合进使用菜单，行上不再单独放按钮 */}
+                                <button type="button" className={itemCls}
+                                  onClick={() => { closeMenu(); setApiAppId(id => id === app.id ? '' : app.id); }}>
+                                  {t(apiOpen ? 'gw2.pro.apiClose' : 'gateway.apps.tryApi')}
+                                </button>
                                 <button type="button" className={itemCls}
                                   onClick={() => {
                                     closeMenu();
@@ -3523,7 +3581,6 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                                   onClick={() => { closeMenu(); navigate('/debug', { state: harnessId ? { agentId: harnessId } : { playground: 'agent' } }); }}>
                                   {t('gateway.apps.tryAgent')}
                                 </button>
-                                {harnessId && <button type="button" className={itemCls} onClick={() => { closeMenu(); navigate('/loops', { state: { createLoop: { target: harnessId }, returnTab: 'apps' } }); }}>{t('loops.createFromAgent')}</button>}
                                 {app.link_method !== 'manual' && (
                                   <button type="button" className={itemCls}
                                     onClick={() => { closeMenu(); openInstalledApp(app); }}>
@@ -3652,12 +3709,46 @@ function AppManager({ apiTarget, availableModels = [], onActivity }) {
                       <div className="text-center tb-table-cell-meta" data-label={t('gateway.apps.colLastUsed')}>—</div>
                       <div className="tb-app-route min-w-0 text-xs text-zinc-400 truncate" title={t('mesh.routeOnDeviceTitle')}>{t('mesh.routeOnDevice')}</div>
                       <div className="flex justify-end" onClick={e => e.stopPropagation()}>
-                        <ApiToggle t={t} open={apiAppId === `mesh:${ra.id}`} onClick={() => setApiAppId(id => id === `mesh:${ra.id}` ? '' : `mesh:${ra.id}`)}/>
-                        <button type="button" disabled={!anyOnline}
-                          onClick={() => navigate('/debug', { state: { agentId: target } })}
-                          className="text-[11px] px-1.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-blue-400 hover:text-blue-500 transition-colors shrink-0 disabled:opacity-40 disabled:pointer-events-none">
-                          {t('gateway.apps.try')}
-                        </button>
+                        {(() => {
+                          const meshId = `mesh:${ra.id}`;
+                          const menuOpen = testMenuId === meshId;
+                          const apiOpen = apiAppId === meshId;
+                          const itemCls = 'block w-full text-left whitespace-nowrap px-2.5 py-1 text-[11px] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-700/60';
+                          const closeMenu = () => { setTestMenuId(null); setTestMenuBox(null); };
+                          return (
+                            <div className="relative shrink-0">
+                              <button type="button" data-try-menu onClick={(e) => {
+                                if (menuOpen) { closeMenu(); return; }
+                                const r = e.currentTarget.getBoundingClientRect();
+                                const menuH = 2 * 28 + 12;
+                                const openUp = window.innerHeight - r.bottom < menuH + 8;
+                                setTestMenuId(meshId);
+                                setTestMenuBox({
+                                  top: openUp ? undefined : r.bottom + 4,
+                                  bottom: openUp ? Math.max(8, window.innerHeight - r.top + 4) : undefined,
+                                  right: Math.max(8, window.innerWidth - r.right),
+                                });
+                              }}
+                                className="text-[11px] px-1.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:border-blue-400 hover:text-blue-500 transition-colors shrink-0">
+                                {t('gateway.apps.try')}
+                              </button>
+                              {menuOpen && testMenuBox && createPortal(
+                                <div data-try-menu className="fixed z-[90] min-w-[9.5rem] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 shadow-lg py-1"
+                                  style={{ top: testMenuBox.top, bottom: testMenuBox.bottom, right: testMenuBox.right }}>
+                                  <button type="button" className={itemCls}
+                                    onClick={() => { closeMenu(); setApiAppId(id => id === meshId ? '' : meshId); }}>
+                                    {t(apiOpen ? 'gw2.pro.apiClose' : 'gateway.apps.tryApi')}
+                                  </button>
+                                  <button type="button" disabled={!anyOnline} className={itemCls + ' disabled:opacity-40'}
+                                    onClick={() => { closeMenu(); navigate('/debug', { state: { agentId: target } }); }}>
+                                    {t('gateway.apps.tryAgent')}
+                                  </button>
+                                </div>,
+                                document.body,
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
                     {apiAppId === `mesh:${ra.id}` && (

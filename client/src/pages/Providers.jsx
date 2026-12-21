@@ -33,7 +33,7 @@ import {
 import { alignSyncAccountSecretsFromCloud } from '../lib/sync-account-secrets';
 import { formatDeviceSubtitle, formatDeviceTitle } from '../lib/device-display';
 import UsageMeter, { UsageInline, usageProviderForDirect } from '../components/UsageMeter';
-import { useMeshDevices, remoteProviders } from '../api/meshDevices';
+import { useMeshDevices, remoteProviders, deviceLabel } from '../api/meshDevices';
 import DeviceChips from '../components/DeviceChips';
 
 /** Ollama 本地实例不校验 API Key。与 shared/provider-test.js 一致，不引 CJS，避免渲染进程白屏。 */
@@ -4796,7 +4796,7 @@ export default function Providers() {
   const mesh = useMeshDevices();
   const showDev = mesh.enabled && mesh.devices.length > 1;
   const ACC_COLS = showDev ? 'md:grid-cols-[minmax(0,1fr)_8rem_9rem_4rem_6.5rem]' : 'md:grid-cols-[minmax(0,1fr)_9rem_4rem_6.5rem]';
-  const selfChip = mesh.self ? [{ label: '', self: true, online: true, device_id: mesh.self.device_id }] : [];
+  const selfChip = mesh.self ? [{ label: deviceLabel(mesh.self), self: true, online: true, device_id: mesh.self.device_id }] : [];
   const sharedSources = showDev ? remoteProviders(mesh.devices) : [];
   const personalSourceRows = useMemo(() => {
     const rows = [];

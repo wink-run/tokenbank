@@ -50,7 +50,7 @@ TokenBank 统一提供模型、资产、设备和智能体。先判断用户要�
 ## 配置
 
 - TOKENBANK_BASE_URL 是运行网关根地址，例如 http://127.0.0.1:11430，不含 /v1。11431 是管理端口。容器或异机上的 localhost 指向应用自己，使用部署端可达的受信地址。跨公网用 HTTPS。禁止向不受信的重定向转发凭据。
-- 通用应用绑定的 Key 用 TOKENBANK_APP_KEY，网关智能体 Key 用 TOKENBANK_KEY。按接入目标选择一项，不用权限更大的 Key 自动兜底。通过服务端密钥管理或本地未跟踪的环境文件注入。只在 .env.example 留空值，不读取、打印或要求把真实密钥贴入对话。
+- 调用智能体一律用 TOKENBANK_KEY，包括通用智能体。直接调用模型时用应用绑定的 TOKENBANK_APP_KEY。通过服务端密钥管理或本地未跟踪的环境文件注入。只在 .env.example 留空值，不读取、打印或要求把真实密钥贴入对话。
 - TOKENBANK_HARNESS_ID 保存完整目标，不截断前缀、路由名、@mine 或设备后缀。多个目标可用 TOKENBANK_NEWS_QA、TOKENBANK_NEWS_EDIT 等独立变量。模型调用单独用 TOKENBANK_MODEL。
 - 所有请求使用 Authorization: Bearer <服务端密钥>，POST JSON 使用 Content-Type: application/json。路径从根地址拼接一次。
 

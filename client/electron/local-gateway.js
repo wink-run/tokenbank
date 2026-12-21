@@ -4680,6 +4680,32 @@ function handleRequest(req, res) {
     return;
   }
 
+  // 另一台自己的设备要在本机移除外部智能体。只接受设备通道，雇来的连接不能动
+  if (method === 'POST' && cleanPath === '/v1/devices/self/externals/remove') {
+    const meshGlue = require('./mesh/glue');
+    const reply = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    if (!meshGlue.isMeshRequest(req.headers) || meshGlue.hireGrant(req.headers)) {
+      req.resume();
+      reply(403, { error: { message: 'only my own devices can remove an external agent', type: 'forbidden' } });
+      return;
+    }
+    const parts = [];
+    req.on('data', (c) => parts.push(c));
+    req.on('end', async () => {
+      let body = {};
+      try { body = JSON.parse(Buffer.concat(parts).toString() || '{}'); } catch { reply(400, { error: { message: 'Invalid JSON' } }); return; }
+      try {
+        const out = meshGlue.removeExternalHere(body.id);
+        const node = meshGlue.getNode?.();
+        if (node) await node.tick();
+        reply(200, out);
+      } catch (e) {
+        reply(e.status || 500, { error: { message: e.message, type: 'invalid_request_error' } });
+      }
+    });
+    return;
+  }
+
   // 另一台自己的设备把资产装到本机。经隧道来的用设备网络 Key；本机调用用网关 Key
   if (method === 'POST' && cleanPath === '/v1/devices/self/resources') {
     const meshGlue = require('./mesh/glue');

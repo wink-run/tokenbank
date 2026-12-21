@@ -99,4 +99,6 @@ test('资产安装只放行这一条路径', () => {
   assert.equal(tunnel.isAllowed('POST', '/v1/devices/self/resources'), true);
   assert.equal(tunnel.isAllowed('GET', '/v1/devices/self/resources'), false);
   assert.equal(tunnel.isAllowed('POST', '/v1/devices/self/resources/extra'), false);
+  assert.equal(tunnel.isAllowed('POST', '/v1/devices/self/externals/remove'), true);
+  assert.equal(tunnel.isAllowed('GET', '/v1/devices/self/externals/remove'), false);
 });

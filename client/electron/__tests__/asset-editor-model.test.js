@@ -27,11 +27,11 @@ test('reducer toggle：有就去掉、没有就加上，空值忽略', () => {
   assert.deepEqual(M.editorReducer({}, { type: 'toggle', field: 'mcp', value: 'x' }).mcp, ['x']);
 });
 
-test('createForm：按筛选预选类型、图片提示词、标签；未知类型回落到提示词', () => {
-  const f = M.createForm({ presetType: '', pickType: true, typeFilter: 'prompt', promptKindFilter: 'image', tagFilter: 'writing' });
+test('createForm：按筛选预选类型、图片提示词；未知类型回落到提示词', () => {
+  const f = M.createForm({ presetType: '', pickType: true, typeFilter: 'prompt', promptKindFilter: 'image' });
   assert.equal(f.type, 'prompt');
   assert.equal(f.promptKind, 'image');
-  assert.equal(f.tagsText, 'writing');
+  assert.equal(f.tagsText, '');
   assert.equal(f.pickType, true);
   assert.equal(f.asStep, 'brief');
   assert.equal(M.createForm({ presetType: 'assistant', typeFilter: 'mcp' }).type, 'assistant');

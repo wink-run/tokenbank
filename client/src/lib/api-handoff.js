@@ -9,7 +9,8 @@ export function buildApiHandoff(skill, { origin, target, kind, mode }) {
   const config = {
     base_url: url.origin,
     endpoint: model ? '/v1/chat/completions' : '/v1/agent/responses',
-    key_env: model || kind === 'app' ? 'TOKENBANK_APP_KEY' : 'TOKENBANK_KEY',
+    // 调模型用应用 Key；调智能体一律用网关 Key
+    key_env: model ? 'TOKENBANK_APP_KEY' : 'TOKENBANK_KEY',
     ...(model ? { model: target } : { harness_id: target }),
     mode: modes.includes(mode) ? mode : modes[0],
     modes,
