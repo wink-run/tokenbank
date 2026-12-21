@@ -9,10 +9,10 @@ const mcp = require('../tokenbank-mcp');
 const gateway = require('../mcp-gateway-server');
 const access = require('../mcp-access');
 const ext = require('../external-agents');
-const uri = 'tokenbank://skills/tokenbank-api/SKILL.md';
-const body = fs.readFileSync(path.join(__dirname, '../skills/tokenbank-api/SKILL.md'), 'utf8');
+const uri = 'tokenbank://skills/tokenbank-skill/SKILL.md';
+const body = fs.readFileSync(path.join(__dirname, '../skills/tokenbank-skill/SKILL.md'), 'utf8');
 const msg = (method, params = {}) => ({ jsonrpc: '2.0', id: 1, method, params });
-const lookup = { type: 'skill', name: '#builtin:tokenbank-api' };
+const lookup = { type: 'skill', name: '#builtin:tokenbank-skill' };
 
 test('app MCP discovers the bundled guide and rechecks permissions on read', async t => {
   let level = 'read';
@@ -20,7 +20,9 @@ test('app MCP discovers the bundled guide and rechecks permissions on read', asy
   const send = (op, params) => gateway.handleMcpMessage(msg(op,params), 'codex');
   const init = (await send('initialize')).result;
   assert.ok(init.capabilities.resources);
-  assert.match(init.instructions, /#builtin:tokenbank-api/);
+  assert.match(init.instructions, /#builtin:tokenbank-skill/);
+  const legacy = 'tokenbank://skills/tokenbank-api/SKILL.md';
+  assert.equal((await send('resources/read',{uri:legacy})).result.contents[0].text,body);
   for (level of ['read','operate','full']) {
     assert.equal((await send('resources/list')).result.resources[0].uri,uri);
     assert.equal((await send('resources/read',{uri})).result.contents[0].text,body);
@@ -28,6 +30,7 @@ test('app MCP discovers the bundled guide and rechecks permissions on read', asy
   assert.deepEqual((await send('resources/templates/list')).result.resourceTemplates,[]);
   assert.equal((await send('resources/read',{uri:uri+'/../other'})).error.code,-32002);
   level = 'off';
+  assert.equal((await send('resources/read',{uri:legacy})).error.code,-32002);
   assert.deepEqual((await send('resources/list')).result.resources,[]);
   assert.equal((await send('resources/read',{uri})).error.code,-32002);
   assert.ok((await send('tools/call',{name:'tb_get_resource',arguments:lookup})).result.isError);
@@ -52,15 +55,18 @@ test('external agent must be active and authorized even for the bundled guide', 
 });
 
 test('tool-only clients can read the default guide without shadowing a user skill', async t => {
-  const user = { id:'s1', name:'tokenbank-api', type:'skill', content:'user version' };
+  const user = { id:'s1', name:'tokenbank-skill', type:'skill', content:'user version' };
   const own = [];
   tools.setResourceManager({listSkillsForClient:()=>own, listResources:()=>own});
   t.after(()=>tools.setResourceManager(null));
   const call = async (name,args) => (await tools.callTool(name,args,{clientId:'cursor',level:'read'})).content[0].text;
-  assert.match(await call('tb_list_resources',{type:'skill',query:'TokenBank'}),/#builtin:tokenbank-api/);
+  assert.match(await call('tb_list_resources',{type:'skill',query:'TokenBank'}),/#builtin:tokenbank-skill/);
   assert.doesNotMatch(await call('tb_list_resources',{type:'skill',query:'unrelated'}),/#builtin/);
   const byName = {type:'skill',name:user.name};
   assert.equal(await call('tb_get_resource',byName),body);
+  for (const name of ['tokenbank-api', '#builtin:tokenbank-api']) {
+    assert.equal(await call('tb_get_resource',{type:'skill', name}),body);
+  }
   own.push(user);
   assert.match(await call('tb_get_resource',byName),/user version/);
   assert.equal(await call('tb_get_resource',lookup),body);

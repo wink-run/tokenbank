@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const skill = fs.readFileSync(path.join(__dirname,'../skills/tokenbank-api/SKILL.md'),'utf8');
+const skill = fs.readFileSync(path.join(__dirname,'../skills/tokenbank-skill/SKILL.md'),'utf8');
 let build;
 test.before(async () => { build = (await import('../../src/lib/api-handoff.js')).buildApiHandoff; });
 const config = text => JSON.parse(text.split('```json\n').at(-1).split('\n```')[0]);
@@ -12,7 +12,7 @@ const opts = { origin:'https://user:secret@gateway.example:12999/v1?key=secret#s
 
 test('Codex skill is portable and only serializes public fields', () => {
   const text = build(skill,opts);
-  assert.match(text,/^---\nname: tokenbank-api\ndescription: .+\n---/);
+  assert.match(text,/^---\nname: tokenbank-skill\ndescription: .+\n---/);
   assert.doesNotMatch(text,/secret/);
   assert.deepEqual(config(text), {base_url:'https://gateway.example:12999',endpoint:'/v1/agent/responses',
     key_env:'TOKENBANK_KEY',harness_id:opts.target,mode:'follow',modes:['sync','stream','follow','async']});

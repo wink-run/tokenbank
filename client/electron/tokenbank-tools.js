@@ -13,16 +13,16 @@ const LEVELS = ['off', 'read', 'operate', 'full'];
 const GUARDIAN_CLIENT_ID = 'guardian-chat';
 
 // Read-only virtual skill shared by all clients. No asset or projection writes.
-const GUIDE_REF = '#builtin:tokenbank-api';
+const GUIDE_REF = '#builtin:tokenbank-skill';
 const GUIDE = Object.freeze({
-  uri: 'tokenbank://skills/tokenbank-api/SKILL.md',
-  name: 'tokenbank-api',
+  uri: 'tokenbank://skills/tokenbank-skill/SKILL.md',
+  name: 'tokenbank-skill',
   mimeType: 'text/markdown',
   description: 'TokenBank 内置使用指南：模型、资产、智能体、设备、例程和 API 接入',
 });
 const GUIDE_HINT = `按需读取 TokenBank 内置技能：tb_get_resource({"type":"skill","name":"${GUIDE_REF}"})。`;
 function readGuide() {
-  return fs.readFileSync(path.join(__dirname, 'skills', 'tokenbank-api', 'SKILL.md'), 'utf8');
+  return fs.readFileSync(path.join(__dirname, 'skills', 'tokenbank-skill', 'SKILL.md'), 'utf8');
 }
 
 /** 连上时给模型看一次的用法说明（以前每次 tb_list_agents 都附一段规则，现在只说这一次） */
@@ -1231,7 +1231,7 @@ async function getResource(args, ctx) {
     try { return textResult(readGuide()); }
     catch { return textResult('内置 TokenBank 技能暂不可用，请检查安装包。', true); }
   };
-  if ((!type || type === 'skill') && ref === GUIDE_REF) return guide();
+  if ((!type || type === 'skill') && (ref === GUIDE_REF || ref === '#builtin:tokenbank-api')) return guide();
   const store = rm();
   const cid = ctx.clientId || '';
   const mode = String(args.mode || 'activate').toLowerCase();
@@ -1248,7 +1248,7 @@ async function getResource(args, ctx) {
         : textResult(`没有给你用的${TYPE_TEXT[type]}：${ref}。先 tb_list_resources(type=${type}) 看看。`, true);
     }
     // An existing user asset retains its normal lookup by name.
-    if ((!type || type === 'skill') && ref === GUIDE.name &&
+    if ((!type || type === 'skill') && (ref === GUIDE.name || ref === 'tokenbank-api') &&
         !findManagedResource(store, type || null, ref, cid)) return guide();
     if (isGuardian(ctx)) {
       const record = findManagedResource(store, type || null, ref, cid);

@@ -1,5 +1,5 @@
 ---
-name: tokenbank-api
+name: tokenbank-skill
 description: Use TokenBank (Token Bank) for model selection, reusable assets, prompts, skills, MCP tools, memory, device diagnostics, agent delegation and application APIs. 当用户要了解 TokenBank、查找或复用模型与资产、使用已有智能体、排查服务链路、规划例程或开发应用时使用。也适用于用户提到的已接入工具和项目约定。
 ---
 

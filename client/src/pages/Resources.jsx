@@ -1,5 +1,5 @@
 import ApiSkill from '../components/ApiSkill';
-import tokenBankGuide from '../../electron/skills/tokenbank-api/SKILL.md?raw';
+import tokenBankGuide from '../../electron/skills/tokenbank-skill/SKILL.md?raw';
 import MemoryLibrary, { useMemoryCount } from '../components/MemoryLibrary';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -457,7 +457,7 @@ export default function Resources() {
   const { t, lang } = useLang();
   // MCP 按需提供的只读技能，仅合入展示列表，不写入本机扫描、投射或清理数据。
   const guideSkill = useMemo(() => ({
-    type: 'skill', source: 'builtin', name: 'tokenbank-api',
+    type: 'skill', source: 'builtin', name: 'tokenbank-skill',
     description: lang === 'en'
       ? 'Discover models, reuse assets and call agents through TokenBank.'
       : '通过 TokenBank 查找模型、复用资产和调用智能体。',
@@ -2824,7 +2824,7 @@ export default function Resources() {
         }
       }
       if (!typeFilter || typeFilter === 'skill') {
-        if (!effectiveAppFilter) visit(guideSkill);
+        visit(guideSkill);
         for (const item of discovered) {
           if (effectiveAppFilter
             && !(item.agents || []).some(a => a.agentId === effectiveAppFilter)) continue;
@@ -3229,7 +3229,7 @@ export default function Resources() {
             || (r.projections || []).some(p => p.agentId === effectiveAppFilter));
     const skillRows = skillBase.filter(matchLayer);
 
-    const showGuide = showSkills && !effectiveAppFilter && !layerFilter
+    const showGuide = showSkills && !layerFilter
       && matchTag(guideSkill) && matchQuery(guideSkill);
     if (!showGuide && managedRows.length + skillRows.length === 0) {
       // 有本机 skill / 资源,但被来源应用筛选过滤空了
@@ -3303,7 +3303,7 @@ export default function Resources() {
       })
       .map(toLibraryItem);
     if (showGuide) {
-      rows.unshift(toLibraryItem({ key: 'builtin:tokenbank-api', kind: 'guide', item: guideSkill }));
+      rows.unshift(toLibraryItem({ key: 'builtin:tokenbank-skill', kind: 'guide', item: guideSkill }));
     }
     // 同系列技能折叠成一组；搜索时全部展开
     const searching = !!debouncedQuery;
@@ -3671,7 +3671,7 @@ export default function Resources() {
         </div>
         <div className="hidden md:block min-w-0 overflow-hidden">
           {li.kind === 'guide'
-            ? <span className="text-xs text-zinc-500">{lang === 'en' ? 'Built-in MCP' : '内置 MCP'}</span>
+            ? <span className="text-xs text-zinc-500">{lang === 'en' ? 'All agents' : '全部可用'}</span>
             : renderAppNames(li.apps, li.type, li)}
         </div>
         <div className="hidden md:flex items-start gap-1.5 text-[11px] min-w-0">

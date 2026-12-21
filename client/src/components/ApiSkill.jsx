@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import skill from '../../electron/skills/tokenbank-api/SKILL.md?raw';
+import skill from '../../electron/skills/tokenbank-skill/SKILL.md?raw';
 import { buildApiHandoff } from '../lib/api-handoff';
 import { copyText } from '../lib/resource-enable';
 
@@ -32,6 +32,6 @@ export default function ApiSkill({ origin, target, kind, mode, t, general = fals
     </div>
     {status === 'manual' && <textarea readOnly rows={5} aria-label={t('handoff.copy')}
       onFocus={e => e.target.select()} className="w-full rounded-lg p-2 bg-zinc-500/5" value={prompt}/>}
-    <p className="text-zinc-500 break-all">{t('handoff.path')} <code>.agents/skills/tokenbank-api/SKILL.md</code></p>
+    <p className="text-zinc-500 break-all">{t('handoff.path')} <code>.agents/skills/tokenbank-skill/SKILL.md</code></p>
   </details>;
 }

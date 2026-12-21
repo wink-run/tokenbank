@@ -16,7 +16,7 @@ RUN npm config set registry "$NPM_REGISTRY" \
 COPY index.html vite.config.js tailwind.config.js postcss.config.js ./
 COPY shared ./shared
 # ApiSkill.jsx imports this bundled guide through Vite's ?raw loader.
-COPY electron/skills/tokenbank-api/SKILL.md ./electron/skills/tokenbank-api/SKILL.md
+COPY electron/skills/tokenbank-skill/SKILL.md ./electron/skills/tokenbank-skill/SKILL.md
 COPY src ./src
 
 RUN npx vite build
