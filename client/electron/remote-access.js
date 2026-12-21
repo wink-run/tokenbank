@@ -10,9 +10,33 @@
 
 const http = require('http');
 const { EventEmitter } = require('events');
+const { execFileSync } = require('child_process');
 const remoteAuth = require('../shared/remote-auth');
 const fileServe = require('../shared/file-serve');
 const backendUrls = require('../shared/backend-urls');
+
+const FIREWALL_RULE = 'Token Bank Remote Access';
+
+/** Windows 默认会拦局域网进来的连接。能加上规则就加，没权限时把原因留给设置页。 */
+function allowWindowsFirewall(port) {
+  if (process.platform !== 'win32') return '';
+  const exe = process.execPath;
+  try {
+    execFileSync('netsh', ['advfirewall', 'firewall', 'delete', 'rule', `name=${FIREWALL_RULE}`], {
+      stdio: 'ignore', timeout: 4000, windowsHide: true,
+    });
+  } catch { /* 还没有这条规则 */ }
+  try {
+    execFileSync('netsh', [
+      'advfirewall', 'firewall', 'add', 'rule',
+      `name=${FIREWALL_RULE}`, 'dir=in', 'action=allow', `program=${exe}`,
+      'enable=yes', 'profile=any', 'protocol=TCP', `localport=${port}`,
+    ], { stdio: 'ignore', timeout: 4000, windowsHide: true });
+    return '';
+  } catch {
+    return 'firewall';
+  }
+}
 
 const ALLOWED_PREFIXES = ['resource:', 'agent:', 'community:', 'guardian:', 'mcp:', 'sessions:',
   'gateway:', 'localStats:', 'localConfig:', 'policies:', 'config:', 'apps:', 'device:'];
@@ -193,7 +217,8 @@ function start(ctx, port) {
     });
     s.listen(port, '0.0.0.0', () => {
       server = s;
-      state = { running: true, port, error: '' };
+      // 服务已经在听，防火墙没加上时仍保持运行，设置页提示去放行
+      state = { running: true, port, error: allowWindowsFirewall(port) };
       resolve(status(ctx));
     });
   });

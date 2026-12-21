@@ -44,7 +44,7 @@ function note(req) {
 }
 
 // VPN、虚拟机、USB 网桥的地址，手机在家里的 Wi-Fi 上连不到
-const VIRTUAL_IFACE = /^(utun|ipsec|ppp|awdl|llw|bridge|gif|stf|vmnet|vboxnet|vnic|docker|veth|br-|cni|flannel|zt|tailscale|wg|anpi|pktap|lo|gpd|tun|tap|wintun|vethernet)/i;
+const VIRTUAL_IFACE = /^(utun|ipsec|ppp|awdl|llw|bridge|gif|stf|vmnet|vboxnet|vnic|docker|veth|br-|cni|flannel|zt|tailscale|wg|anpi|pktap|lo|gpd|tun|tap|wintun|vethernet|vmware|virtualbox|hyper-v|npcap|bluetooth)/i;
 
 let probeCache = { key: '', at: 0, addrs: null };
 
@@ -122,6 +122,20 @@ function parseIpRoute(text) {
   return routes;
 }
 
+/** Windows 的 route print：默认路由的 Interface 列是本机地址，不是网卡名 */
+function parseRoutePrint(text) {
+  const routes = [];
+  for (const line of String(text || '').split('\n')) {
+    const p = line.trim().split(/\s+/);
+    if (p[0] !== '0.0.0.0' || p[1] !== '0.0.0.0' || p.length < 4) continue;
+    const gateway = p[2];
+    const address = p[3];
+    if (!/^\d+\.\d+\.\d+\.\d+$/.test(gateway) || !/^\d+\.\d+\.\d+\.\d+$/.test(address)) continue;
+    routes.push({ gateway, netif: '', address, flags: '', ifscope: false });
+  }
+  return routes;
+}
+
 function readDefaultRoutes() {
   try {
     if (process.platform === 'darwin') {
@@ -131,6 +145,10 @@ function readDefaultRoutes() {
     if (process.platform === 'linux') {
       const out = execFileSync('ip', ['-4', 'route', 'show', 'default'], { encoding: 'utf8', timeout: 1500 });
       return parseIpRoute(out);
+    }
+    if (process.platform === 'win32') {
+      const out = execFileSync('route', ['print', '-4'], { encoding: 'utf8', timeout: 1500, windowsHide: true });
+      return parseRoutePrint(out);
     }
   } catch { /* 读不到路由时退回按网卡名挑 */ }
   return [];
@@ -148,6 +166,8 @@ function pickReachable(ifaces, routes) {
     if (!route?.gateway) continue;
     for (const iface of v4) {
       if (route.netif && iface.name !== route.netif) continue;
+      // Windows 路由表给的是这块网卡自己的地址
+      if (route.address && iface.address !== route.address) continue;
       if (!sameSubnet(route.gateway, iface.address, iface.netmask)) continue;
       matched.push({
         name: iface.name,
@@ -190,7 +210,9 @@ function pickReachable(ifaces, routes) {
 function gatewayAlive(source, gateway) {
   const args = process.platform === 'linux'
     ? ['-c', '1', '-W', '1', '-I', source, gateway]
-    : ['-c', '1', '-W', '800', '-S', source, gateway];
+    : process.platform === 'win32'
+      ? ['-n', '1', '-w', '800', '-S', source, gateway]
+      : ['-c', '1', '-W', '800', '-S', source, gateway];
   try {
     execFileSync('ping', args, { stdio: 'ignore', timeout: 1500 });
     return true;
@@ -270,6 +292,7 @@ module.exports = {
     pickReachable,
     parseNetstat,
     parseIpRoute,
+    parseRoutePrint,
     collectIfaces,
     hooks,
   },

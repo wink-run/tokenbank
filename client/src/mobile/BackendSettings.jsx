@@ -125,12 +125,16 @@ function MyDevices({ embedded, current }) {
     setErrId('');
     try {
       // 每个地址同时试，按报上来的顺序取第一个连得上的
-      const results = await Promise.all(d.admin_urls.map((u) => probeBackend(u, { timeoutMs: 5000 })));
+      const results = await Promise.all(d.admin_urls.map((u) => probeBackend(u, { timeoutMs: 8000 })));
       const hit = results.find((r) => r.ok);
       if (hit) { switchTo(hit.url, embedded, d.name || ''); return; }
       // 连上了但不让进（没登录 / 别的账号）比「连不上」更有用
-      const authErr = results.map((r) => r.error).find((e) => ['backend_not_signed_in', 'wrong_account', 'auth_required'].includes(e));
-      setErrCode(authErr || 'unreachable_all');
+      const errors = results.map((r) => r.error);
+      const authErr = errors.find((e) => ['backend_not_signed_in', 'wrong_account', 'auth_required'].includes(e));
+      if (authErr) setErrCode(authErr);
+      else if (errors.length && errors.every((e) => e === 'timeout')) setErrCode('timeout');
+      else if (/win/i.test(String(d.platform || ''))) setErrCode('unreachable_windows');
+      else setErrCode('unreachable_all');
       setErrId(d.id);
     } catch {
       setErrId(d.id);

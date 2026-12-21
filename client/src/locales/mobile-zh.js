@@ -240,6 +240,7 @@ export default {
   'mobile.backend.noDevicesHint': '在自己的电脑或服务器上安装 Token Bank（桌面版、命令行版或 Docker 都行），登录同一个账号后会出现在这里，点一下就能连。',
   'mobile.backend.install': '去安装',
   'mobile.backend.err.unreachable_all': '这些地址都连不上：确认手机和后端在同一网络，或地址可从外网访问',
+  'mobile.backend.err.unreachable_windows': '连不上这台 Windows 电脑。确认手机和电脑在同一网络，并在电脑上允许 Token Bank 通过防火墙',
   'mobile.backend.title': '后端连接',
   'mobile.backend.back': '返回',
   'mobile.backend.disconnect': '断开后端',

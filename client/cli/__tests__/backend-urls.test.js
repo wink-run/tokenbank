@@ -73,6 +73,25 @@ test('两张真网卡都在默认路由上时，只留网关有回应的', () =>
   }
 });
 
+test('Windows 默认路由按本机地址选出局域网网卡', () => {
+  const text = [
+    'IPv4 Route Table',
+    'Active Routes:',
+    'Network Destination        Netmask          Gateway       Interface  Metric',
+    '          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.37     25',
+    '        0.0.0.0          0.0.0.0         172.22.0.1     172.22.16.1    5000',
+  ].join('\n');
+  const routes = urls._internal.parseRoutePrint(text);
+  assert.deepEqual(routes.map((r) => r.address), ['192.168.1.37', '172.22.16.1']);
+  const ifaces = urls._internal.collectIfaces({
+    'WLAN': [{ address: '192.168.1.37', netmask: '255.255.255.0', family: 'IPv4', internal: false }],
+    'vEthernet (WSL)': [{ address: '172.22.16.1', netmask: '255.255.240.0', family: 'IPv4', internal: false }],
+    'VMware Network Adapter VMnet8': [{ address: '192.168.37.106', netmask: '255.255.255.0', family: 'IPv4', internal: false }],
+  });
+  const picked = urls._internal.pickReachable(ifaces, routes).map((r) => r.address);
+  assert.deepEqual(picked, ['192.168.1.37']);
+});
+
 test('VPN 拿走默认路由时，仍用真网卡上的局域网地址', () => {
   const text = [
     'Destination        Gateway            Flags        Netif Expire',

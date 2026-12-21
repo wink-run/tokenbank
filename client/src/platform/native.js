@@ -109,6 +109,60 @@ function isRelativeApi(url) {
   return typeof url === 'string' && url.startsWith('/api/');
 }
 
+function isAndroidApp() {
+  try { return isNativeApp() && window.Capacitor?.getPlatform?.() === 'android'; } catch { return false; }
+}
+
+function headerMap(headers) {
+  const out = {};
+  new Headers(headers || undefined).forEach((value, key) => { out[key] = value; });
+  return out;
+}
+
+/**
+ * Android 页面来源是 https://localhost，WebView 访问局域网 http 后端经常直接失败。
+ * 明文请求改走系统网络，不经过 WebView。
+ */
+async function androidHttpFetch(url, init = {}) {
+  const http = window.Capacitor?.Plugins?.CapacitorHttp;
+  if (!http?.request) throw new TypeError('CapacitorHttp unavailable');
+  if (init.signal?.aborted) {
+    const err = new Error('Aborted');
+    err.name = 'AbortError';
+    throw err;
+  }
+  const method = String(init.method || 'GET').toUpperCase();
+  const pending = http.request({
+    url,
+    method,
+    headers: headerMap(init.headers),
+    data: init.body == null || method === 'GET' || method === 'HEAD' ? undefined : init.body,
+    responseType: 'text',
+    connectTimeout: 8000,
+    readTimeout: 8000,
+  });
+  const res = await new Promise((resolve, reject) => {
+    const onAbort = () => {
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    init.signal?.addEventListener?.('abort', onAbort, { once: true });
+    pending.then(resolve, reject).finally(() => init.signal?.removeEventListener?.('abort', onAbort));
+  });
+  const body = typeof res.data === 'string' ? res.data : (res.data == null ? '' : JSON.stringify(res.data));
+  return new Response(body, { status: res.status || 0, headers: res.headers || {} });
+}
+
+/** App 里访问后端：Android 的 http 走原生请求，其余仍用原来的 fetch */
+function backendFetch(url, init, origFetch = window.fetch.bind(window)) {
+  if (isAndroidApp() && typeof url === 'string' && /^http:\/\//i.test(url)
+    && window.Capacitor?.Plugins?.CapacitorHttp?.request) {
+    return androidHttpFetch(url, init);
+  }
+  return origFetch(url, init);
+}
+
 /** 账号登录令牌：后端不在本机时，管理口凭它认出是不是同一个账号 */
 function accountToken() {
   try { return localStorage.getItem('token') || ''; } catch { return ''; }
@@ -136,11 +190,13 @@ export function installApiRouting() {
   const origFetch = window.fetch.bind(window);
   window.fetch = (input, init) => {
     const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : null);
-    if (url == null || !isRelativeApi(url)) return origFetch(input, init);
+    if (url == null) return origFetch(input, init);
+    // 探测后端时用的是完整地址，Android 上同样改走原生请求
+    if (!isRelativeApi(url)) return backendFetch(url, init, origFetch);
     if (!native) return origFetch(input, withAuth(init));
     const backend = getBackendUrl();
     if (!backend) return Promise.reject(new TypeError('backend not configured'));
-    return origFetch(backend + url, withAuth(init));
+    return backendFetch(backend + url, withAuth(init), origFetch);
   };
 
   if (!native) return;

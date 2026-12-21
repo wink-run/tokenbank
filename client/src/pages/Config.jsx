@@ -59,6 +59,7 @@ function RemoteAccessRow() {
   }
   let note = '';
   if (st.enabled && st.error === 'port_in_use') note = t('settings.remoteAccessPortInUse', { port: st.port });
+  else if (st.enabled && st.error === 'firewall') note = t('settings.remoteAccessFirewall', { port: st.port });
   else if (st.enabled && st.error) note = st.error;
   else if (st.enabled && !st.signed_in) note = t('settings.remoteAccessNeedLogin');
   return (

@@ -240,6 +240,7 @@ export default {
   'mobile.backend.noDevicesHint': 'Install Token Bank on your own computer or server (desktop app, command line or Docker) and sign in with the same account. It shows up here, one tap to connect.',
   'mobile.backend.install': 'How to install',
   'mobile.backend.err.unreachable_all': "Couldn't reach any of its addresses. Check the phone and backend are on the same network, or the address is reachable from outside",
+  'mobile.backend.err.unreachable_windows': "Couldn't reach this Windows PC. Check the phone and PC share a network, and allow Token Bank through the PC firewall",
   'mobile.backend.title': 'Backend',
   'mobile.backend.back': 'Back',
   'mobile.backend.disconnect': 'Disconnect backend',
