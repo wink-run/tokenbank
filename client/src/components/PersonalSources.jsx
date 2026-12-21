@@ -1386,7 +1386,7 @@ function ModelChipGroups({
     ].filter(Boolean).join(' · ');
     return (
       <button key={name} type="button" title={tip} onClick={() => onOpen(name)}
-        className={`inline-flex items-center gap-1.5 max-w-full min-h-[32px] md:min-h-[28px] px-2.5 rounded-lg text-xs transition-colors ${
+        className={`inline-flex items-center gap-1.5 max-w-full max-sm:w-full max-sm:flex-wrap min-h-[44px] md:min-h-[28px] px-2.5 rounded-lg text-xs transition-colors ${
           chainModel === name ? 'border-[1.5px] border-blue-500 bg-blue-50/70 dark:bg-blue-950/30'
             : it.offline ? 'border border-dashed border-blue-200 dark:border-blue-900/60 bg-zinc-50/70 dark:bg-zinc-800/40 text-zinc-400'
             : it.communityOnly && !dim ? 'border border-blue-300 dark:border-blue-800 bg-white dark:bg-zinc-800'
@@ -1395,7 +1395,7 @@ function ModelChipGroups({
                 : 'border border-zinc-200 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800/70 hover:border-zinc-400/70'
         } ${off ? 'opacity-60' : ''}`}>
         {!dim && <span className={`w-2 h-2 rounded-full shrink-0 ${it.probingThis ? 'bg-green-400 tb-probe-pulse' : speedDotClass(it.bucket)}`} />}
-        <span className={`truncate ${dim ? '' : 'text-zinc-800 dark:text-zinc-200'}`}>{name}</span>
+        <span className={`max-sm:flex-1 max-sm:min-w-[45%] max-sm:break-all max-sm:text-left sm:truncate ${dim ? '' : 'text-zinc-800 dark:text-zinc-200'}`}>{name}</span>
         {it.mType && it.mType !== 'chat' && (
           <span className={`shrink-0 text-[10px] leading-none px-1 py-0.5 rounded ${modelTypeBtnClass(it.mType)}`}>{modelTypeLabel(it.mType, t)}</span>
         )}

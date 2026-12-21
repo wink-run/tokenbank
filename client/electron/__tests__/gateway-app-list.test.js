@@ -29,6 +29,15 @@ test('today task stats are also split per agent: tasks, succeeded, average time'
   const st = executor.todayTaskStats();
   assert.equal(st.tasks, 3);
   assert.equal(st.failed, 1);
+  assert.equal(st.failedToday, 1);
+  assert.deepEqual(executor.listFailedToday().tasks.map(r => r.id), ['t2']);
+  try {
+    ins.run('work-cancel', 'codex', 'cancel', 'cancelled', now, now);
+    assert.equal(executor.todayTaskStats().failedToday, 1);
+    assert.deepEqual(executor.listFailedToday().tasks.map(r => r.id), ['t2']);
+  } finally {
+    db.prepare("DELETE FROM agent_tasks WHERE id = 'work-cancel'").run();
+  }
   assert.deepEqual(st.by_agent['assistant:weekly'], { tasks: 2, ok: 1, running: 0, failed: 1, avg_duration_ms: 4000 });
   assert.equal(st.by_agent.codex.tasks, 1);
   assert.equal(st.by_agent.codex.running, 1);

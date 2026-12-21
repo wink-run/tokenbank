@@ -3639,10 +3639,34 @@ class AgentExecutor extends EventEmitter {
       tasks: all.tasks,
       running: all.running,
       failed: all.failed,
+      // 历史统计包含取消；工作台只展示真实失败。
+      failedToday: rows.filter(r => r.status === 'failed').length,
       avg_duration_ms: all.avg_duration_ms,
       by_agent: byAgent,
       active_targets: Array.from(active, ([agent_id, n]) => ({ agent_id, n })),
     };
+  }
+
+  listFailedToday(offset = 0) {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const rows = this._getDb().prepare(`
+      SELECT id, agent_id, prompt, error, context, created_at FROM agent_tasks
+      WHERE status = 'failed' AND created_at >= ?
+      ORDER BY created_at DESC, id DESC LIMIT 21 OFFSET ?
+    `).all(start.getTime(), Number.isSafeInteger(offset) && offset >= 0 ? offset : 0);
+    const tasks = rows.slice(0, 20).map(row => {
+      let ctx;
+      try { ctx = JSON.parse(row.context || '{}'); } catch { /* old record */ }
+      return {
+        id: row.id, agentId: row.agent_id, prompt: row.prompt, error: row.error,
+        createdAt: row.created_at, loopId: ctx?.loopId || null,
+        // 只允许手动发起的独立任务按原提示词重新提交。
+        manual: ctx?.taskOrigin === 'manual' && !ctx.loopId && !ctx.parentTaskId && !ctx.meshFrom
+          && !ctx.clientId && !ctx.httpIdempotency && !ctx.callContext && !ctx.agentRouteId && !ctx.teamId,
+      };
+    });
+    return { tasks, more: rows.length > 20 };
   }
 
   /**

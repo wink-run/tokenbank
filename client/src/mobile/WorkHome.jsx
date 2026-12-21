@@ -1,7 +1,12 @@
 // iOS App 的工作台：不用 Docker 网页版的左侧抽屉。
 // 首页是分组列表（智能体 / 模型 / 资产 / 交易 / 盘点 / 智能管家），点进去全屏，顶上一条返回栏。
 // 游乐场不在这里：对话统一走「智能体」栏。
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useDisplayPolling, usePageActive } from '../hooks/usePageActivity';
+import { loopApi } from '../api/loops';
+import { fetchLocalGatewayModelsJsonOnly } from '../api/gatewayModels';
+import { agentStatus, loopStatus, modelCount } from './workStatus.mjs';
+import FailedTasks from './FailedTasks';
 import { useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
 import { getBackendUrl } from '../platform/native';
@@ -63,29 +68,73 @@ function BackendCard() {
   );
 }
 
+function useWorkStatus() {
+  const [status, setStatus] = useState({});
+  const version = useRef(0);
+  useEffect(() => () => { version.current++; }, []);
+  useDisplayPolling(async () => {
+    const current = ++version.current;
+    async function refresh(key, fetchData, summarize) {
+      let value = null;
+      let timer;
+      try {
+        const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 12000); });
+        value = summarize(await Promise.race([fetchData(), timeout]));
+      } catch { /* offline or older gateway */ }
+      finally { clearTimeout(timer); }
+      if (version.current === current) setStatus(prev => ({ ...prev, [key]: value }));
+    }
+    await Promise.all([
+      refresh('agents', () => window.electronAPI?.agent?.taskStats(), agentStatus),
+      refresh('loops', () => loopApi('list'), loopStatus),
+      refresh('models', fetchLocalGatewayModelsJsonOnly, modelCount),
+    ]);
+  }, 30000);
+  return status;
+}
+
 export default function WorkHome() {
+  const { agents, loops, models } = useWorkStatus();
+  const active = usePageActive();
+  const [failures, setFailures] = useState(false);
+  useEffect(() => { if (!active) setFailures(false); }, [active]);
   const { t } = useLang();
   const navigate = useNavigate();
+  const badges = {
+    '/gateway': agents && t('mobile.work.running', { n: agents.running }),
+    '/loops': loops && t(loops.attention ? 'mobile.work.attention' : 'mobile.work.enabled', { n: loops.attention || loops.enabled }),
+    '/providers': models != null && t('mobile.work.available', { n: models }),
+  };
   return (
-    <div className="tb-ios-screen h-full overflow-y-auto px-4 pb-6 flex flex-col gap-3">
+    <div className="tb-ios-screen h-full overflow-y-auto px-4 pb-6 flex flex-col gap-3 [&>*]:shrink-0">
       <h1 className="text-[32px] leading-tight font-bold tracking-tight text-zinc-900 dark:text-zinc-100">{t('mobile.tab.work')}</h1>
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 overflow-hidden">
         {WORK_PAGES.map((p, i) => (
-          <button key={p.labelKey} type="button" onClick={() => navigate(p.to, { state: p.state })}
-            className={`tb-press w-full text-left flex items-center gap-3 pl-3 ${i ? '' : ''}`}>
-            <span className={`w-8 h-8 rounded-lg ${p.color} text-white flex items-center justify-center shrink-0`} aria-hidden>
-              <svg viewBox="0 0 24 24" className="w-[18px] h-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={p.glyph} /></svg>
-            </span>
-            <div className={`min-w-0 flex-1 flex items-center gap-2 py-3 pr-3 ${i ? 'border-t border-zinc-900/5 dark:border-white/10' : ''}`}>
-              <div className="min-w-0 flex-1">
-                <div className="text-[16px] text-zinc-900 dark:text-zinc-100">{t(p.labelKey)}</div>
-                <div className="text-[12px] text-zinc-500 dark:text-zinc-400 truncate">{t(p.descKey)}</div>
+          <div key={p.labelKey} className={`flex items-center pr-3 ${i ? 'border-t border-zinc-900/5 dark:border-white/10' : ''}`}>
+            <button type="button" onClick={() => navigate(p.to, { state: p.to === '/loops' ? loops?.state : p.state })}
+              className="tb-press flex-1 min-w-0 text-left flex items-center gap-2 pl-3">
+              <span className={`w-8 h-8 rounded-lg ${p.color} text-white flex items-center justify-center shrink-0`} aria-hidden>
+                <svg viewBox="0 0 24 24" className="w-[18px] h-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={p.glyph} /></svg>
+              </span>
+              <div className="min-w-0 flex-1 grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-1 items-center py-3">
+                <div className="min-w-0">
+                  <div className="text-[16px] leading-tight break-words text-zinc-900 dark:text-zinc-100">{t(p.labelKey)}</div>
+                  <div className="text-[12px] text-zinc-500 dark:text-zinc-400 truncate">{t(p.descKey)}</div>
+                </div>
+                {badges[p.to] && <span className={`row-start-1 col-start-2 text-xs tabular-nums ${p.to === '/loops' && loops?.attention ? 'text-amber-700 dark:text-amber-400 font-medium' : 'text-zinc-500 dark:text-zinc-400'}`}>{badges[p.to]}</span>}
+                {!(p.to === '/gateway' && agents?.failed > 0) && <span className="col-start-3 row-start-1 text-zinc-300 dark:text-zinc-600 text-[20px]" aria-hidden>›</span>}
               </div>
-              <span className="text-zinc-300 dark:text-zinc-600 text-[20px]" aria-hidden>›</span>
-            </div>
-          </button>
+            </button>
+            {p.to === '/gateway' && agents?.failed > 0 && (
+              <button type="button" onClick={() => setFailures(true)}
+                className="ml-1 min-h-11 max-w-[34%] px-1 text-xs font-medium text-red-600 dark:text-red-400">
+                {t('mobile.work.failed', { n: agents.failed })}
+              </button>
+            )}
+          </div>
         ))}
       </div>
+      {active && failures && <FailedTasks onClose={() => setFailures(false)} />}
       <BackendCard />
     </div>
   );

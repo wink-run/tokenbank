@@ -403,8 +403,9 @@ function registerAgentHandlers() {
   });
 
   // 网关页点「今天」那一列。days 跟用量明细一样：1 今天，7 / 30 / 90 往前推
-  ipcMain.handle('agent:listTodayTasks', async (_event, { agentId, limit, days } = {}) => {
+  ipcMain.handle('agent:listTodayTasks', async (_event, { agentId, limit, days, failedOnly, offset } = {}) => {
     try {
+      if (failedOnly === true) return { success: true, ...agentExecutor.listFailedToday(offset) };
       return { success: true, tasks: agentExecutor.listTodayTasks(agentId, limit, days) };
     } catch (error) {
       console.error('[IPC] agent:listTodayTasks error:', error);

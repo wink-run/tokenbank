@@ -261,7 +261,7 @@ export function AssetMoreMenu({ items, label = 'More' }) {
     if (pos) { setPos(null); return; }
     const r = btnRef.current?.getBoundingClientRect();
     if (!r) return;
-    const menuH = list.length * 34 + 10;
+    const menuH = list.length * (window.innerWidth < 768 ? 44 : 34) + 10;
     const up = r.bottom + menuH + 8 > window.innerHeight;
     setPos({ right: Math.max(8, window.innerWidth - r.right), top: up ? undefined : r.bottom + 4, bottom: up ? window.innerHeight - r.top + 4 : undefined });
   };
@@ -276,7 +276,7 @@ export function AssetMoreMenu({ items, label = 'More' }) {
         aria-expanded={!!pos}
         title={label}
         aria-label={label}
-        className={`${ASSET_BTN_GHOST} !px-2.5 tracking-widest`}
+        className={`${ASSET_BTN_GHOST} !px-2.5 max-md:min-h-[44px] max-md:min-w-[44px] tracking-widest`}
       >
         ⋯
       </button>
@@ -295,7 +295,7 @@ export function AssetMoreMenu({ items, label = 'More' }) {
               disabled={it.disabled}
               title={it.title}
               onClick={() => { setPos(null); it.onClick?.(); }}
-              className={`block w-full text-left text-xs px-3 py-2 disabled:opacity-45 transition-colors ${
+              className={`block w-full max-md:min-h-[44px] text-left text-xs px-3 py-2 disabled:opacity-45 transition-colors ${
                 it.danger
                   ? 'text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30'
                   : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800'

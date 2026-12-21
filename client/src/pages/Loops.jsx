@@ -9,6 +9,7 @@ import { getGateway } from '../api/adapter';
 import { resolveLocalGatewayBase } from '../api/gatewayModels';
 import { copyText } from '../lib/resource-enable';
 import { GatewayToolbar, MAIN_BUTTON_CLASS, ROW_BUTTON_CLASS } from '../components/GatewayAgents';
+import { AssetMoreMenu } from '../components/ResourceAssetCard';
 import ResultDraft from '../components/ResultDraft';
 import ExecutionResult from '../components/ExecutionResult';
 
@@ -279,7 +280,14 @@ function LoopRow({rows, targets, row, executor, open, mode, onToggle, onEdit, t}
           </span>
         </span>
       </button>
-      <div className="flex gap-1.5 shrink-0">
+      <div className="sm:hidden shrink-0">
+        <AssetMoreMenu label={t('resources.moreActions')} items={[
+          {key:'history', label:t('loops.history'), onClick:()=>onToggle('history')},
+          row.trigger.kind==='event' && {key:'api', label:t('loops.eventSetup'), onClick:()=>onToggle('api')},
+          !row.archived && {key:'edit', label:t('gateway.common.edit'), disabled:busy, onClick:onEdit},
+        ]}/>
+      </div>
+      <div className="hidden sm:flex gap-1.5 shrink-0">
         {row.trigger.kind==='event' && <button type="button" title={t('loops.eventSetup')}
           className={`${ROW_BUTTON_CLASS} !border-blue-400 !text-blue-600 dark:!text-blue-400 aria-expanded:!bg-blue-100 dark:aria-expanded:!bg-blue-950`}
           aria-expanded={open && mode==='api'} onClick={()=>onToggle('api')}>
@@ -390,6 +398,12 @@ export default function Loops({ embedded = false }) {
   };
   useEffect(() => {
     if (location.pathname !== path) return;
+    if (!embedded && ['all','attention'].includes(location.state?.workFilter)) {
+      setQuery(''); setFilter(location.state.workFilter); setSelected(null);
+      setMode('detail'); setForm(null); setNotice(''); setViewRun(null);
+      navigate(path,{replace:true,state:null});
+      return;
+    }
     if (location.state?.openLoop) {
       const id = location.state.openLoop;
       if (!loaded) return;

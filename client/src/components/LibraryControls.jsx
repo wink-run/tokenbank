@@ -173,7 +173,7 @@ export const LIB_LIST_CLS = 'rounded-2xl border border-zinc-200/70 dark:border-w
 
 /** 列表行底样式（列布局由调用方给 grid-cols-*） */
 export function libRowCls(sel) {
-  return `group grid items-center gap-3 px-4 py-2.5 cursor-pointer border-b last:border-b-0 border-zinc-100/90 dark:border-white/[0.05] transition-colors ${
+  return `group grid items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 cursor-pointer border-b last:border-b-0 border-zinc-100/90 dark:border-white/[0.05] transition-colors ${
     sel ? 'bg-blue-50/80 dark:bg-blue-950/30' : 'hover:bg-zinc-50/90 dark:hover:bg-white/[0.03]'
   }`;
 }
@@ -195,8 +195,8 @@ export function LibraryRowTitle({ logo, name, chips, sub, subClass = 'text-zinc-
     <div className="flex flex-nowrap items-center gap-3 min-w-0">
       {logo}
       <div className="min-w-0">
-        <div className="flex flex-nowrap items-center gap-1.5 min-w-0">
-          <span className="text-[13px] font-medium text-zinc-900 dark:text-zinc-50 truncate">{name}</span>
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
+          <span className="max-sm:basis-full text-[13px] font-medium text-zinc-900 dark:text-zinc-50 truncate">{name}</span>
           {chips}
         </div>
         {sub && <p className={`text-[11px] truncate mt-0.5 empty:hidden ${subClass}`}>{sub}</p>}

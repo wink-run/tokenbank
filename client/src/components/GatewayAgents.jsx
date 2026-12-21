@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { AssetMoreMenu } from './ResourceAssetCard';
 import ResultDraft from './ResultDraft';
 import { agentExamples, callModes } from '../lib/agent-examples';
 import { parseAssistantEditorContent } from '../lib/assistant-nl-create';
@@ -980,7 +981,12 @@ export function ProfessionalAgents() {
                         ) : (
                           <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === a.id} onClick={(e) => openTryMenu(e, a)}>{t('gw2.pro.try')}</button>
                         )}
-                        <button type="button" className={BTN_DANGER} onClick={() => removePro(a)}>{t('gateway.common.delete')}</button>
+                        <>
+                          <span className="md:hidden"><AssetMoreMenu label={t('resources.moreActions')} items={[
+                            { key:'delete', label:t('gateway.common.delete'), danger:true, onClick:()=>removePro(a) },
+                          ]}/></span>
+                          <button type="button" className={`${BTN_DANGER} hidden md:inline-flex`} onClick={() => removePro(a)}>{t('gateway.common.delete')}</button>
+                        </>
                       </span>
                     </div>
                     {apiFor === a.id && <AgentApiInline harnessId={a.id} note={t('gw2.proApi.runsOn', { name: a.name, app: appName(a.runtimeAgentId) })} hint={t('gw2.api.hintPro')} t={t} />}
@@ -1584,10 +1590,16 @@ export function ExternalAgents() {
                   ) : (
                     <>
                       <button type="button" data-try-menu className={BTN} aria-expanded={tryMenu?.id === a.id} onClick={(e) => openTryMenu(e, a)}>{t('gw2.pro.try')}</button>
+                      <span className="md:hidden"><AssetMoreMenu label={t('resources.moreActions')} items={[
+                        {key:'toggle', label:t(a.status==='disabled'?'gw2.ext.enable':'gw2.ext.disable'), disabled:!!busy, onClick:()=>act(a.id,a.status==='disabled'?'enable':'disable')},
+                        {key:'remove', label:t('gw2.ext.remove'), danger:true, disabled:!!busy, onClick:()=>act(a.id,'remove')},
+                      ]}/></span>
+                      <span className="hidden md:contents">
                       {a.status === 'disabled'
                         ? <button type="button" className={BTN} disabled={!!busy} onClick={() => act(a.id, 'enable')}>{t('gw2.ext.enable')}</button>
                         : <button type="button" className={BTN} disabled={!!busy} onClick={() => act(a.id, 'disable')}>{t('gw2.ext.disable')}</button>}
                       <button type="button" className={BTN_DANGER} disabled={!!busy} onClick={() => act(a.id, 'remove')}>{t('gw2.ext.remove')}</button>
+                      </span>
                     </>
                   )}
                 </span>
@@ -1936,7 +1948,12 @@ export function CommunityAgents() {
                     </button>
                     {/* 最近用过的可以移出名单；市场里的名片不是自己的，不放删除 */}
                     {!market && (
-                      <button type="button" className={BTN_DANGER} onClick={() => removeRecent(a, name)}>{t('gateway.common.delete')}</button>
+                      <>
+                          <span className="md:hidden"><AssetMoreMenu label={t('resources.moreActions')} items={[
+                            { key:'delete', label:t('gateway.common.delete'), danger:true, onClick:()=>removeRecent(a, name) },
+                          ]}/></span>
+                          <button type="button" className={`${BTN_DANGER} hidden md:inline-flex`} onClick={() => removeRecent(a, name)}>{t('gateway.common.delete')}</button>
+                        </>
                     )}
                   </span>
                 </div>
