@@ -313,6 +313,13 @@ export function MemoryAccess({ close }) {
           </select>
         </label>
       )}
+      {config && config.mcp !== 'off' && (
+        <label className="flex items-center gap-2">
+          <input type="checkbox" className="accent-blue-600" disabled={busy || !config.enabled}
+            checked={!!config.history} onChange={e=>update('history',e.target.checked)} />
+          {l('允许 MCP 应用查阅历史对话', 'Allow MCP apps to read chat history')}
+        </label>
+      )}
       {error && (
         <p role="alert" className="text-red-500">
           {error}

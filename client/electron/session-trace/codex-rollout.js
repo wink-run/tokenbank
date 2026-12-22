@@ -262,6 +262,13 @@ function list({ indexTrace, limit = 50, sinceDays = 30 } = {}) {
   const parseBudget = Math.max(limit * 4, limit);
   const bySid = new Map();
   for (const c of candidates.slice(0, parseBudget)) {
+    if (indexTrace) {
+      const sid = codexSessionIdFromFilename(path.basename(c.full));
+      if (indexTrace(AGENT_ID, sid, () => traceFile(sid,c.full), c.full)) {
+        if (!bySid.has(sid)) bySid.set(sid,{sid,lastTs:c.lastTs,unchanged:true});
+        continue;
+      }
+    }
     const parsed = parseCodexRolloutFile(c.full, threadNames);
     if ((parsed.lastTs || 0) < since) continue;
     const prev = bySid.get(parsed.sid);
@@ -269,7 +276,7 @@ function list({ indexTrace, limit = 50, sinceDays = 30 } = {}) {
   }
 
   const out = [...bySid.values()].map(p => {
-    if (typeof indexTrace === 'function') indexTrace(AGENT_ID, p.sid, () => traceFile(p.sid,p.filePath));
+    if (p.unchanged) return {session_id:p.sid, lastTs:p.lastTs, agent:AGENT_ID};
     const { project, project_path } = resolveProjectName({
       projectPath: root,
       sessionFile: p.filePath,

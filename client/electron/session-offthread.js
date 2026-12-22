@@ -80,4 +80,4 @@ function terminate() {
   _pending.clear();
 }
 
-module.exports = { memoryHistory: (payload, onProgress) => call('memory', 'memory', payload, onProgress), listAllSessions, runTelemetry, terminate };
+module.exports = { historyTrace: payload => call('memory','historyTrace',payload), memoryHistory: (payload, onProgress) => call('memory', 'memory', payload, onProgress), listAllSessions, runTelemetry, terminate };

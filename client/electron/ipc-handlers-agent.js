@@ -72,7 +72,7 @@ function registerAgentHandlers() {
     if (action === 'organizeStatus') return history.historyStatus(owner);
     if (action === 'library') return { ...api(action, data), job: history.historyStatus(owner) };
     if (action === 'organize') {
-      return history.startHistory(db, owner, event.remote ? [] : data?.snapshots, currentOwner);
+      return require('./loops').getService().runMemory(event.remote ? [] : data?.snapshots);
     }
     return api(action, data);
   });

@@ -1171,7 +1171,7 @@ class AgentExecutor extends EventEmitter {
       Date.now(),
     );
 
-    if (localChat) {
+    if (localChat && require('./memory-ranking').memoryIntent(prompt)?.requested) {
       try {
         memory.store(db,profile)('collect',{prompt,workingDir,agent:canonicalId,source:options.agentRouteId||canonicalId,created_at:Date.now()});
       } catch (e) { console.warn('[memory] organize:',e.message); }

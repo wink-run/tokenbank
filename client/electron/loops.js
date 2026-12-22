@@ -499,6 +499,32 @@ class LoopService {
       if (!this.stopped) this.wait(r,r.stop_kind ? 'cancel' : 'query',e.message);
     }
   }
+  // Built-in local loop. It shares the run lock and clock but has no editable agent target.
+  runMemory(snapshots, automatic = false) {
+    const currentOwner = require('./mesh/glue').memoryProfile;
+    const owner = currentOwner();
+    if (!owner) return;
+    const api = require('./agent-memory').store(this.db,owner);
+    if (automatic && (!require('./guardian').getSettings().enabled || !api('settings').enabled || !require('./memory-organizer').organizer(this.db,owner).enabled())) return;
+    const history = require('./memory-history');
+    const loop = 'builtin:memory:' + digest(owner);
+    const now = this.now();
+    const last = this.db.prepare('SELECT * FROM loop_runs WHERE loop_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1').get(loop);
+    if (last && !TERMINAL.has(last.status)) {
+      try { process.kill(last.owner_pid,0); } catch (e) {
+        if (e.code === 'ESRCH') this.finish(last.id,'cancelled','','进程已退出');
+      }
+      if (this.db.prepare('SELECT 1 FROM loop_runs WHERE id=? AND status IN '+ACTIVE).get(last.id))
+        return history.historyStatus(owner);
+    } else if (automatic && last && nextRun({kind:'interval',minutes:60},last.created_at) > now) return;
+    const id = crypto.randomUUID();
+    const result = this.db.prepare("INSERT OR IGNORE INTO loop_runs(id,loop_id,run_key,status,owner_pid,created_at) VALUES(?,?,?,'running',?,?)")
+      .run(id,loop,loop+':'+now,process.pid,now);
+    if (!result.changes) return history.historyStatus(owner);
+    return history.startHistory(this.db,owner,snapshots,currentOwner, job => {
+      this.finish(id,job.result?.failed ? 'failed' : job.status,JSON.stringify(job.result || {}),job.error || (job.result?.failed ? '部分会话未能读取' : ''));
+    }, require('./guardian/memory'));
+  }
   async tick() {
     if (this.ticking || this.stopped) return;
     this.ticking = true;
@@ -507,11 +533,16 @@ class LoopService {
       // 不让一个卡住的远端查询阻塞正常派发；同一任务最多一个在途查询。
       const checks = [];
       for (const run of runs) {
+        if (run.loop_id.startsWith('builtin:memory:')) continue;
         if (this.checking.has(run.id)) continue;
         this.checking.add(run.id);
         checks.push(this.monitor(run).finally(() => this.checking.delete(run.id)));
       }
       const monitored = Promise.allSettled(checks);
+      if (this.memoryDue && this.now() >= this.memoryDue) {
+        this.memoryDue = this.now() + 30000;
+        try { this.runMemory([],true); } catch (e) { console.warn('[memory]',e.message); }
+      }
       for (const row of this.db.prepare(`SELECT id,next_run FROM loops WHERE archived=0 AND enabled=1 AND next_run<=?
         AND NOT EXISTS (SELECT 1 FROM loop_runs WHERE loop_id=loops.id AND status IN ${ACTIVE}) ORDER BY next_run LIMIT 20`).all(this.now())) {
         if (this.stopped) return;
@@ -544,6 +575,7 @@ function getService() {
   if (!service) {
     const db = require('./local-stats').requireDb(path.join(os.homedir(), '.tokenbank'));
     service = new LoopService({ db, executor: require('./agent-executor'), resolveHarness: target => require('./agent-http').resolveHarness(require('./agent-executor'), target) });
+    service.memoryDue = Date.now() + 30000;
   }
   return service;
 }

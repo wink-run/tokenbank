@@ -1357,7 +1357,7 @@ async function callTool(name, args, ctx = {}) {
   }
   if (memoryMcp.tools.some(t => t.name === name)) {
     try {
-      return textResult(JSON.stringify(memoryMcp.run(name, a, ctx)));
+      return textResult(JSON.stringify(await memoryMcp.run(name, a, ctx)));
     } catch (e) {
       return textResult(e.code || e.name !== 'Error' ? '记忆操作失败，请检查权限和记忆内容。' : e.message, true);
     }

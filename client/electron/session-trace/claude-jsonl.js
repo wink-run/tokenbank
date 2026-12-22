@@ -314,7 +314,10 @@ function list({ indexTrace, limit = 50, sinceDays = 30, entrypointMatch } = {}) 
   const out = [];
 
   for (const c of candidates.slice(0, parseBudget)) {
-    if (typeof indexTrace === 'function') indexTrace(AGENT_ID, c.sid, () => traceFile(c.sid,c.full));
+    if (indexTrace?.(AGENT_ID, c.sid, () => traceFile(c.sid,c.full), c.full)) {
+      out.push({session_id:c.sid, lastTs:c.lastTs, agent:AGENT_ID});
+      continue;
+    }
     // 超大文件不逐行深扫（否则 list 会卡死在一个巨型文件上）；仅出元信息占位。
     let cSize = 0;
     try { cSize = fs.statSync(c.full).size; } catch {}

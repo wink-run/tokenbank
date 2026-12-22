@@ -8,6 +8,11 @@ parentPort.on('message', (msg) => {
   const type = msg && msg.type;
   const payload = (msg && msg.payload) || {};
   try {
+    if (type === 'historyTrace') {
+      const trace = require('./session-browser').getTrace(payload.agent,payload.id);
+      parentPort.postMessage({id,result: {dir:trace?.project_path || trace?.cwd,messages:require('./history-index').turns(trace?.steps)}});
+      return;
+    }
     if (type === 'memory') {
       const result = require('./memory-history').readSessions(require('./session-browser'), payload,
         progress => parentPort.postMessage({ id, progress }));

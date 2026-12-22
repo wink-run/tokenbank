@@ -126,7 +126,16 @@ test("historical JSONL worker + SQLite: native Claude and Codex, old tasks beyon
   assert.equal(r.sessions, 2, JSON.stringify(r));
   assert.equal(r.messages, 2);
   assert.equal(r.added, 4);
-  assert.equal((await scan()).added, 0);
+  const repeated = await scan();
+  assert.equal(repeated.added, 0);
+  assert.equal(repeated.scanned, 0);
+  assert.equal(repeated.messages, 0);
+  const history = require('../history-index');
+  const context = {db,owner:'alice',project:home,config:{personal:true,project:true}};
+  const matches = await history.query(context,{query:'按时间排序'});
+  assert.ok(matches.items.some(m=>m.source==='claude-code'),JSON.stringify(matches));
+  const match = matches.items.find(m=>m.source==='claude-code');
+  assert.equal((await history.query(context,{ref:match.ref},true)).messages[0].text,'我喜欢按时间排序');
   assert.equal(api("library").pending.length, 4);
   assert.equal(api("count"), 0);
 });
@@ -184,4 +193,49 @@ test("history job survives detached UI, reports progress, coalesces starts and p
   await tick();
   assert.equal(historyStatus(owner).result.added, 0);
   assert.equal(runs, 3);
+});
+
+test('built-in loop shares lock, deduplicates via guardian, respects cadence and opt-out',async t=>{
+  require('../../cli/ipc-bridge').installElectronStub();
+  const db = new Database(':memory:');
+  t.after(()=>db.close());
+  db.exec("CREATE TABLE agent_tasks(id TEXT,agent_id TEXT,prompt TEXT,context TEXT,status TEXT,created_at INTEGER,result TEXT);CREATE TABLE session_meta(agent_id TEXT,session_id TEXT,archived INTEGER)");
+  let now = Date.now(), calls = 0;
+  const owner = 'loop-owner';
+  const api = store(db,owner);
+  t.mock.method(require('../mesh/glue'),'memoryProfile',()=>owner);
+  t.mock.method(require('../guardian'),'getSettings',()=>({enabled:true}));
+  t.mock.method(require('../guardian/model-call'),'chat',async req=>{
+    calls++;
+    assert.ok(!JSON.stringify(req).includes('private-path'));
+    return {ok:true,text:'[[1,0],[2,0]]'};
+  });
+  t.mock.method(require('../session-offthread'),'memoryHistory',async()=>({counts:{},candidates:[
+    {scope:'personal',content:'默认先说结论',target:'',origin:3},
+    {scope:'personal',content:'我喜欢结论在前',target:'',origin:2},
+    {scope:'project',content:'本项目先说结论',target:'/private-path',origin:1},
+  ]}));
+  const loop = new (require('../loops').LoopService)({db,executor:{},now:()=>now});
+  const run = () => loop.runMemory([],true);
+  assert.equal(run().status,'running');
+  assert.equal(loop.runMemory([]).status,'running');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(db.prepare("SELECT count(*) n FROM loop_runs WHERE status='completed'").get().n,1);
+  assert.equal(api('library').pending.length,2);
+  assert.equal(api('count'),0);
+  assert.equal(run(),undefined);
+  now+=3600000;
+  assert.equal(run().status,'running');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,1);
+  api('autoOrganize',{enabled:false});
+  now+=3600000;
+  assert.equal(run(),undefined);
+});
+
+test('guardian keeps local candidates on model failure', async t=>{
+  t.mock.method(require('../guardian'),'getSettings',()=>({enabled:true}));
+  t.mock.method(require('../guardian/model-call'),'chat',async()=>({ok:false}));
+  const rows = [{content:'先说结论'},{content:'少用小标题'}];
+  assert.deepEqual(await require('../guardian/memory').organize(rows),rows);
 });

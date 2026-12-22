@@ -20,7 +20,7 @@ function extract(prompt, workingDir) {
   if (
     typeof prompt !== 'string' ||
     prompt.length > 3000 ||
-    /[`]|<\/?\w|password|secret|token\s*[:=]|api[_ -]?key|密码|密钥|验证码|身份证|sk-[\w-]{12}|tbk_/i.test(
+    /[`]|<\/?\w|password|secret|bearer\s|PRIVATE KEY|token\s*[:=：]|api[_ -]?key|密码|密钥|验证码|身份证|sk-[\w-]{12}|tbk_/i.test(
       prompt,
     )
   )
@@ -79,7 +79,7 @@ function initialize(db) {
 }
 function organizer(db, owner) {
   const enabled = () =>
-    !!db.prepare('SELECT enabled FROM memory_organizer WHERE owner=?').get(owner)?.enabled;
+    db.prepare('SELECT enabled FROM memory_organizer WHERE owner=?').get(owner)?.enabled !== 0;
   function suppress(row) {
     if (!row) return;
     // Keep only a fingerprint after edit, rejection or deletion.
@@ -88,6 +88,27 @@ function organizer(db, owner) {
       keyOf(row),
       Date.now(),
     );
+  }
+  function fresh(items) {
+    if (!items.length) return [];
+    const seen = new Set(
+      db
+        .prepare('SELECT digest FROM memory_suggestions WHERE owner=?')
+        .all(owner)
+        .map((r) => r.digest),
+    );
+    for (const row of db
+      .prepare('SELECT scope,target,content FROM agent_memories WHERE owner=?')
+      .iterate(owner))
+      seen.add(keyOf(row));
+    return items
+      .sort((a, b) => (b.origin || 0) - (a.origin || 0))
+      .filter((item) => {
+        const key = keyOf(item);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
   }
   function saveCandidates(items) {
     if (!items.length) return 0;
@@ -102,15 +123,17 @@ function organizer(db, owner) {
     }
     return added;
   }
-  function collect(tasks) {
-    const items = tasks.flatMap((task) =>
+  function candidates(tasks) {
+    return tasks.flatMap((task) =>
       extract(task.prompt, task.workingDir).map((row) => ({
         ...row,
         source: task.source,
         origin: task.created_at,
       })),
     );
-    return { scanned: tasks.length, added: saveCandidates(items) };
+  }
+  function collect(tasks) {
+    return { scanned: tasks.length, added: saveCandidates(candidates(tasks)) };
   }
   const profile = hash(owner);
   function eligible(row) {
@@ -135,21 +158,32 @@ function organizer(db, owner) {
       return false;
     return ctx;
   }
-  function scan(hidden = new Set()) {
+  function scan(hidden = new Set(), index) {
     const sid = db
       .prepare('PRAGMA table_info(agent_tasks)')
       .all()
       .some((r) => r.name === 'result')
       ? "CASE WHEN json_valid(result) THEN json_extract(result,'$.cliSessionId') END"
       : 'NULL';
-    const rows = db.prepare(`SELECT substr(prompt,1,3001) AS prompt,context,agent_id,created_at,${sid} AS sid
-      FROM agent_tasks WHERE status IN ('completed','cancelled','failed') ORDER BY created_at DESC`);
+    const rows =
+      db.prepare(`SELECT rowid AS cursor,${index ? "id,CASE WHEN json_valid(result) THEN substr(json_extract(result,'$.summary'),1,12000) END summary," : ''} substr(prompt,1,3001) AS prompt,context,agent_id,created_at,${sid} AS sid
+      FROM agent_tasks WHERE rowid>? AND status IN ('completed','cancelled','failed') ORDER BY rowid LIMIT 128`);
     const tasks = [];
     let legacy = 0;
-    for (const row of rows.iterate()) {
+    function* batches() {
+      let cursor = 0;
+      while (true) {
+        const page = rows.all(cursor);
+        if (!page.length) return;
+        cursor = page[page.length - 1].cursor;
+        yield* page;
+      }
+    }
+    for (const row of batches()) {
       const ctx = eligible(row);
       if (!ctx || hidden.has(row.sid)) continue;
       if (!ctx.memoryProfile) legacy++;
+      if (index && !index.task(row, ctx)) continue;
       tasks.push({
         prompt: row.prompt,
         workingDir: ctx.workingDir,
@@ -157,6 +191,7 @@ function organizer(db, owner) {
         created_at: row.created_at,
       });
     }
+    if (index) return { scanned: tasks.length, candidates: candidates(tasks), legacy };
     return { ...db.transaction(collect)(tasks), legacy };
   }
   function pending() {
@@ -171,7 +206,7 @@ function organizer(db, owner) {
     const keys = new Set(digests);
     return db.transaction(() => {
       let count = 0;
-      for (const row of pending()) {
+      for (const row of pending().sort((a, b) => (a.origin || a.updated) - (b.origin || b.updated))) {
         if (!keys.has(row.digest)) continue;
         if (save) save(row);
         suppress(row);
@@ -180,6 +215,6 @@ function organizer(db, owner) {
       return count;
     })();
   }
-  return { enabled, eligible, scan, collect, saveCandidates, suppress, pending, resolve };
+  return { fresh, candidates, enabled, eligible, scan, collect, saveCandidates, suppress, pending, resolve };
 }
 module.exports = { initialize, organizer, extract, hash };

@@ -74,10 +74,10 @@ async function withMocks({ rm = mockRm(), relayed = [], plain = [] } = {}, fn) {
 const call = (name, args, ctx = {}) => tools.callTool(name, args, { level: 'full', ...ctx });
 const text = (r) => r.content.map((c) => c.text).join('\n');
 
-test('十六个工具，名字不重复；按权限逐级放开', () => {
+test('十八个工具，名字不重复；按权限逐级放开', () => {
   const names = tools.TOOLS.map((t) => t.name);
-  assert.equal(names.length, 16);
-  assert.equal(new Set(names).size, 16);
+  assert.equal(names.length, 18);
+  assert.equal(new Set(names).size, 18);
   const at = (level) => tools.listTools({ level }).map((t) => t.name);
   assert.deepEqual(at('off'), []);
   assert.ok(at('read').includes('tb_list_resources') && !at('read').includes('tb_dispatch_agent'));

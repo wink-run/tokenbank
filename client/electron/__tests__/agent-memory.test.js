@@ -20,8 +20,8 @@ test('scope by account and exact project directory across agents', async (t) => 
   const args = { agent: 'assistant:writer', project: __dirname, query: '管理端口是多少' };
   assert.equal(rankMemories(api('preview', args), args.query)[0].scope, 'project');
   assert.equal(rankMemories(api('preview', args), '记忆呢？').length, 3);
-  assert.equal(rankMemories(api('preview', args), '写作').length, 2);
-  assert.equal(rankMemories(api('preview', args), '写作', [own.id]).length, 1);
+  assert.equal(rankMemories(api('preview', args), '写作').length, 1);
+  assert.equal(rankMemories(api('preview', args), '写作', [own.id]).length, 0);
   assert.equal(api('preview', args).length, 3);
   assert.deepEqual(
     api('preview', { ...args, agent: 'codex', project: process.cwd() })
@@ -123,7 +123,7 @@ test('real handler and executor keep original task, refuse unbound bridge and ne
     options: { sessionInstanceId: 'local', mode: 'direct', workingDir: __dirname },
   };
   assert.equal((await execute({}, chat)).success, true);
-  assert.equal(api({}, 'library').pending[0].content, chat.prompt);
+  assert.equal(api({}, 'library').pending.length, 0, 'ordinary chats wait for the background loop');
   assert.equal(calls[2][3][require('../agent-memory').origin], undefined);
 });
 
@@ -286,9 +286,11 @@ test('organize local history, isolate projects and profiles, never resurrect a r
   assert.deepEqual(api('library').pending, []);
 });
 
-test('continuous organization is opt-in and separate from usable memories', (t) => {
+test('continuous organization defaults on and separate from usable memories', (t) => {
   const { api, db } = setup(t);
   const task = { agent: 'codex', source: 'codex', prompt: '我喜欢简短回答' };
+  assert.equal(api('library').enabled,true);
+  api('autoOrganize',{enabled:false});
   api('collect', task);
   assert.equal(api('library').pending.length, 0);
   api('autoOrganize', { enabled: true });
@@ -446,4 +448,25 @@ test('owner IPC and opted-in gateway API recall without renderer selection', asy
   assert.equal(await http('master', true), false);
   await execute({}, request);
   assert.ok(!used());
+});
+
+test('recall searches beyond 500, avoids unrelated matches and prioritizes latest preference', t => {
+  const {api} = setup(t);
+  const {recall,access} = require('../agent-memory');
+  const find = prompt => recall(api,{[access]:'owner'},prompt,'codex');
+  api('save',{scope:'personal',content:'默认用英文回答'});
+  for(let i=0;i<501;i++) api('save',{scope:'personal',content:'运动习惯'+i});
+  assert.equal(find('写作')[0].content,'减少小标题');
+  assert.deepEqual(find('天气如何'),[]);
+  assert.deepEqual(find('中文英文回答').map(r=>r.content),['默认用英文回答']);
+});
+
+test('bulk confirmation preserves the original chronological order', t => {
+  const {api} = setup(t);
+  const {recall,access} = require('../agent-memory');
+  api('collect',{prompt:'以后默认用英文回答',created_at:1000});
+  api('collect',{prompt:'以后默认用中文回答',created_at:2000});
+  api('approve',{digests:api('library').pending.map(r=>r.digest)});
+  // A manually saved preference is more recent than both historical candidates.
+  assert.deepEqual(recall(api,{[access]:'owner'},'中文英文回答','codex').map(r=>r.content),['使用简体中文']);
 });

@@ -46,7 +46,7 @@ test('升级：旧的四条内置 MCP 合成一条 tokenbank，投射和中转�
       // 旧的都在（本机装了的应用也会被默认补上）
       assert.ok(meta.sync_clients.includes('codex') && meta.sync_clients.includes('cursor'), meta.sync_clients.join(','));
       assert.deepEqual([...meta.gateway_clients].sort(), ['api', 'trae-work']);
-      assert.equal(meta.tools.length, 16);
+      assert.equal(meta.tools.length, 18);
       assert.ok(synced >= 1, '升级后重写应用配置，清掉旧的四条');
     } finally {
       mcpManager.syncToClients = origSync;

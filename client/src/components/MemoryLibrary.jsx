@@ -63,7 +63,16 @@ export default function MemoryLibrary({ query, active, addSignal }) {
       : l("没有发现新记忆", "No new memories found");
   }
   useEffect(() => {
-    if (!active || !running) return;
+    if (!active) return;
+    if (!running) {
+      const timer = setInterval(async () => {
+        try {
+          const next = await api("organizeStatus");
+          if (next.startedAt !== job?.startedAt) window.dispatchEvent(new Event("tb:memory"));
+        } catch {}
+      }, 15000);
+      return () => clearInterval(timer);
+    }
     let live = true;
     let timer;
     async function poll() {
@@ -208,7 +217,7 @@ export default function MemoryLibrary({ query, active, addSignal }) {
             disabled={busy}
             onChange={(e) => run("autoOrganize", { enabled: e.target.checked })}
           />
-          {l("自动整理新对话", "Organize new chats automatically")}
+          {l("智能管家自动整理", "Auto-organize with Guardian")}
         </label>
         <button className={ghost} onClick={() => openAccess(true)}>
           {l("记忆设置", "Memory settings")}

@@ -44,7 +44,7 @@ function parseAgents(value) {
   if (ids.length > 40) throw new Error('Invalid agent');
   return ids;
 }
-const defaults = { enabled: true, personal: true, project: true, autoSave: false, api: false, mcp: 'manage' };
+const defaults = { enabled: true, personal: true, project: true, autoSave: false, api: false, history: false, mcp: 'manage' };
 const initialized = new WeakSet();
 
 function directory(value) {
@@ -165,7 +165,7 @@ function store(db, owner) {
     if (action === 'list')
       return db
         .prepare(
-          'SELECT id,scope,target,content,pinned,source,revision,updated FROM agent_memories WHERE owner=? ORDER BY pinned DESC,updated DESC',
+          'SELECT id,scope,target,content,pinned,source,revision,updated FROM agent_memories WHERE owner=? ORDER BY pinned DESC,updated DESC,rowid DESC',
         )
         .all(owner);
     if (action === 'settings') {
@@ -243,7 +243,9 @@ function store(db, owner) {
         Number(!!pinned),
         String(source || '').slice(0, 160),
         rev,
-        Date.now(),
+        // Approving old conversations in bulk must not make old advice the newest.
+        data.digest && Number.isFinite(data.origin) && data.origin > 0
+          ? Math.min(data.origin, Date.now()) : Date.now(),
       ];
       const key = id || randomUUID();
       if (id) {
@@ -269,7 +271,7 @@ function store(db, owner) {
       const stmt =
         db.prepare(`SELECT id,scope,target,content,revision,pinned FROM agent_memories WHERE owner=? AND
         ((scope='personal' AND ?) OR (scope='project' AND target=? AND ?))
-        ORDER BY pinned DESC,updated DESC`);
+        ORDER BY pinned DESC,updated DESC,rowid DESC`);
       const rows = [];
       for (const row of stmt.iterate(owner, +config.personal, dir, +!!dir)) {
         // 没点名智能体时（资产列表、MCP 查阅）不过滤；点了名就只给「所有」和名单里的。
@@ -337,7 +339,7 @@ function recall(api, options, prompt, agent) {
   )
     return [];
   if (channel === 'api' && !api('settings').api) return [];
-  const rows = api('preview', { project: options.workingDir, agent });
+  const rows = api('preview', { project: options.workingDir, agent, limit: Infinity });
   return require('./memory-ranking').rankMemories(rows, prompt);
 }
 

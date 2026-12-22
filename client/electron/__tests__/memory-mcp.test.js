@@ -104,3 +104,32 @@ test('projects follow the caller directory only', async (t) => {
   assert.ok((await call(save, entry, { ...owner, memoryDir: '' })).isError);
   assert.ok((await call(search, { project: __dirname }, other)).isError);
 });
+
+test('history is separate from saved memory, scoped, revalidated and revocable', async t => {
+  const {db,set} = setup(t);
+  const history = 'tb_search_history';
+  const read = 'tb_read_history';
+  const input = {query:'部署约定'};
+  db.exec("CREATE TABLE agent_tasks(id TEXT,agent_id TEXT,prompt TEXT,context TEXT,status TEXT,created_at INTEGER,result TEXT);CREATE TABLE session_meta(agent_id TEXT,session_id TEXT,archived INTEGER)");
+  db.prepare("INSERT INTO agent_tasks VALUES('task','claude-code',?,?,'completed',10,?)")
+    .run('部署约定是什么', JSON.stringify({workingDir:__dirname}),JSON.stringify({cliSessionId:'sid',summary:'按文档发布'}));
+  t.mock.method(require('../session-offthread'),'memoryHistory',async () => ({counts:{},candidates:[]}));
+  const scan = () => require('../memory-history').organizeHistory(db,'alice',[],()=> 'alice');
+  await scan();
+  assert.equal((await call(history,input)).isError,true);
+  set({history:true,mcp:'read'});
+  assert.equal((await call(history,input,{...owner,guardian:true})).isError,true);
+  assert.deepEqual(value(await call(history,input,{...owner,memoryDir:''})).items,[]);
+  const [match] = value(await call(history,input)).items;
+  assert.equal(match.source,'claude-code');
+  const args = {ref:match.ref};
+  assert.equal(value(await call(read,args)).messages[1].text,'按文档发布');
+  db.exec("INSERT INTO session_meta VALUES('claude-code','sid',1)");
+  assert.equal((await call(read,args)).isError,true);
+  db.exec("DELETE FROM session_meta; UPDATE agent_tasks SET prompt='新的内容'");
+  assert.equal((await call(read,args)).isError,true);
+  await scan();
+  assert.deepEqual(value(await call(history,input)).items,[]);
+  set({history:false});
+  assert.equal((await call(read,args)).isError,true);
+});
