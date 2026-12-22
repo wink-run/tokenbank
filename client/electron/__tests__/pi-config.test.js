@@ -39,7 +39,11 @@ test('applyPiGateway merges tokenbank and keeps other providers', () => {
   assert.equal(models.providers.tokenbank.baseUrl, 'http://127.0.0.1:11430/v1');
   assert.equal(models.providers.tokenbank.apiKey, 'tb-key');
   assert.equal(models.providers.tokenbank.authHeader, true);
-  assert.deepEqual(models.providers.tokenbank.models, [{ id: 'deepseek-v4-flash' }]);
+  assert.deepEqual(models.providers.tokenbank.models, [{
+    id: 'deepseek-v4-flash',
+    reasoning: true,
+    input: ['text', 'image'],
+  }]);
 
   const settings = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
   assert.equal(settings.defaultProvider, 'tokenbank');
@@ -150,6 +154,11 @@ test('omp 写入 models.yml 和 modelRoles.default，还原只撤回 tokenbank',
   const config = yaml.load(fs.readFileSync(path.join(dir, 'config.yml'), 'utf8'));
   assert.equal(models.providers.ollama.baseUrl, 'http://127.0.0.1:11434/v1');
   assert.equal(models.providers.tokenbank.apiKey, 'tb-key');
+  assert.deepEqual(models.providers.tokenbank.models, [{
+    id: 'deepseek-v4-flash',
+    reasoning: true,
+    input: ['text', 'image'],
+  }]);
   assert.equal(config.modelRoles.default, 'tokenbank/deepseek-v4-flash');
   assert.equal(config.modelRoles.smol, 'ollama/tiny');
   assert.equal(config.theme, 'dark');
@@ -163,6 +172,29 @@ test('omp 写入 models.yml 和 modelRoles.default，还原只撤回 tokenbank',
   assert.equal(config2.modelRoles.smol, 'ollama/tiny');
   assert.deepEqual(config2.enabledModels, ['ollama/qwen']);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('场景路由按候选模型和识图增强写入思维强度与模态', () => {
+  const flash = pi.tokenbankModelEntry('llm-router-auto', {
+    routes: [{ model_key: 'llm-router-auto', steps: [{ model: 'deepseek-v4-flash' }] }],
+  });
+  assert.deepEqual(flash, { id: 'llm-router-auto', reasoning: true, input: ['text', 'image'] });
+
+  const assisted = pi.tokenbankModelEntry('llm-router-see', {
+    routes: [{
+      model_key: 'llm-router-see',
+      steps: [{ model: 'deepseek-v4-pro', vision_assist: { model: 'gpt-5.4' } }],
+    }],
+  });
+  assert.deepEqual(assisted.input, ['text', 'image']);
+  assert.equal(assisted.reasoning, true);
+
+  const textOnly = pi.tokenbankModelEntry('glm-5.2');
+  assert.deepEqual(textOnly, { id: 'glm-5.2', reasoning: true, input: ['text'] });
+
+  const plain = pi.tokenbankModelEntry('gpt-4o');
+  assert.equal(plain.reasoning, false);
+  assert.deepEqual(plain.input, ['text']);
 });
 
 test('revert removes a models.json that takeover created', () => {

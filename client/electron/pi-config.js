@@ -178,6 +178,144 @@ function modelIdsFromPatch(patch) {
   return ids;
 }
 
+/** 去掉厂商前缀，便于和目录、供给源里的模型名对齐 */
+function bareModelId(id) {
+  return String(id || '').trim().toLowerCase().split('/').pop();
+}
+
+/** DeepSeek Flash（v4 / v4.1）官方接受图片。目录里常标成 chat，不能只看 type。 */
+function deepseekFlashSupportsVision(model) {
+  const id = bareModelId(model);
+  if (!id) return false;
+  if (id === 'deepseek-flash' || id.includes('flash-vision')) return true;
+  return /^deepseek-v4(?:[.-]1)?-flash(?:-|$)/.test(id);
+}
+
+/**
+ * Pi 自定义模型默认 reasoning=false，/thinking 就不会出现。
+ * 这里按常见推理模型名打开；明确的非推理模型和生图/向量模型保持关闭。
+ */
+function modelSupportsReasoning(model) {
+  const id = bareModelId(model);
+  if (!id) return false;
+  if (/embed|embedding|cogview|gpt-image|(^|-)image($|-)|(^|-)ocr($|-)/.test(id)) return false;
+  if (/^(gpt-4o|gpt-4(\.|-|$)|gpt-3|deepseek-chat|deepseek-coder)/.test(id)) return false;
+  if (/qwen[\d.]*-coder|qwen-coder/.test(id)) return false;
+  if (/deepseek-(v[34]|r1|reasoner|flash)/.test(id)) return true;
+  if (/^glm-(4\.[5-9]|5|z1)/.test(id) || /glm-.*thinking/.test(id)) return true;
+  if (/^gpt-5|^o[1-9]/.test(id)) return true;
+  if (/kimi-k[23]|kimi-for-coding|kimi-k2/.test(id)) return true;
+  if (/^qwen3/.test(id)) return true;
+  if (/^claude-(opus|sonnet|haiku|fable)/.test(id)) return true;
+  if (/^gemini-(2\.5|3)/.test(id)) return true;
+  if (/^grok-|^minimax-m[23]|^doubao-seed|^mimo/.test(id)) return true;
+  return false;
+}
+
+function modelNameOf(entry) {
+  if (!entry) return '';
+  if (typeof entry === 'string') return entry;
+  return String(entry.name || entry.id || '');
+}
+
+function namesMatch(a, b) {
+  const left = String(a || '').trim();
+  const right = String(b || '').trim();
+  if (!left || !right) return false;
+  return left === right || bareModelId(left) === bareModelId(right);
+}
+
+/** 供给源或目录把模型标成图文 */
+function catalogMarksVision(model, providers, registryTypes) {
+  for (const p of Array.isArray(providers) ? providers : []) {
+    for (const m of (p && Array.isArray(p.models) ? p.models : [])) {
+      if (!namesMatch(modelNameOf(m), model)) continue;
+      if (typeof m === 'object' && (m.type === 'vision' || m.vision || m.modality === 'vision')) return true;
+    }
+  }
+  const types = registryTypes && typeof registryTypes === 'object' ? registryTypes : {};
+  for (const [name, type] of Object.entries(types)) {
+    if (namesMatch(name, model) && type === 'vision') return true;
+  }
+  return false;
+}
+
+function catalogMarksNonChat(model, providers, registryTypes) {
+  const nonChat = (type) => type === 'image' || type === 'embedding';
+  for (const p of Array.isArray(providers) ? providers : []) {
+    for (const m of (p && Array.isArray(p.models) ? p.models : [])) {
+      if (!namesMatch(modelNameOf(m), model) || typeof m !== 'object') continue;
+      if (nonChat(m.type) || nonChat(m.modality)) return true;
+    }
+  }
+  const types = registryTypes && typeof registryTypes === 'object' ? registryTypes : {};
+  for (const [name, type] of Object.entries(types)) {
+    if (namesMatch(name, model) && nonChat(type)) return true;
+  }
+  return false;
+}
+
+/** Pi 的 input 默认只有 text。图文模型要写成 ["text","image"] 才能附图。 */
+function modelCanSeeImages(model, ctx = {}) {
+  if (!model || catalogMarksNonChat(model, ctx.providers, ctx.registryTypes)) return false;
+  if (deepseekFlashSupportsVision(model)) return true;
+  return catalogMarksVision(model, ctx.providers, ctx.registryTypes);
+}
+
+function findScene(id, routes) {
+  const key = String(id || '');
+  return (Array.isArray(routes) ? routes : []).find((r) => r && (r.model_key === key || r.id === key)) || null;
+}
+
+function sceneHasVisionAssist(scene) {
+  const has = (steps) => Array.isArray(steps) && steps.some((s) => {
+    const va = s && s.vision_assist;
+    if (!va) return false;
+    if (typeof va === 'string') return !!va.trim();
+    return !!String(va.model || '').trim();
+  });
+  if (!scene) return false;
+  if (has(scene.steps)) return true;
+  return Array.isArray(scene.rules) && scene.rules.some((rule) => has(rule && rule.steps));
+}
+
+/**
+ * 写入 Pi 的一条模型。reasoning 决定思维强度能不能选，input 决定能不能附图。
+ * 场景路由：任一步能看图或配了识图增强，就声明 image；思维强度要求钉死的候选都支持。
+ */
+function tokenbankModelEntry(id, ctx = {}) {
+  const scene = findScene(id, ctx.routes);
+  let reasoning;
+  let vision;
+  if (scene) {
+    const { concreteModelsFromScene } = require('./model-context-window');
+    const models = concreteModelsFromScene(scene);
+    // 纯策略路由没有钉死模型，网关可能落到推理模型，先打开思维强度
+    reasoning = models.length ? models.every((m) => modelSupportsReasoning(m)) : true;
+    vision = sceneHasVisionAssist(scene) || models.some((m) => modelCanSeeImages(m, ctx));
+  } else {
+    reasoning = modelSupportsReasoning(id) && !catalogMarksNonChat(id, ctx.providers, ctx.registryTypes);
+    vision = modelCanSeeImages(id, ctx);
+  }
+  return {
+    id,
+    reasoning: !!reasoning,
+    input: vision ? ['text', 'image'] : ['text'],
+  };
+}
+
+function tokenbankModelEntries(ids, ctx = {}) {
+  return (ids || []).map((id) => tokenbankModelEntry(id, ctx));
+}
+
+/** 已写入的模型是否带上了思维强度和模态。缺字段时 Pi 会按默认值关掉这两项。 */
+function tokenbankModelsConfigured(models) {
+  if (!Array.isArray(models) || !models.length) return true;
+  return models.every((m) => m && typeof m === 'object'
+    && typeof m.reasoning === 'boolean'
+    && Array.isArray(m.input) && m.input.includes('text'));
+}
+
 function scopeTakes(patterns, ref) {
   return (patterns || []).some((p) => {
     const s = String(p);
@@ -188,7 +326,7 @@ function scopeTakes(patterns, ref) {
 /**
  * 合并纳管。modelIds 为空时仍写入提供商，但不改默认模型（Pi 没有可选模型）。
  */
-function applyPiGateway(modelsFile, { patch = {}, modelIds, touchAllowedModels = false } = {}) {
+function applyPiGateway(modelsFile, { patch = {}, modelIds, modelCtx, touchAllowedModels = false } = {}) {
   const agentDir = agentDirFrom(modelsFile);
   const settingsFile = path.join(agentDir, 'settings.json');
   const ids = modelIds?.length ? modelIds : modelIdsFromPatch(patch);
@@ -198,7 +336,7 @@ function applyPiGateway(modelsFile, { patch = {}, modelIds, touchAllowedModels =
     api: patch['providers.tokenbank.api'] || 'openai-completions',
     apiKey: patch['providers.tokenbank.apiKey'] || '',
     authHeader: true,
-    models: ids.map((id) => ({ id })),
+    models: tokenbankModelEntries(ids, modelCtx),
   };
 
   const createdModels = !fs.existsSync(modelsFile);
@@ -332,14 +470,14 @@ function ompConfigPath(dir) {
   return yml;
 }
 
-function providerFromPatch(patch, ids) {
+function providerFromPatch(patch, ids, modelCtx) {
   return {
     name: patch['providers.tokenbank.name'] || 'Token Bank',
     baseUrl: patch['providers.tokenbank.baseUrl'] || '',
     api: patch['providers.tokenbank.api'] || 'openai-completions',
     apiKey: patch['providers.tokenbank.apiKey'] || '',
     authHeader: true,
-    models: ids.map((id) => ({ id })),
+    models: tokenbankModelEntries(ids, modelCtx),
   };
 }
 
@@ -347,7 +485,7 @@ function providerFromPatch(patch, ids) {
  * oh-my-pi：providers 写 models.yml，默认角色写 config.yml 的 modelRoles.default。
  * 只有 models.json 时把它读进来写到 yml（omp 在已有 yml 时不再迁移 json）。
  */
-function applyOmpGateway(agentDirPath, { patch = {}, modelIds } = {}) {
+function applyOmpGateway(agentDirPath, { patch = {}, modelIds, modelCtx } = {}) {
   const ids = modelIds?.length ? modelIds : modelIdsFromPatch(patch);
   const modelsFilePath = ompModelsPath(agentDirPath);
   const configFile = ompConfigPath(agentDirPath);
@@ -361,7 +499,7 @@ function applyOmpGateway(agentDirPath, { patch = {}, modelIds } = {}) {
     models.providers = {};
   }
   const previousProvider = models.providers[PROVIDER_ID];
-  models.providers[PROVIDER_ID] = providerFromPatch(patch, ids);
+  models.providers[PROVIDER_ID] = providerFromPatch(patch, ids, modelCtx);
   writeYaml(modelsFilePath, models);
 
   const createdConfig = !fs.existsSync(configFile);
@@ -468,6 +606,9 @@ module.exports = {
   modelsFile,
   sessionRootOverride,
   modelIdsFromPatch,
+  tokenbankModelEntry,
+  tokenbankModelEntries,
+  tokenbankModelsConfigured,
   profileForHandler,
   profileForEntity,
 };

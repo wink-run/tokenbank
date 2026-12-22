@@ -74,6 +74,21 @@ test('Pi: ensure writes the gateway key for an already hosted app', async () => 
   assert.equal(models.providers.tokenbank.apiKey, 'sk-hosted');
   assert.equal(settings.defaultProvider, 'tokenbank');
   assert.equal(settings.defaultModel, 'deepseek-v4-flash');
+  assert.deepEqual(models.providers.tokenbank.models, [{
+    id: 'deepseek-v4-flash',
+    reasoning: true,
+    input: ['text', 'image'],
+  }]);
   const second = await shared.ensurePiFamilyAuth('pi');
   assert.equal(second.skipped, true);
+
+  // 旧文件只有 id：即使密钥还在，也要重写，否则 Pi 里思维强度和模态仍是关闭
+  models.providers.tokenbank.models = [{ id: 'deepseek-v4-flash' }];
+  fs.writeFileSync(piCfg.modelsFile(profile), JSON.stringify(models, null, 2));
+  const third = await shared.ensurePiFamilyAuth('pi');
+  assert.equal(third.ok, true, third.error);
+  assert.equal(third.skipped, undefined);
+  const rewritten = JSON.parse(fs.readFileSync(piCfg.modelsFile(profile), 'utf8'));
+  assert.equal(rewritten.providers.tokenbank.models[0].reasoning, true);
+  assert.deepEqual(rewritten.providers.tokenbank.models[0].input, ['text', 'image']);
 });
