@@ -15,6 +15,28 @@ function keyOf(row) {
   return hash(JSON.stringify([row.scope, row.target || '', text]));
 }
 
+// A habit can be expressed after the activity it describes. Keep adjacent
+// constraints with that activity so they do not become global preferences.
+function statements(prompt) {
+  const parts = [];
+  let habit = false;
+  for (const raw of prompt.split(/[\n；;。]+/)) {
+    const text = raw.trim();
+    if (!text) continue;
+    const safe = !temporary.test(text) && !/^(?:本项目|项目约定|这个项目|本仓库)/.test(text);
+    if (habit && safe && /^(?:尽量|不要使用|少用|避免|字数|篇幅|开头|结尾|语气|格式|长度|风格|控制在)/.test(text)
+        && parts.at(-1).length + text.length < 300) {
+      parts[parts.length - 1] += '。' + text;
+      continue;
+    }
+    habit = safe && personalHabit.test(text);
+    parts.push(text);
+  }
+  return parts;
+}
+const personalHabit = /^(?:我(?:平时|通常|一般|一直|一贯|日常|习惯|喜欢|偏好)|我[^。！？?]{1,60}?[，,](?:我)?(?:更|比较)?(?:喜欢|习惯|偏好|通常|一般会))/;
+const temporary = /[?？]|(?:这次|本次|仅此|暂时|不要记住|别记住|忘掉|just this time)/i;
+
 // Extract user statements locally. Never parse model responses or tool output.
 function extract(prompt, workingDir) {
   if (
@@ -26,12 +48,12 @@ function extract(prompt, workingDir) {
   )
     return [];
   const rows = [];
-  for (let content of prompt.split(/[\n；;。]+/)) {
+  for (let content of statements(prompt)) {
     content = content.replace(/^\s*(?:[-*•]|\d+[.)、])?\s*/, '').trim();
     if (
       content.length < 4 ||
       content.length > 300 ||
-      /[?？]|(?:这次|本次|仅此|暂时|不要记住|别记住|忘掉|just this time)/i.test(content)
+      temporary.test(content)
     )
       continue;
     const explicit = /^(?:请)?(?:帮我)?(?:记住|牢记|remember\b)[，,：:\s]*/i;
@@ -45,6 +67,7 @@ function extract(prompt, workingDir) {
       content.length < 3 ||
       (!project &&
         !requested &&
+        !personalHabit.test(content) &&
         !/^(?:以后|今后|默认|始终|每次|请始终|我(?:更|比较)?(?:喜欢|习惯|偏好|希望以后)|我的(?:偏好|习惯)|写文章时|回答时|请优先|(?:写文章|回答问题|修改代码|提交代码|生成图片|做设计)(?:尽量|不要|少用|优先|一律|必须|请)|i (?:prefer|always|like)\b|always\b|from now on\b)/i.test(
           content,
         ))

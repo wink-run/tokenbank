@@ -239,3 +239,41 @@ test('guardian keeps local candidates on model failure', async t=>{
   const rows = [{content:'先说结论'},{content:'少用小标题'}];
   assert.deepEqual(await require('../guardian/memory').organize(rows),rows);
 });
+
+test("revisit a previously missed writing habit once and recall it across agents", async (t) => {
+  const db = new Database(":memory:");
+  t.after(() => db.close());
+  const api = store(db, "alice");
+  db.exec("CREATE TABLE agent_tasks(id TEXT,agent_id TEXT,prompt TEXT,context TEXT,status TEXT,created_at INTEGER,result TEXT);CREATE TABLE session_meta(agent_id TEXT,session_id TEXT,archived INTEGER)");
+  const text = "我平时写微信公众号文章，习惯先抛出观点，再结合案例展开。尽量减少小标题，不要使用“在当今时代”这类开场白，字数控制在1000字左右。";
+  const insert = db.prepare("INSERT INTO agent_tasks VALUES(?,'claude-code',?,'{}','completed',10,NULL)");
+  for (let i = 0; i < 3; i++) insert.run(String(i), text);
+  api("save", { scope: "personal", content: "以后写文章尽量减少小标题" });
+  t.mock.method(require("../session-offthread"), "memoryHistory", async () => ({ counts: {}, candidates: [] }));
+  const scan = () => organizeHistory(db, "alice", [], () => "alice");
+  // Simulate the pre-upgrade index with the original, unversioned fingerprints.
+  const index = require("../history-index").begin(db, "alice");
+  for (const row of db.prepare("SELECT * FROM agent_tasks").all()) index.task(row, {});
+  index.finish([]);
+  db.exec("UPDATE history_sources SET stamp=substr(stamp,4)");
+  const refs = () => db.prepare("SELECT ref FROM history_hits ORDER BY id").all();
+  const before = refs();
+  assert.equal((await scan()).added, 1);
+  assert.deepEqual(refs(), before);
+  const [item] = api("library").pending;
+  assert.equal(item.content, text.slice(0, -1));
+  assert.equal(item.scope, "personal");
+  assert.equal((await scan()).scanned, 0);
+  api("approve", { digests: [item.digest] });
+  const { recall, access } = require("../agent-memory");
+  const result = recall(api, { [access]: "owner" }, "按我的习惯写一篇公众号文章", "codex");
+  assert.ok(result.some((row) => row.content === item.content));
+});
+
+test("temporary constraints and questions stay out of habit descriptions", () => {
+  const { extract } = require("../memory-organizer");
+  const habit = "我做技术分享，习惯先演示";
+  assert.deepEqual(extract(habit + "。字数这次控制在500字。帮我写一份提纲？").map(r => r.content), [habit]);
+  assert.deepEqual(extract("我平时怎么写文章？"), []);
+  assert.deepEqual(extract("我通常使用的密码是示例"), []);
+});

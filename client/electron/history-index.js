@@ -64,6 +64,8 @@ function init(db) {
   );
 }
 
+// Revisit unchanged text once after extraction rules change, retaining valid FTS references.
+const extractionVersion = 'v2:';
 function begin(db, owner) {
   init(db);
   const old = new Map(
@@ -72,8 +74,11 @@ function begin(db, owner) {
       .all(owner)
       .map((r) => [r.key, r]),
   );
+  function current(row) {
+    return row?.stamp?.startsWith(extractionVersion) ? row.stamp.slice(extractionVersion.length) : null;
+  }
   const stamps = Object.fromEntries(
-    [...old].filter(([k]) => !k.startsWith('task:')).map(([k, r]) => [k, r.stamp]),
+    [...old].filter(([k]) => !k.startsWith('task:')).map(([k, r]) => [k, current(r)]),
   );
   const changed = [];
   const hit = db.prepare('INSERT INTO history_hits(ref,source,seq,digest) VALUES(?,?,?,?)');
@@ -92,6 +97,11 @@ function begin(db, owner) {
   // Commit fingerprints only after suggestion processing succeeds. Interrupted work is retried.
   function replace({ key, agent, sid, dir, stamp, rows }) {
     const previous = old.get(key);
+    if (stamp && previous?.stamp === stamp) {
+      changed.push([stamp, previous.id]);
+      old.delete(key);
+      return;
+    }
     if (previous) erase(previous.id);
     old.delete(key);
     const id = insert.run(owner, key, agent, sid, directory(dir) ?? dir).lastInsertRowid;
@@ -104,7 +114,7 @@ function begin(db, owner) {
   function task(row, ctx) {
     const key = 'task:' + row.id;
     const stamp = hash(JSON.stringify([row.prompt, row.summary, row.context, row.created_at]));
-    if (old.get(key)?.stamp === stamp) {
+    if (current(old.get(key)) === stamp) {
       old.delete(key);
       return false;
     }
@@ -121,7 +131,7 @@ function begin(db, owner) {
   function finish(unchanged, failed) {
     for (const key of unchanged || []) old.delete(key);
     const mark = db.prepare('UPDATE history_sources SET stamp=? WHERE id=? AND owner=?');
-    for (const [stamp, id] of changed) mark.run(stamp, id, owner);
+    for (const [stamp, id] of changed) mark.run(stamp ? extractionVersion + stamp : null, id, owner);
     for (const [key, { id }] of old) if (!failed || key.startsWith('task:')) erase(id);
   }
   return { stamps, write, task, finish };
