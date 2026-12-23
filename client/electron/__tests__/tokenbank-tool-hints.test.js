@@ -1,5 +1,5 @@
 'use strict';
-// 不用用户提 Token Bank：工具说明里直接写上现在有的智能体、提示词、模型、能接活的智能体，模型碰到合适的任务自己会用
+// 完成任务时优先用 Token Bank 资产：工具说明里直接写上现在有的智能体、提示词、模型、能接活的智能体
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const tools = require('../tokenbank-tools');
@@ -24,7 +24,9 @@ test('工具说明附上现有的智能体、提示词、模型和能接活的�
     assert.match(d.tb_list_models, /向量：text-embedding-3/);
     assert.match(d.tb_dispatch_agent, /论文润色/);
     assert.doesNotMatch(d.tb_dispatch_agent, /管家/);
-    assert.match(tools.INSTRUCTIONS, /不用等用户提 Token Bank/);
+    // 编排说明要求先用资产，且 Token Bank 启动的任务会核对是否先查
+    assert.match(tools.INSTRUCTIONS, /完成任务时优先使用用户放在 Token Bank 里的资产/);
+    assert.match(tools.INSTRUCTIONS, /没查就用了其他工具，会要求重做/);
   } finally {
     executor.listDispatchTargets = orig;
     tools.setResourceManager(null);

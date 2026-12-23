@@ -49,6 +49,9 @@ test('智能体 Debug 可见性由运行时投射门控', async () => {
       return list.some(a => a.resourceId === ID);
     };
 
+    // 新建智能体默认投到已纳管应用；先撤下，再验证未投射不进 Debug
+    rm.unproject({ resourceId: ID, agentId: RUNTIME });
+
     // 纳管但未投射 → 不在 Debug
     assert.equal(await shows(), false, '未投射不应出现在 Debug');
 
