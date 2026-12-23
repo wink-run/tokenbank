@@ -1719,16 +1719,36 @@ async function setName(deviceId, raw) {
   return obj;
 }
 
-/** 把本机的一条资产装到另一台自己的设备上。对端收到后写入它自己的资产库。 */
-async function installResource(deviceId, resourceId) {
+/** 当前账号的记忆库，和资产页读写记忆用同一个 owner。 */
+function memoryStore() {
+  const owner = memoryProfile();
+  if (!owner) {
+    const e = new Error('记忆库还没就绪');
+    e.status = 503;
+    throw e;
+  }
+  const db = require('../agent-executor')._getDb();
+  return { db, owner, memory: require('../agent-memory') };
+}
+
+/** 把本机的一条资产、工具或记忆装到另一台自己的设备上。对端收到后写入它自己的库。 */
+async function installResource(deviceId, resourceId, kind = 'resource') {
   const id = String(deviceId || '');
   if (!node) { const e = new Error('设备网络没有启动'); e.status = 503; throw e; }
   const target = node.directory.list().find((d) => !d.self && (String(d.device_id) === id || deviceLabel(d) === id));
   if (!target) { const e = new Error('没有这台设备'); e.status = 404; throw e; }
   if (!target.online) { const e = new Error(`${deviceLabel(target)} 离线，等它上线再装`); e.status = 409; throw e; }
-  const rm = require('../resource-manager');
-  rm.init();
-  const payload = rm.packForPeer(resourceId);
+  let payload;
+  if (kind === 'mcp') {
+    payload = require('../mcp-manager').packForPeer(resourceId);
+  } else if (kind === 'memory') {
+    const { db, owner, memory } = memoryStore();
+    payload = memory.packForPeer(db, owner, resourceId);
+  } else {
+    const rm = require('../resource-manager');
+    rm.init();
+    payload = rm.packForPeer(resourceId);
+  }
   const resp = await node.proxy(target.device_id, {
     method: 'POST', path: '/v1/devices/self/resources',
     headers: { 'content-type': 'application/json' },
@@ -1745,11 +1765,17 @@ async function installResource(deviceId, resourceId) {
   return { ...(obj || { success: true }), device: deviceLabel(target) };
 }
 
-/** 另一台设备经隧道送来的资产，装进本机资产库 */
+/** 另一台设备经隧道送来的资产、工具或记忆，装进本机 */
 function installResourceHere(payload) {
+  const body = payload || {};
+  if (body.type === 'mcp') return require('../mcp-manager').installFromPeer(body);
+  if (body.type === 'memory') {
+    const { db, owner, memory } = memoryStore();
+    return memory.installFromPeer(db, owner, body);
+  }
   const rm = require('../resource-manager');
   rm.init();
-  return rm.installFromPeer(payload || {});
+  return rm.installFromPeer(body);
 }
 
 /** 本机移除一个外部智能体。对端经隧道叫过来时也走这里。 */

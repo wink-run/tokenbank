@@ -136,8 +136,31 @@ test("historical JSONL worker + SQLite: native Claude and Codex, old tasks beyon
   assert.ok(matches.items.some(m=>m.source==='claude-code'),JSON.stringify(matches));
   const match = matches.items.find(m=>m.source==='claude-code');
   assert.equal((await history.query(context,{ref:match.ref},true)).messages[0].text,'我喜欢按时间排序');
-  assert.equal(api("library").pending.length, 4);
-  assert.equal(api("count"), 0);
+  assert.equal(api("library").pending.length, 0);
+  assert.equal(api("count"), 4);
+
+  // Full prompts, not the 160-character session preview. Apply follow-up
+  // edits inside each native thread and ignore assistant and tool content.
+  const intro = "我平时写公众号文章，习惯" + "结合具体案例展开".repeat(20);
+  const original = intro + "。尽量减少小标题，字数控制在1000字左右";
+  write(".claude/projects/test/claude-style.jsonl", [
+    {type:"user",cwd:home,timestamp:"2023-01-01T01:01:01Z",message:{role:"user",content:original}},
+    {type:"assistant",message:{role:"assistant",content:"以后不用小标题"}},
+    {type:"user",cwd:home,timestamp:"2023-01-01T01:01:02Z",message:{role:"user",content:"要多用小标题"}},
+    {type:"user",cwd:home,timestamp:"2023-01-01T01:01:03Z",message:{role:"user",content:"字数改为1500字"}},
+  ]);
+  write(".codex/sessions/2023/01/rollout-2023-01-01-22222222-aaaa-bbbb-cccc-111111111111.jsonl", [
+    {type:"session_meta",payload:{cwd:home}},
+    {type:"event_msg",timestamp:"2023-01-02T01:01:01Z",payload:{type:"user_message",message:"我习惯先给结论，然后给出推导"}},
+    {type:"event_msg",timestamp:"2023-01-02T01:01:02Z",payload:{type:"user_message",message:"把推导改为例子"}},
+  ]);
+  const update = await scan();
+  assert.equal(update.updated,3);
+  const saved = api("list").map(r => r.content);
+  assert.ok(saved.includes(original.replace("尽量减少小标题","多用小标题").replace("1000","1500")));
+  assert.ok(saved.includes("我习惯先给结论，然后给出例子"));
+  assert.equal((await scan()).updated,0);
+  assert.equal(api("count"),6);
 });
 
 test("history job survives detached UI, reports progress, coalesces starts and permits retry", async (t) => {
@@ -179,7 +202,7 @@ test("history job survives detached UI, reports progress, coalesces starts and p
   await tick();
   assert.equal(historyStatus(owner).status, "completed");
   assert.equal(historyStatus(owner).result.added, 1);
-  assert.equal(api("library").pending.length, 1);
+  assert.equal(api("count"), 1);
   start();
   await tick();
   current = "other";
@@ -205,24 +228,29 @@ test('built-in loop shares lock, deduplicates via guardian, respects cadence and
   const api = store(db,owner);
   t.mock.method(require('../mesh/glue'),'memoryProfile',()=>owner);
   t.mock.method(require('../guardian'),'getSettings',()=>({enabled:true}));
+  const insert = db.prepare("INSERT INTO agent_tasks VALUES(?,'codex',?,?,'completed',?,NULL)");
+  ['本项目先说结论','我喜欢结论在前','默认先说结论','访问 https://example.com'].forEach((prompt,i) =>
+    insert.run(String(i),prompt,JSON.stringify({workingDir:__dirname}),i+1));
+  let request;
   t.mock.method(require('../guardian/model-call'),'chat',async req=>{
     calls++;
-    assert.ok(!JSON.stringify(req).includes('private-path'));
-    return {ok:true,text:'[[1,0],[2,0]]'};
+    request = JSON.parse(req.messages[1].content);
+    return {ok:true,text:JSON.stringify({actions:[
+      {op:'add',message:0,scope:'project',quote:'本项目先说结论'},
+      {op:'add',message:2,scope:'personal',quote:'默认先说结论'},
+    ]})};
   });
-  t.mock.method(require('../session-offthread'),'memoryHistory',async()=>({counts:{},candidates:[
-    {scope:'personal',content:'默认先说结论',target:'',origin:3},
-    {scope:'personal',content:'我喜欢结论在前',target:'',origin:2},
-    {scope:'project',content:'本项目先说结论',target:'/private-path',origin:1},
-  ]}));
+  t.mock.method(require('../session-offthread'),'memoryHistory',async()=>({counts:{},candidates:[]}));
   const loop = new (require('../loops').LoopService)({db,executor:{},now:()=>now});
   const run = () => loop.runMemory([],true);
   assert.equal(run().status,'running');
   assert.equal(loop.runMemory([]).status,'running');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(db.prepare("SELECT count(*) n FROM loop_runs WHERE status='completed'").get().n,1);
-  assert.equal(api('library').pending.length,2);
-  assert.equal(api('count'),0);
+  assert.equal(api('library').pending.length,0);
+  assert.equal(request.messages.length,3);
+  assert.ok(!JSON.stringify(request).includes(__dirname));
+  assert.deepEqual(api('list').map(r=>r.content).sort(),['本项目先说结论','默认先说结论'].sort());
   assert.equal(run(),undefined);
   now+=3600000;
   assert.equal(run().status,'running');
@@ -236,8 +264,51 @@ test('built-in loop shares lock, deduplicates via guardian, respects cadence and
 test('guardian keeps local candidates on model failure', async t=>{
   t.mock.method(require('../guardian'),'getSettings',()=>({enabled:true}));
   t.mock.method(require('../guardian/model-call'),'chat',async()=>({ok:false}));
-  const rows = [{content:'先说结论'},{content:'少用小标题'}];
-  assert.deepEqual(await require('../guardian/memory').organize(rows),rows);
+  const {scan,insert,api} = fixture(t);
+  insert('我喜欢简洁回复');
+  const first = await scan();
+  assert.equal(first.fallback,true);
+  assert.equal(first.added,1);
+  assert.equal((await scan()).added,0);
+  assert.equal(api('count'),1);
+});
+
+function fixture(t) {
+  const db = new Database(':memory:');
+  t.after(()=>db.close());
+  db.exec("CREATE TABLE agent_tasks(id TEXT,agent_id TEXT,prompt TEXT,context TEXT,status TEXT,created_at INTEGER,result TEXT);CREATE TABLE session_meta(agent_id TEXT,session_id TEXT,archived INTEGER)");
+  const api = store(db,'alice');
+  t.mock.method(require('../session-offthread'),'memoryHistory',async()=>({counts:{},candidates:[]}));
+  const stmt=db.prepare("INSERT INTO agent_tasks VALUES(?,'codex',?,?,'completed',?,NULL)");
+  let id=0;
+  return { api, insert:(prompt,workingDir)=>stmt.run(String(++id),prompt,JSON.stringify({sessionInstanceId:'thread',workingDir}),id),
+    scan:()=>organizeHistory(db,'alice',[],()=> 'alice',undefined,require('../guardian/memory')) };
+}
+
+test('guardian learns a natural statement, updates and extends the same record once',async t=>{
+  const {scan,insert,api}=fixture(t);
+  t.mock.method(require('../guardian'),'getSettings',()=>({enabled:true}));
+  const requests=[];
+  const responses=[
+    [{op:'add',message:0,scope:'personal',quote:'周报开头放摘要'}],
+    [{op:'update',memory:0,message:0,before:'摘要',quote:'结论'},
+     {op:'merge',memory:0,message:1,quote:'结尾附上链接'},
+     {op:'add',message:0,scope:'personal',quote:'模型虚构的要求'}]
+  ];
+  t.mock.method(require('../guardian/model-call'),'chat',async req=>{
+    requests.push(JSON.parse(req.messages[1].content));
+    return {ok:true,text:JSON.stringify({actions:responses.shift()})};
+  });
+  insert('周报开头放摘要是我们一贯的做法');
+  assert.equal((await scan()).added,1);
+  const first=api('list')[0];
+  insert('开头改放结论');
+  insert('结尾附上链接');
+  assert.equal((await scan()).updated,1);
+  assert.deepEqual(requests[1].saved,[['personal','周报开头放摘要']]);
+  assert.deepEqual(api('list').map(r=>[r.id,r.content]),[[first.id,'周报开头放结论。结尾附上链接']]);
+  await scan();
+  assert.equal(requests.length,2);
 });
 
 test("revisit a previously missed writing habit once and recall it across agents", async (t) => {
@@ -260,11 +331,12 @@ test("revisit a previously missed writing habit once and recall it across agents
   const before = refs();
   assert.equal((await scan()).added, 1);
   assert.deepEqual(refs(), before);
-  const [item] = api("library").pending;
+  assert.deepEqual(api("library").pending, []);
+  const item = api("list").find(row => row.content.includes("公众号"));
   assert.equal(item.content, text.slice(0, -1));
   assert.equal(item.scope, "personal");
   assert.equal((await scan()).scanned, 0);
-  api("approve", { digests: [item.digest] });
+  assert.equal(api("count"), 2);
   const { recall, access } = require("../agent-memory");
   const result = recall(api, { [access]: "owner" }, "按我的习惯写一篇公众号文章", "codex");
   assert.ok(result.some((row) => row.content === item.content));
@@ -276,4 +348,121 @@ test("temporary constraints and questions stay out of habit descriptions", () =>
   assert.deepEqual(extract(habit + "。字数这次控制在500字。帮我写一份提纲？").map(r => r.content), [habit]);
   assert.deepEqual(extract("我平时怎么写文章？"), []);
   assert.deepEqual(extract("我通常使用的密码是示例"), []);
+});
+
+test("same CLI thread revises just the requested clause, including previously indexed turns", async t => {
+  const db = new Database(":memory:");
+  t.after(() => db.close());
+  const api = store(db, "alice");
+  db.exec("CREATE TABLE agent_tasks(id TEXT,agent_id TEXT,prompt TEXT,context TEXT,status TEXT,created_at INTEGER,result TEXT);CREATE TABLE session_meta(agent_id TEXT,session_id TEXT,archived INTEGER)");
+  const original = "我平时写微信公众号文章，习惯先抛出观点，再结合案例展开。尽量减少小标题，不要使用“在当今时代”这类开场白，字数控制在1000字左右";
+  const revised = original.replace("尽量减少小标题", "多用小标题");
+  const add = (prompt, time) => db.prepare("INSERT INTO agent_tasks VALUES(?,'claude-code',?,?,'completed',?,?)")
+    .run(String(time), prompt, JSON.stringify({sessionInstanceId:String(time)}), time, JSON.stringify({cliSessionId:"thread"}));
+  add(original + "。", 10);
+  api("collect", {prompt:original, created_at:10});
+  const [before] = api("list");
+  const change = {agent:"claude-code", sid:"thread", created_at:20, prompt:"要多用小标题"};
+  api("collect", {...change, sid:"other"});
+  api("collect", {...change, prompt:"这次要多用小标题"});
+  assert.equal(api("list")[0].content,original);
+  assert.equal(api("collect",change).updated,1);
+  const [after] = api("list");
+  assert.equal(after.id,before.id);
+  assert.notEqual(after.revision,before.revision);
+  assert.equal(after.content,revised);
+  add(change.prompt,20);
+  assert.equal(api("collect",{...change,created_at:30,prompt:"字数改成1500字"}).updated,1);
+  assert.equal(api("list")[0].content,revised.replace("1000","1500"));
+  const index = require("../history-index").begin(db,"alice");
+  for (const row of db.prepare("SELECT * FROM agent_tasks").all()) index.task(row,{});
+  index.finish([]);
+  db.prepare("UPDATE agent_memories SET content=?,updated=10").run(original);
+  t.mock.method(require("../session-offthread"),"memoryHistory",async()=>({counts:{},candidates:[]}));
+  const scan = () => organizeHistory(db,"alice",[],()=> "alice");
+  assert.equal((await scan()).updated,1);
+  assert.equal((await scan()).updated,0);
+  assert.equal(api("count"),1);
+  assert.equal(api("preview",{agent:"codex"})[0].content,revised);
+  api("save",{...api("list")[0],content:original});
+  assert.equal((await scan()).updated,0);
+  assert.equal(api("list")[0].content,original);
+});
+
+test('short guardian quote preserves the writing profile across a later correction',async t=>{
+  const {scan,insert,api}=fixture(t);
+  t.mock.method(require('../guardian'),'getSettings',()=>({enabled:true}));
+  const model=t.mock.method(require('../guardian/model-call'),'chat',async()=>({
+    ok:true,text:JSON.stringify({actions:[{op:'add',message:0,scope:'personal',quote:'习惯先抛出观点'}]})
+  }));
+  const profile='我平时写微信公众号文章，习惯先抛出观点，再结合案例展开。尽量减少小标题，不要使用“在当今时代”这类开场白，字数控制在1000字左右';
+  insert(profile+'。');
+  await scan();
+  const first=api('list')[0];
+  assert.equal(first.content,profile);
+  insert('要多用小标题');
+  assert.equal((await scan()).updated,1);
+  insert('篇幅改成1500字');
+  assert.equal((await scan()).updated,1);
+  await scan();
+  assert.equal(model.mock.callCount(),1);
+  assert.deepEqual(api('list').map(r=>[r.id,r.content]),[[first.id,profile.replace('尽量减少','多用').replace('1000','1500')]]);
+});
+
+test('failed model call retries unrecognized messages and excludes sensitive input',async t=>{
+  const {scan,insert,api}=fixture(t);
+  t.mock.method(require('../guardian'),'getSettings',()=>({enabled:true}));
+  const requests=[];
+  t.mock.method(require('../guardian/model-call'),'chat',async req=>{
+    requests.push(JSON.parse(req.messages[1].content));
+    if(requests.length===1) return {ok:false};
+    return {ok:true,text:JSON.stringify({actions:[{op:'add',message:0,scope:'personal',quote:'周报附上链接'}]})};
+  });
+  insert('周报附上链接是惯例');
+  insert('路径在/Users/abc/doc');
+  insert('密码是123456');
+  assert.equal((await scan()).fallback,true);
+  assert.equal((await scan()).added,1);
+  await scan();
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests.map(r=>r.messages),[[[0,'周报附上链接是惯例']],[[0,'周报附上链接是惯例']]]);
+  assert.equal(api('count'),1);
+});
+
+test('ordinary conversations drain across scans without duplicate model calls',async t=>{
+  const {scan,insert}=fixture(t);
+  t.mock.method(require('../guardian'),'getSettings',()=>({enabled:true}));
+  const seen=[];
+  t.mock.method(require('../guardian/model-call'),'chat',async req=>{
+    seen.push(...JSON.parse(req.messages[1].content).messages.map(m=>m[1]));
+    return {ok:true,text:'{"actions":[]}'};
+  });
+  for(let i=0;i<19;i++) insert('检查这份文件'+i);
+  assert.equal((await scan()).deferred,3);
+  assert.equal((await scan()).reviewed,3);
+  assert.equal((await scan()).reviewed,0);
+  assert.equal(seen.length,19);
+  assert.equal(new Set(seen).size,19);
+});
+
+test('guardian sees only shared relevant memories in the current project and cannot overwrite concurrent edits',async t=>{
+  const {scan,insert,api}=fixture(t);
+  t.mock.method(require('../guardian'),'getSettings',()=>({enabled:true}));
+  const project={scope:'project',target:__dirname,content:'周报每周一提交',extracted:true,origin:1};
+  api('save',project);
+  api('save',{...project,target:require('path').dirname(__dirname),content:'周报每周二提交'});
+  api('save',{scope:'personal',agents:['codex'],content:'周报每周三提交'});
+  api('save',{scope:'personal',pinned:true,content:'书评要有摘要'});
+  const saved=api('list').find(r=>r.content===project.content);
+  let input;
+  t.mock.method(require('../guardian/model-call'),'chat',async req=>{
+    input=JSON.parse(req.messages[1].content);
+    api('save',{...saved,content:'周报每周四提交'});
+    return {ok:true,text:JSON.stringify({actions:[{op:'update',message:1,memory:0,before:'周一',quote:'周五'}]})};
+  });
+  insert('开始整理',__dirname);
+  insert('周报改在周五提交',__dirname);
+  assert.equal((await scan()).updated,0);
+  assert.deepEqual(input.saved,[['project',project.content]]);
+  assert.equal(api('list').find(r=>r.id===saved.id).content,'周报每周四提交');
 });

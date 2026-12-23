@@ -822,14 +822,55 @@ export function workingDirBasename(dir) {
   return parts[parts.length - 1] || s;
 }
 
+/** 远程 / 手机没指定工作区时用的内置目录，本机游乐场不当成本机项目目录 */
+export function isMeshDefaultWorkspace(dir) {
+  const s = normalizeWorkingDir(dir).replace(/\\/g, '/');
+  return /\/\.tokenbank\/mesh-workspaces\/default$/i.test(s);
+}
+
+/**
+ * 本机执行用的目录。
+ * 会话若被自动绑到 mesh 默认工作区，改用上次选的本机目录；用户亲手选过 mesh 目录时仍用它。
+ */
+export function localWorkingDirFor(sessionDir, lastLocalDir) {
+  const sess = normalizeWorkingDir(sessionDir);
+  const last = normalizeWorkingDir(lastLocalDir);
+  // 会话已经绑了真正的本机项目：继续用它
+  if (sess && !isMeshDefaultWorkspace(sess)) return sess;
+  // 上次选的是本机项目：本机执行用它，不沿用远程 mesh 默认目录
+  if (last && !isMeshDefaultWorkspace(last)) return last;
+  // 用户亲手选过 mesh 默认目录
+  if (last && isMeshDefaultWorkspace(last)) return last;
+  // 只是执行端自动填上的 mesh 目录，不当成本机工作目录
+  if (sess && isMeshDefaultWorkspace(sess) && !last) return '';
+  return sess || '';
+}
+
+/**
+ * 当前对话是否在本机执行。
+ * 跨设备 mesh、社区、外部智能体的相对路径不能按本机会话目录解析，否则会打开本机同名文件。
+ * 看上一轮实际跑在哪，不看输入框里当前选中的设备。
+ */
+export function conversationRanLocally({ agent, sessionKey, taskId, playDeviceId } = {}) {
+  const id = String(agent?.id || sessionKey || '');
+  if (agent?.type === 'community' || agent?.community === true || id.startsWith('community:')) return false;
+  if (agent?.type === 'external' || id.startsWith('external:')) return false;
+  const tid = String(taskId || '');
+  // mesh 任务：mesh:<device>:<id>；社区任务：community-...
+  if (tid.startsWith('mesh:') || tid.startsWith('community-')) return false;
+  if (playDeviceId && playDeviceId !== 'self') return false;
+  return true;
+}
+
 /** 同工作目录下是否可续接 CLI 会话 */
 /**
  * 游乐场这一轮交给执行端的目录。在我的其他设备上执行时不带本机目录：
  * 那台设备只用下拉里选的工作区，没选就在它的默认工作区里跑（不按本机目录名去对）。
+ * 本机执行不用远程 mesh 默认目录。
  */
-export function execWorkingDirFor(agent, workDir) {
+export function execWorkingDirFor(agent, workDir, lastLocalDir) {
   if (agent?.mesh) return undefined;
-  return normalizeWorkingDir(workDir) || undefined;
+  return localWorkingDirFor(workDir, lastLocalDir) || undefined;
 }
 
 /** 这一轮接不接着上一轮的会话。其他设备上执行的不看本机目录，这场聊过就接着 */

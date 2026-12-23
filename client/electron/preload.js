@@ -214,6 +214,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     installToDevice: (params) => ipcRenderer.invoke('resource:installToDevice', params || {}),
     openPath: (params) => ipcRenderer.invoke('resource:openPath', params || {}),
     previewFile: (params) => ipcRenderer.invoke('resource:previewFile', params || {}),
+    resolvePath: (params) => ipcRenderer.invoke('resource:resolvePath', params || {}),
     packSkillFiles: (params) => ipcRenderer.invoke('resource:packSkillFiles', params || {}),
     listIdleSkills: (options) => ipcRenderer.invoke('resource:listIdleSkills', options || {}),
     cleanupSkills: (params) => ipcRenderer.invoke('resource:cleanupSkills', params || {}),

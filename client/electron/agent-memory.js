@@ -95,6 +95,10 @@ function migrateMemory(db) {
   })();
 }
 
+// Internal operation only. IPC callers cannot submit arbitrary mined rows.
+const saveExtracted = Symbol('saveExtracted');
+const applyCorrections = Symbol('applyCorrections');
+
 function store(db, owner) {
   if (!owner) throw new Error('Memory profile unavailable');
   if (!initialized.has(db)) {
@@ -127,11 +131,50 @@ function store(db, owner) {
       for (const row of mining.extract('记住，' + data.content, data.project)) organizer.suppress(row);
       return true;
     }
+    if (action === 'libraryVersion') {
+      const rows = db.prepare('SELECT group_concat(revision) AS revisions FROM agent_memories WHERE owner=?').get(owner);
+      const pending = db.prepare('SELECT group_concat(digest) AS digests FROM memory_suggestions WHERE owner=? AND body IS NOT NULL').get(owner);
+      return mining.hash(JSON.stringify([owner, rows.revisions, pending.digests, settings().enabled, organizer.enabled()]));
+    }
     if (action === 'count')
       return db.prepare('SELECT COUNT(*) AS n FROM agent_memories WHERE owner=?').get(owner).n;
     if (action === 'library')
-      return { rows: api('list'), pending: organizer.pending(), enabled: organizer.enabled() };
-    if (action === 'organize') return organizer.scan();
+      return { rows: api('list'), pending: organizer.pending(), memoryEnabled: settings().enabled, enabled: organizer.enabled(), version: api('libraryVersion') };
+    if (action === applyCorrections) {
+      if (!data.length) return 0;
+      const config = settings();
+      if (!config.enabled) return 0;
+      const find = db.prepare('SELECT * FROM agent_memories WHERE owner=? AND scope=? AND target=? AND content=?');
+      let updated = 0;
+      for (const change of data.sort((a,b) => a.origin - b.origin)) {
+        const {scope, target, before, content, origin} = change;
+        if (!config[scope] || !Number.isFinite(origin) || before === content || content.length > 500) continue;
+        if (scope === 'project' && directory(target) !== target) continue;
+        const row = find.get(owner, scope, target, before);
+        if (!row || (change.revision && change.revision !== row.revision) || row.updated >= origin || find.get(owner, scope, target, content)) continue;
+        api('save', { ...row, content, origin, extracted: true });
+        updated++;
+      }
+      return updated;
+    }
+    if (action === saveExtracted) {
+      const config = settings();
+      if (!config.enabled) return 0;
+      let added = 0;
+      for (const row of organizer.fresh(data).reverse()) {
+        if (!config[row.scope] || (row.scope === 'project' && directory(row.target) !== row.target)) continue;
+        api('save', { ...row, extracted: true });
+        added++;
+      }
+      return added;
+    }
+    if (action === 'organize') {
+      const { candidates, edits, messages, ...stats } = organizer.scan();
+      const added = api(saveExtracted, candidates);
+      const updated = api(applyCorrections, edits);
+      if (updated) stats.updated = updated;
+      return { ...stats, added };
+    }
     if (action === 'autoOrganize') {
       db.prepare('INSERT OR REPLACE INTO memory_organizer VALUES(?,?)').run(
         owner,
@@ -145,14 +188,21 @@ function store(db, owner) {
       const config = settings();
       if (!config.enabled) return;
       const intent = require('./memory-ranking').memoryIntent(data.prompt);
-      if (intent?.requested && config.autoSave) {
-        const items = mining.extract(data.prompt, data.workingDir);
-        if (items.length === 1 && config[items[0].scope]) {
-          return store(db, owner)('save', { ...items[0], source: data.source, automatic: true });
+      if (!organizer.enabled() && !intent?.requested) return;
+      const change = organizer.correction(data);
+      if (change) return { scanned: 1, added: 0, updated: api(applyCorrections, [change]) };
+      if (data.immediate && !intent?.requested) return;
+      const candidates = organizer.candidates([data]);
+      // An explicit new request may restore a deleted memory. Historical replay never can.
+      if (intent?.requested) {
+        const known = new Set(api('list').map(mining.keyOf));
+        for (const item of candidates) {
+          if (!config[item.scope] || known.has(mining.keyOf(item))) continue;
+          db.prepare('DELETE FROM memory_suggestions WHERE owner=? AND digest=? AND body IS NULL')
+            .run(owner, mining.keyOf(item));
         }
       }
-      if (!organizer.enabled() && !intent?.requested) return;
-      return organizer.collect([data]);
+      return { scanned: 1, added: api(saveExtracted, candidates) };
     }
     const { project = '', id, revision } = data;
     if (action === 'hasPersonal') {
@@ -244,7 +294,7 @@ function store(db, owner) {
         String(source || '').slice(0, 160),
         rev,
         // Approving old conversations in bulk must not make old advice the newest.
-        data.digest && Number.isFinite(data.origin) && data.origin > 0
+        (data.digest || data.extracted) && Number.isFinite(data.origin) && data.origin > 0
           ? Math.min(data.origin, Date.now()) : Date.now(),
       ];
       const key = id || randomUUID();
@@ -284,8 +334,31 @@ function store(db, owner) {
     }
     throw new Error('Unknown memory operation');
   }
+  // Upgrade local suggestions only. Null bodies are rejections/deletions;
+  // external MCP requests retain their own consent policy.
+  if (db.prepare('SELECT 1 FROM memory_suggestions WHERE owner=? AND body IS NOT NULL LIMIT 1').get(owner)) {
+    const config = settings();
+    if (config.enabled) db.transaction(() => {
+      for (const row of organizer.pending()) {
+        if (row.source === 'MCP' || !config[row.scope]) continue;
+        if (row.scope === 'project' && directory(row.target) !== row.target) continue;
+        if (db.prepare('SELECT 1 FROM agent_memories WHERE owner=? AND scope=? AND target=? AND content=?')
+          .get(owner,row.scope,row.target || '',row.content)) {
+          organizer.suppress(row);
+          continue;
+        }
+        try {
+          api('save', { ...row, digest: undefined, extracted: true });
+        } catch (e) {
+          if (!/Remove secrets|Invalid memory/.test(e.message)) throw e;
+          organizer.suppress(row);
+        }
+      }
+    })();
+  }
   return (action, data) =>
-    ['save', 'delete', 'mcpSave'].includes(action) ? db.transaction(api)(action, data) : api(action, data);
+    ['save', 'delete', 'mcpSave', 'collect', 'organize', saveExtracted].includes(action)
+      ? db.transaction(api)(action, data) : api(action, data);
 }
 
 function select(api, target, options, local, community) {
@@ -315,7 +388,7 @@ function select(api, target, options, local, community) {
   let rows;
   if (community && request.share === true)
     rows = api('list').filter((r) => r.scope === 'personal' && !readAgents(r.target));
-  else if (local && !request.share) rows = api('preview', { project: options.workingDir, agent: target });
+  else if (local && !request.share) rows = api('preview', { project: options.workingDir, agent: target, limit: Infinity });
   else return [];
   if (request.ids.length > 8) throw new Error('Too many memories');
   const selected = request.ids.map((ref) => rows.find((r) => r.id === ref.id && r.revision === ref.revision));
@@ -353,4 +426,57 @@ function augment(prompt, rows) {
   );
 }
 
-module.exports = { access, recall, origin, grant, store, select, augment };
+/** 装到另一台自己的设备：范围、对象、正文和是否置顶。 */
+function packForPeer(db, owner, memoryId) {
+  store(db, owner);
+  const row = db.prepare(
+    'SELECT id,scope,target,content,pinned,source FROM agent_memories WHERE owner=? AND id=?',
+  ).get(owner, memoryId);
+  if (!row) { const e = new Error('记忆不存在'); e.status = 404; throw e; }
+  return {
+    type: 'memory',
+    name: row.content,
+    scope: row.scope,
+    target: row.target || '',
+    content: row.content,
+    pinned: !!row.pinned,
+    source: row.source || '',
+  };
+}
+
+/**
+ * 另一台设备把记忆装到本机。
+ * 项目路径在这台机器上不存在时仍写入，方便先同步再改目录。
+ */
+function installFromPeer(db, owner, payload = {}) {
+  store(db, owner);
+  const scope = payload.scope === 'project' ? 'project' : 'personal';
+  const content = String(payload.content || '').trim();
+  const target = String(payload.target || '');
+  if (!content || content.length > 500 || (scope === 'project' && !target)) {
+    const e = new Error('记忆内容不完整'); e.status = 400; throw e;
+  }
+  if (
+    /(?:sk-[\w-]{16,}|tbk_[\w-]{12,}|-----BEGIN .*PRIVATE KEY|(?:password|api[_ -]?key|密码|密钥)\s*[:=：]\s*\S+)/i.test(
+      content,
+    )
+  ) {
+    const e = new Error('Remove secrets before saving'); e.status = 400; throw e;
+  }
+  const existing = db.prepare(
+    'SELECT id FROM agent_memories WHERE owner=? AND scope=? AND target=? AND content=?',
+  ).get(owner, scope, target, content);
+  if (existing) {
+    db.prepare('UPDATE agent_memories SET pinned=?, updated=? WHERE owner=? AND id=?')
+      .run(Number(!!payload.pinned), Date.now(), owner, existing.id);
+    return { success: true, id: existing.id, name: content, updated: true };
+  }
+  const id = randomUUID();
+  db.prepare('INSERT INTO agent_memories VALUES(?,?,?,?,?,?,?,?,?)').run(
+    owner, id, scope, target, content, Number(!!payload.pinned),
+    String(payload.source || 'device').slice(0, 160), randomUUID(), Date.now(),
+  );
+  return { success: true, id, name: content, updated: false };
+}
+
+module.exports = { applyCorrections, saveExtracted, access, recall, origin, grant, store, select, augment, packForPeer, installFromPeer };

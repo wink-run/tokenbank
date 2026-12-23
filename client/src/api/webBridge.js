@@ -108,6 +108,7 @@ const resource = {
   installToDevice: call('resource:installToDevice', {}),
   openPath: call('resource:openPath', {}),
   previewFile: call('resource:previewFile', {}),
+  resolvePath: call('resource:resolvePath', {}),
   packSkillFiles: call('resource:packSkillFiles', {}),
   listIdleSkills: call('resource:listIdleSkills', {}),
   cleanupSkills: call('resource:cleanupSkills', {}),

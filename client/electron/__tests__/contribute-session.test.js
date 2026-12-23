@@ -13,6 +13,7 @@ const {
   isContributeSessionKey,
   ensureContributeWorkspace,
   ensureLocalSessionDir,
+  resolveRelativeLocalPath,
   resolveSessionDirKey,
   collectWorkspaceArtifacts,
   harvestWorkspace,
@@ -69,6 +70,21 @@ test('本机对话线程有自己的目录，不落在项目里', () => {
   assert.equal(dir.includes(project), false);
   assert.equal(ensureLocalSessionDir(project, 'thread-1'), dir);
   assert.notEqual(ensureLocalSessionDir(project, 'thread-2'), dir);
+  fs.rmSync(project, { recursive: true, force: true });
+});
+
+test('回复里的相对目录解析到会话目录，而不是项目目录', () => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-proj-'));
+  const session = ensureLocalSessionDir(project, 'new:sess_demo');
+  const folder = path.join(session, 'tweet_demo');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'tweet.md'), 'ok');
+  assert.equal(resolveRelativeLocalPath('tweet_demo/', project, 'new:sess_demo'), folder);
+  assert.equal(resolveRelativeLocalPath('tweet_demo/tweet.md', project, 'new:sess_demo'), path.join(folder, 'tweet.md'));
+  assert.equal(resolveRelativeLocalPath('../tweet_demo', project, 'new:sess_demo'), '');
+  // 恢复后的线程号对不上目录名时，仍能在该项目的会话目录里找到
+  assert.equal(resolveRelativeLocalPath('tweet_demo/', project, 'task:other'), folder);
+  fs.rmSync(session, { recursive: true, force: true });
   fs.rmSync(project, { recursive: true, force: true });
 });
 

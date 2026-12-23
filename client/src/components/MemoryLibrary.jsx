@@ -38,14 +38,14 @@ export function useMemoryCount(active) {
   return count;
 }
 
-export default function MemoryLibrary({ query, active, addSignal }) {
+export default function MemoryLibrary({ query, active, addSignal, onInstallPeer }) {
   const { lang } = useLang();
   const l = (zh, en) => (lang === "en" ? en : zh);
   const scopes = {
     personal: l("个人", "Personal"),
     project: l("项目", "Project"),
   };
-  const [{ rows, pending, enabled }, set] = useState({
+  const [{ rows, pending, enabled, memoryEnabled = true, version }, set] = useState({
     rows: [],
     pending: [],
     enabled: false,
@@ -57,21 +57,39 @@ export default function MemoryLibrary({ query, active, addSignal }) {
   const [error, fail] = useState("");
   const [job, setJob] = useState(null);
   const running = job?.status === "running";
-  function historySummary({ added }) {
+  function historySummary({ added, updated, fallback, deferred, reviewed }) {
+    const summary = historyChanges(added, updated, reviewed);
+    if (fallback) return summary + l("。管家暂时不可用，已用本机规则整理", ". Guardian unavailable. Used local rules.");
+    if (deferred) return summary + l(`，还有 ${deferred} 条消息待整理`, `, ${deferred} messages remaining`);
+    return summary;
+  }
+  function historyChanges(added, updated, reviewed) {
+    if (reviewed && !added && !updated)
+      return l(`已检查 ${reviewed} 条消息，记忆无需更新`, `Checked ${reviewed} messages. No changes needed.`);
+    if (updated) return l(`新增 ${added} 条，更新 ${updated} 条记忆`, `${added} added, ${updated} updated`);
     return added
-      ? l(`新增 ${added} 条待确认记忆`, `${added} new suggestions to review`)
+      ? l(`已保存 ${added} 条新记忆`, `${added} new memories saved`)
       : l("没有发现新记忆", "No new memories found");
   }
   useEffect(() => {
     if (!active) return;
     if (!running) {
-      const timer = setInterval(async () => {
+      let live = true;
+      const refresh = async () => {
+        if (document.hidden) return;
         try {
           const next = await api("organizeStatus");
-          if (next.startedAt !== job?.startedAt) window.dispatchEvent(new Event("tb:memory"));
+          if (live && (next.startedAt !== job?.startedAt || next.version !== version))
+            window.dispatchEvent(new Event("tb:memory"));
         } catch {}
-      }, 15000);
-      return () => clearInterval(timer);
+      };
+      const timer = setInterval(refresh, 5000);
+      window.addEventListener("focus", refresh);
+      return () => {
+        live = false;
+        clearInterval(timer);
+        window.removeEventListener("focus", refresh);
+      };
     }
     let live = true;
     let timer;
@@ -94,7 +112,7 @@ export default function MemoryLibrary({ query, active, addSignal }) {
       live = false;
       clearTimeout(timer);
     };
-  }, [active, running, job?.startedAt]);
+  }, [active, running, job?.startedAt, version]);
   const [busy, lock] = useState(false);
   const [access, openAccess] = useState(false);
   const [draft, edit] = useState(null);
@@ -170,7 +188,7 @@ export default function MemoryLibrary({ query, active, addSignal }) {
   const visible = [...pending, ...rows].filter(
     (m) =>
       (!filter || filter === m.scope) &&
-      (!status || (status === "pending" ? m.digest : !m.digest)) &&
+      (!pending.length || !status || (status === "pending" ? m.digest : !m.digest)) &&
       [m.content, m.target, m.source, scopes[m.scope]]
         .join(" ")
         .toLowerCase()
@@ -191,7 +209,7 @@ export default function MemoryLibrary({ query, active, addSignal }) {
             label,
           }))}
         />
-        <FilterMenu
+        {pending.length > 0 && <FilterMenu
           label={l("状态", "Status")}
           value={status}
           onChange={show}
@@ -200,7 +218,7 @@ export default function MemoryLibrary({ query, active, addSignal }) {
             { value: "pending", label: l("待确认", "Pending") },
             { value: "saved", label: l("已保存", "Saved") },
           ]}
-        />
+        />}
         {pending.length > 0 && (
           <button
             className={link}
@@ -213,8 +231,8 @@ export default function MemoryLibrary({ query, active, addSignal }) {
           <input
             type="checkbox"
             className="accent-blue-600"
-            checked={enabled}
-            disabled={busy}
+            checked={memoryEnabled && enabled}
+            disabled={busy || !memoryEnabled}
             onChange={(e) => run("autoOrganize", { enabled: e.target.checked })}
           />
           {l("智能管家自动整理", "Auto-organize with Guardian")}
@@ -224,7 +242,7 @@ export default function MemoryLibrary({ query, active, addSignal }) {
         </button>
         <button
           className={blue}
-          disabled={busy || running || !loaded}
+          disabled={busy || running || !loaded || !memoryEnabled}
           onClick={() => run("organize")}
         >
           {running
@@ -233,14 +251,19 @@ export default function MemoryLibrary({ query, active, addSignal }) {
             : l("整理历史对话", "Organize history")}
         </button>
       </div>
-      {job?.status === "completed" &&
+      {!memoryEnabled && (
+        <p role="status" className="text-xs text-zinc-500">
+          {l("记忆已关闭，可在记忆设置中开启。", "Memory is off. Enable it in Memory settings.")}
+        </p>
+      )}
+      {memoryEnabled && job?.status === "completed" &&
         !notice &&
         (job.result.added > 0 || !job.result.failed) && (
           <p role="status" className="text-xs text-blue-600">
             {historySummary(job.result)}
           </p>
         )}
-      {!!job?.result?.unreadable && (
+      {memoryEnabled && !!job?.result?.unreadable && (
         <p role="alert" className="text-xs text-amber-600">
           {l(
             `${job.result.unreadable} 个会话无法读取`,
@@ -248,7 +271,7 @@ export default function MemoryLibrary({ query, active, addSignal }) {
           )}
         </p>
       )}
-      {job?.result?.failed && (
+      {memoryEnabled && job?.result?.failed && (
         <p role="alert" className="text-xs text-red-500">
           {l(
             "本机应用会话读取失败，已整理游乐场历史。",
@@ -256,7 +279,7 @@ export default function MemoryLibrary({ query, active, addSignal }) {
           )}
         </p>
       )}
-      {job?.status === "failed" && (
+      {memoryEnabled && job?.status === "failed" && (
         <p role="alert" className="text-xs text-red-500">
           {l("整理失败，可重试。", "Couldn’t organize history. Try again.")}
         </p>
@@ -344,6 +367,7 @@ export default function MemoryLibrary({ query, active, addSignal }) {
                 onClick={() => edit(m)}
               >
                 <LibraryRowTitle
+                  wrapName
                   name={m.content}
                   sub={subtitle || l("手动添加", "Manual")}
                   chips={
@@ -416,9 +440,20 @@ export default function MemoryLibrary({ query, active, addSignal }) {
                       </button>
                     </>
                   ) : (
-                    <button className={ghost} onClick={() => edit(m)}>
-                      {l("编辑", "Edit")}
-                    </button>
+                    <>
+                      {typeof onInstallPeer === "function" && (
+                        <button
+                          className={link}
+                          disabled={busy}
+                          onClick={() => onInstallPeer(m)}
+                        >
+                          {l("同步到其他设备", "Sync to another device")}
+                        </button>
+                      )}
+                      <button className={ghost} onClick={() => edit(m)}>
+                        {l("编辑", "Edit")}
+                      </button>
+                    </>
                   )}
                 </div>
               </li>

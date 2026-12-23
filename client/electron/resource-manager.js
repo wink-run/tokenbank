@@ -1048,8 +1048,6 @@ class ResourceManager {
       now,
       now,
     );
-    if (item.type === 'skill') { try { require('./guardian').emit('skill:installed', { resourceId: id, name: item.name, source: String(source || 'catalog') }); } catch { /* 管家不可用不影响安装 */ } }
-
     if (item.type === 'skill') this._ensureSkillOnDisk(id);
     let installedDependencies = [];
     if (item.type === 'assistant') {
@@ -1060,6 +1058,10 @@ class ResourceManager {
         console.warn('[resource-manager] sync after assistant install:', e.message);
       }
     }
+
+    // 新装的资产默认对所有已纳管智能体开放；用户之后仍可在资产页收窄
+    this._defaultOpenToManagedAgents(id);
+    if (item.type === 'skill') { try { require('./guardian').emit('skill:installed', { resourceId: id, name: item.name, source: String(source || 'catalog') }); } catch { /* 管家不可用不影响安装 */ } }
 
     const resource = this.getResource(id);
     return { success: true, resource, alreadyInstalled: false, installedDependencies };
@@ -1344,7 +1346,6 @@ class ResourceManager {
         now,
         now,
       );
-      if (type === 'skill') { try { require('./guardian').emit('skill:installed', { resourceId: id, name, source: String(data.source || 'local') }); } catch { /* 管家不可用不影响保存 */ } }
     }
 
     const saved = this.getResource(id);
@@ -1365,6 +1366,11 @@ class ResourceManager {
       }
     } else if (saved?.type === 'prompt') {
       // 权威源=DB:MCP 调用时实时读库,编辑后无需重刷任何文件
+    }
+    // 新建的提示词 / 技能 / 智能体默认对所有已纳管智能体开放
+    if (wasNew) {
+      this._defaultOpenToManagedAgents(id);
+      if (type === 'skill') { try { require('./guardian').emit('skill:installed', { resourceId: id, name, source: String(data.source || 'local') }); } catch { /* 管家不可用不影响保存 */ } }
     }
     return {
       success: true,
@@ -2208,6 +2214,71 @@ class ResourceManager {
       }
     }
     return { added, skippedRisky };
+  }
+
+  /**
+   * 新装或新建的资产默认投到全部已纳管智能体。
+   * 高风险技能先不自动放，等用户在资产页确认。没有已纳管应用时跳过。
+   */
+  _defaultOpenToManagedAgents(resourceId) {
+    const resource = this.getResource(resourceId);
+    if (!resource || !['skill', 'prompt', 'assistant'].includes(resource.type)) return;
+    if ((resource.projections || []).some((p) => p.agentId || p.agent_id)) return;
+    if (resource.type === 'skill') {
+      try {
+        if (require('./guardian/asset-checks').securityGate(resource)) return;
+      } catch { /* 巡检不可用时仍默认开放 */ }
+    }
+    let ids = [];
+    try {
+      if (resource.type === 'skill') {
+        ids = this.listAgentTargets().map((t) => t.id).filter(Boolean);
+      } else {
+        ids = [...require('./mcp-gateway-targets').listManagedAppTargetIds()];
+      }
+    } catch (e) {
+      console.warn('[resource-manager] 读取纳管智能体失败:', e.message);
+      return;
+    }
+    if (!ids.length) return;
+    try {
+      // auto：这是安装时的默认开放，不改用户后来勾选留下的排除记录
+      this.projectToAgents(resourceId, ids, 'global', { auto: true });
+    } catch (e) {
+      console.warn('[resource-manager] 默认开放到智能体失败:', resource.name, e.message);
+    }
+    const opened = this.getResource(resourceId);
+    if (resource.type === 'prompt' && (opened?.projections || []).length) {
+      this._markPromptDefaultOpened(resourceId);
+    }
+  }
+
+  /** 记下提示词已经按默认开放过，用户后来全部撤下时不要在启动时再放回去 */
+  _markPromptDefaultOpened(resourceId) {
+    const db = this._getDb();
+    const row = db.prepare('SELECT metadata FROM resources WHERE id = ?').get(resourceId);
+    if (!row) return;
+    let meta = {};
+    try { meta = JSON.parse(row.metadata || '{}') || {}; } catch { meta = {}; }
+    if (meta.default_opened) return;
+    meta.default_opened = true;
+    db.prepare('UPDATE resources SET metadata = ? WHERE id = ?').run(JSON.stringify(meta), resourceId);
+  }
+
+  /**
+   * 旧提示词以前按「所有应用都能用」处理，但库里可能还没有投射。
+   * 启动时把从未开放过、当前一个智能体都没有的提示词补投到全部已纳管应用。
+   */
+  ensurePromptsInManagedApps() {
+    this.init();
+    let added = 0;
+    for (const prompt of this.listResources({ type: 'prompt' }) || []) {
+      if ((prompt.projections || []).length) continue;
+      if (prompt.metadata?.default_opened) continue;
+      this._defaultOpenToManagedAgents(prompt.id);
+      if ((this.getResource(prompt.id)?.projections || []).length) added += 1;
+    }
+    return { added };
   }
 
   listAgentTargets() {

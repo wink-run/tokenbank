@@ -208,7 +208,7 @@ function useLabels() {
   const l = (zh, en) => (lang === 'en' ? en : zh);
   const labels = {
     enabled: l('使用记忆', 'Use memory'),
-    autoSave: l('说「记住」时直接保存，免确认', 'Save explicit “Remember” requests without review'),
+    autoSave: l('允许 MCP 应用直接保存记忆', 'Allow MCP apps to save memories without review'),
     api: l('允许应用通过智能体 API 使用记忆', 'Allow apps to request memory through the agent API'),
     personal: l('恢复使用个人记忆', 'Resume using personal memories'),
     project: l('恢复使用项目记忆', 'Resume using project memories'),
@@ -286,9 +286,13 @@ export function MemoryAccess({ close }) {
   }
   return (
     <MemoryDialog title={l('记忆设置', 'Memory settings')} close={close}>
+      <p className="text-xs text-zinc-500">
+        {l('智能管家会将筛选后的用户原话和相关记忆交给个人模型整理，可能产生费用。', 'Guardian sends selected user messages and related memories to your personal model. Charges may apply.')}
+      </p>
       {!config && !error && <p>{l('读取中…', 'Loading…')}</p>}
       {config &&
         ['enabled', 'personal', 'project', 'autoSave', 'api']
+          .filter((k) => k !== 'autoSave' || config.mcp === 'manage')
           .filter((k) => (k !== 'personal' && k !== 'project') || config[k] === false)
           .map((k) => (
             <label key={k} className="flex items-center gap-2 border-t border-zinc-200/60 pt-3">

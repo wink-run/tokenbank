@@ -77,7 +77,8 @@ test('skill 仍限 skill-hostable：投到非承载目标(Trae)被拒', () => {
   withTempDb(() => {
     const origManagedAgents = targets.listManagedResourceAgentIds;
     // skill 只认可承载 skill 的 agent；trae-work 不在其中
-    targets.listManagedResourceAgentIds = () => ['cursor'];
+    // 先不给可投射目标，避免新建时默认开放写到本机技能目录
+    targets.listManagedResourceAgentIds = () => [];
 
     const SID = 'res-skill-zz-hostonly';
     try {
@@ -88,6 +89,7 @@ test('skill 仍限 skill-hostable：投到非承载目标(Trae)被拒', () => {
         type: 'skill', name: 'zz-hostonly', display_name: 'ZZ', description: 't',
         content: '# zz-hostonly',
       });
+      targets.listManagedResourceAgentIds = () => ['cursor'];
 
       // 只投给 trae-work（非 skill-hostable）→ 过滤后无有效目标 → 抛错
       assert.throws(

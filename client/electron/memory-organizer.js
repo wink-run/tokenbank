@@ -1,4 +1,5 @@
 'use strict';
+const { editIntent, revise } = require('./memory-correction');
 const { createHash } = require('crypto');
 const { realpathSync, statSync } = require('fs');
 const { isAbsolute } = require('path');
@@ -17,6 +18,7 @@ function keyOf(row) {
 
 // A habit can be expressed after the activity it describes. Keep adjacent
 // constraints with that activity so they do not become global preferences.
+const explicit = /^(?:请)?(?:帮我)?(?:记住|牢记|remember\b)[，,：:\s]*/i;
 function statements(prompt) {
   const parts = [];
   let habit = false;
@@ -29,19 +31,20 @@ function statements(prompt) {
       parts[parts.length - 1] += '。' + text;
       continue;
     }
-    habit = safe && personalHabit.test(text);
+    habit = safe && personalHabit.test(text.replace(explicit, ''));
     parts.push(text);
   }
   return parts;
 }
 const personalHabit = /^(?:我(?:平时|通常|一般|一直|一贯|日常|习惯|喜欢|偏好)|我[^。！？?]{1,60}?[，,](?:我)?(?:更|比较)?(?:喜欢|习惯|偏好|通常|一般会))/;
-const temporary = /[?？]|(?:这次|本次|仅此|暂时|不要记住|别记住|忘掉|just this time)/i;
+const temporary = /[?？]|(?:这次|本次|仅此|暂时|这篇|这一篇|本篇|这回|仅限今天|只限本次|不要记住|别记住|不要保存|别保存|忘掉|just this time|do not remember)/i;
 
 // Extract user statements locally. Never parse model responses or tool output.
 function extract(prompt, workingDir) {
   if (
     typeof prompt !== 'string' ||
     prompt.length > 3000 ||
+    /(?:不要记住|别记住|不要保存|别保存|do not remember|don't remember)/i.test(prompt) ||
     /[`]|<\/?\w|password|secret|bearer\s|PRIVATE KEY|token\s*[:=：]|api[_ -]?key|密码|密钥|验证码|身份证|sk-[\w-]{12}|tbk_/i.test(
       prompt,
     )
@@ -56,7 +59,6 @@ function extract(prompt, workingDir) {
       temporary.test(content)
     )
       continue;
-    const explicit = /^(?:请)?(?:帮我)?(?:记住|牢记|remember\b)[，,：:\s]*/i;
     const requested = explicit.test(content);
     content = content.replace(explicit, '').trim();
     const project =
@@ -151,12 +153,10 @@ function organizer(db, owner) {
       extract(task.prompt, task.workingDir).map((row) => ({
         ...row,
         source: task.source,
+        review: task.review?.digest,
         origin: task.created_at,
       })),
     );
-  }
-  function collect(tasks) {
-    return { scanned: tasks.length, added: saveCandidates(candidates(tasks)) };
   }
   const profile = hash(owner);
   function eligible(row) {
@@ -181,7 +181,28 @@ function organizer(db, owner) {
       return false;
     return ctx;
   }
-  function scan(hidden = new Set(), index) {
+  // Session instance IDs can change between turns. The CLI thread ID survives a resume.
+  function correction(task, previous) {
+    const edit = editIntent(task.prompt);
+    if (!edit || !(task.sid || task.instance) || !task.agent) return null;
+    if (!previous) {
+      const thread = task.sid
+        ? "json_valid(result) AND json_extract(result,'$.cliSessionId')=?"
+        : "json_valid(context) AND json_extract(context,'$.sessionInstanceId')=?";
+      const history = db.prepare('SELECT agent_id,context,prompt,created_at FROM agent_tasks ' +
+        'WHERE agent_id=? AND created_at<? AND ' + thread + ' ORDER BY created_at DESC LIMIT 8')
+        .all(task.agent, task.created_at, task.sid || task.instance);
+      for (const row of history.reverse()) {
+        const prior = previous && eligible(row) && correction({ ...task, prompt: row.prompt, created_at: row.created_at }, previous);
+        previous = prior ? { ...row, revised: [prior] } : row;
+      }
+    }
+    if (!previous || previous.created_at > task.created_at) return null;
+    const ctx = eligible(previous);
+    if (!ctx || ctx.workingDir !== task.workingDir || (ctx.agentRouteId || null) !== (task.agentRouteId || null)) return null;
+    return revise(previous.revised || extract(previous.prompt, ctx.workingDir), edit, task.created_at);
+  }
+  function scan(hidden = new Set(), index, review) {
     const sid = db
       .prepare('PRAGMA table_info(agent_tasks)')
       .all()
@@ -191,7 +212,7 @@ function organizer(db, owner) {
     const rows =
       db.prepare(`SELECT rowid AS cursor,${index ? "id,CASE WHEN json_valid(result) THEN substr(json_extract(result,'$.summary'),1,12000) END summary," : ''} substr(prompt,1,3001) AS prompt,context,agent_id,created_at,${sid} AS sid
       FROM agent_tasks WHERE rowid>? AND status IN ('completed','cancelled','failed') ORDER BY rowid LIMIT 128`);
-    const tasks = [];
+    const tasks = [], edits = [], messages = [], threads = new Map();
     let legacy = 0;
     function* batches() {
       let cursor = 0;
@@ -204,18 +225,35 @@ function organizer(db, owner) {
     }
     for (const row of batches()) {
       const ctx = eligible(row);
+      let edit;
+      const instance = ctx?.sessionInstanceId;
+      if ((row.sid || instance) && !hidden.has(row.sid)) {
+        const key = JSON.stringify([row.agent_id, row.sid, row.sid ? null : instance]);
+        if (ctx && threads.has(key)) {
+          edit = correction({
+            agent: row.agent_id, prompt: row.prompt, sid: row.sid, instance, created_at: row.created_at,
+            workingDir: ctx.workingDir, agentRouteId: ctx.agentRouteId,
+          }, threads.get(key));
+          if (edit) edits.push(edit);
+        }
+        threads.set(key, edit ? { ...row, revised: [edit] } : row);
+      }
       if (!ctx || hidden.has(row.sid)) continue;
       if (!ctx.memoryProfile) legacy++;
       if (index && !index.task(row, ctx)) continue;
+      if (edit) continue;
+      const message = review?.(row.prompt, ctx.agentRouteId || row.agent_id, ctx.workingDir,
+        row.sid || instance, row.created_at, 'task:' + row.id);
+      if (message) messages.push(message);
       tasks.push({
+        review: message,
         prompt: row.prompt,
         workingDir: ctx.workingDir,
         source: ctx.agentRouteId || row.agent_id,
         created_at: row.created_at,
       });
     }
-    if (index) return { scanned: tasks.length, candidates: candidates(tasks), legacy };
-    return { ...db.transaction(collect)(tasks), legacy };
+    return { scanned: tasks.length, candidates: candidates(tasks), messages, edits, legacy };
   }
   function pending() {
     return db
@@ -238,6 +276,6 @@ function organizer(db, owner) {
       return count;
     })();
   }
-  return { fresh, candidates, enabled, eligible, scan, collect, saveCandidates, suppress, pending, resolve };
+  return { fresh, candidates, correction, enabled, eligible, scan, saveCandidates, suppress, pending, resolve };
 }
-module.exports = { initialize, organizer, extract, hash };
+module.exports = { initialize, organizer, extract, hash, keyOf };

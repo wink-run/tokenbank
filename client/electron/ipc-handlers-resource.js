@@ -507,9 +507,9 @@ function registerResourceHandlers() {
    * 打开路径：目录始终用系统打开；文件默认在资源管理器中定位（reveal），
    * action=open 时用默认应用预览/打开（聊天里点路径预览 PPT 等）。
    */
-  ipcMain.handle('resource:installToDevice', async (_event, { resourceId, deviceId } = {}) => {
+  ipcMain.handle('resource:installToDevice', async (_event, { resourceId, deviceId, kind } = {}) => {
     try {
-      return await require('./mesh/glue').installResource(deviceId, resourceId);
+      return await require('./mesh/glue').installResource(deviceId, resourceId, kind);
     } catch (error) {
       console.error('[IPC] resource:installToDevice error:', error);
       return { success: false, error: error.message };
@@ -556,6 +556,25 @@ function registerResourceHandlers() {
    * - 其它 → unsupported（前端回退系统打开）
    */
   // inline=false：图片、视频、音频、PDF 只回元数据，前端用 /api/fs 地址显示（远程连接时用）
+  // 回复里的相对路径：按当前工作目录和本机会话目录解析成绝对路径
+  ipcMain.handle('resource:resolvePath', async (_event, { targetPath, workingDir, historyThreadId } = {}) => {
+    if (!targetPath || typeof targetPath !== 'string') return { success: false, error: 'missing_path' };
+    try {
+      const raw = expandHome(String(targetPath).replace(/^file:\/\//i, '').trim());
+      if (!raw) return { success: false, error: 'missing_path' };
+      if (path.isAbsolute(raw)) {
+        const resolved = path.resolve(raw);
+        if (!fs.existsSync(resolved)) return { success: false, error: 'not_found' };
+        return { success: true, path: resolved };
+      }
+      const found = require('./contribute-session').resolveRelativeLocalPath(raw, workingDir, historyThreadId);
+      if (!found) return { success: false, error: 'not_found' };
+      return { success: true, path: found };
+    } catch (error) {
+      return { success: false, error: error.message || 'resolve_failed' };
+    }
+  });
+
   ipcMain.handle('resource:previewFile', async (_event, { targetPath, inline = true } = {}) => {
     if (!targetPath || typeof targetPath !== 'string') {
       return { success: false, error: 'missing_path' };

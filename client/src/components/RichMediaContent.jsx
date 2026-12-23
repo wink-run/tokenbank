@@ -5,9 +5,11 @@ import { resolveMediaUrl, isLocalFilePath } from '../lib/mediaUrl';
 import { fileUrl } from '../api/files';
 import { isMarkdownStable, softenStreamingMarkdown } from '../lib/stream-markdown';
 import {
-  looksLikeLocalPath,
+  canOpenLocalPath,
   openLocalPath,
+  resolveOpenablePath,
   splitGluedLocalPath,
+  subscribeLocalPathContext,
   unwrapLocalPathToken,
 } from '../lib/local-path';
 import { tokenizeInline, trimUrl } from '../lib/inline-tokens';
@@ -170,26 +172,41 @@ export function StreamMarkdownContent({
 
 /** 可点击本地路径（用 code/span，避免嵌套 button；中性字色，少网页蓝链感） */
 export function PathLink({ path, className, title }) {
+  // 相对路径解析成功后改显示完整路径，点开预览也能看到目录位置
+  const [full, setFull] = useState('');
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      resolveOpenablePath(path).then((resolved) => {
+        if (alive) setFull(resolved && resolved !== path ? resolved : '');
+      });
+    };
+    load();
+    const off = subscribeLocalPathContext(load);
+    return () => { alive = false; off(); };
+  }, [path]);
+  const shown = full || path;
+  const open = () => openLocalPath(full || path);
   return (
     <code
       role="link"
       tabIndex={0}
-      title={title || '点击打开本地路径'}
+      title={title || full || '点击打开本地路径'}
       className={`px-1 py-0.5 rounded text-[0.9em] font-mono cursor-pointer break-all text-zinc-700 dark:text-zinc-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] ${className || ''}`}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        openLocalPath(path);
+        open();
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           e.stopPropagation();
-          openLocalPath(path);
+          open();
         }
       }}
     >
-      {path}
+      {shown}
     </code>
   );
 }
@@ -216,7 +233,7 @@ function renderTextWithPaths(text, keyPrefix, pathClassName) {
     if (start > last) {
       nodes.push(<React.Fragment key={`${keyPrefix}-t${i++}`}>{s.slice(last, start)}</React.Fragment>);
     }
-    if (looksLikeLocalPath(full)) {
+    if (canOpenLocalPath(full)) {
       nodes.push(<PathLink key={`${keyPrefix}-p${i++}`} path={full} className={pathClassName} />);
       last = start + full.length;
       // 粘连后缀前补空格，避免视觉上仍像一个词
@@ -254,10 +271,10 @@ function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', code
       const trimmed = p.value.trim();
       // 整段已是合法路径时直接可点；折行后的路径先拼回再识别
       let { path: codePath, rest } = unwrapLocalPathToken(trimmed);
-      if (!looksLikeLocalPath(codePath)) {
+      if (!canOpenLocalPath(codePath)) {
         ({ path: codePath, rest } = splitGluedLocalPath(trimmed));
       }
-      if (looksLikeLocalPath(codePath)) {
+      if (canOpenLocalPath(codePath)) {
         const gap = rest && /^[A-Za-z\u4e00-\u9fff]/.test(rest) ? ' ' : '';
         return (
           <React.Fragment key={i}>
@@ -294,9 +311,9 @@ function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', code
     if (p.type === 'link') {
       const href = String(p.href || '').trim();
       // file:/// 或裸本地路径的 markdown 链接 → 应用内预览 / 系统打开
-      if (looksLikeLocalPath(href.replace(/^file:\/\//i, '')) || /^file:\/\//i.test(href)) {
+      if (canOpenLocalPath(href.replace(/^file:\/\//i, '')) || /^file:\/\//i.test(href)) {
         const local = href.replace(/^file:\/\//i, '');
-        const openTarget = looksLikeLocalPath(local)
+        const openTarget = canOpenLocalPath(local)
           ? local
           : (splitGluedLocalPath(local).path || local);
         return (
@@ -490,7 +507,7 @@ function renderTextBlock(text, keyPrefix, theme = 'default', density = 'default'
       const codePath = unwrapLocalPathToken(trimmedCode).path
         || splitGluedLocalPath(trimmedCode).path;
       // 本地路径代码块（含气泡里被折行的单条路径）：点击即可打开
-      if (looksLikeLocalPath(codePath) && !/\n\s*\n/.test(trimmedCode)) {
+      if (canOpenLocalPath(codePath) && !/\n\s*\n/.test(trimmedCode)) {
         return (
           <pre
             key={key}
@@ -614,8 +631,15 @@ function CodeBlock({ text, className }) {
   );
 }
 
+/** 会话从本机切到远程（或反过来）时，相对路径要重新决定能不能点 */
+function useLocalPathContextTick() {
+  const [, setTick] = useState(0);
+  useEffect(() => subscribeLocalPathContext(() => setTick((n) => n + 1)), []);
+}
+
 /** 轻量 Markdown 渲染（标题/列表/表格/引用/代码块/行内样式） */
 export function MarkdownContent({ content, className = '', theme = 'default', density = 'default' }) {
+  useLocalPathContextTick();
   if (!content) return null;
   const reading = density === 'reading';
   return (

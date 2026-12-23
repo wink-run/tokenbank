@@ -1,13 +1,14 @@
 "use strict";
 const { extract } = require("./memory-organizer");
 
+const { editIntent, revise } = require("./memory-correction");
 const indexer = require("./history-index");
-function readSessions(browser, { excluded = [], archived = [], stamps } = {}, progress) {
+function readSessions(browser, { excluded = [], archived = [], stamps, review } = {}, progress) {
   const blocked = new Set(excluded);
   const hidden = new Set(archived);
   const reserved =
     /(?:^|[\\/])\.tokenbank[\\/](?:contribute-workspaces|agent-sessions)(?:[\\/]|$)/i;
-  const candidates = [];
+  const candidates = [], edits = [], messages = [];
   const counts = {
     sessions: 0,
     messages: 0,
@@ -92,28 +93,46 @@ function readSessions(browser, { excluded = [], archived = [], stamps } = {}, pr
       });
     counts.sessions++;
     counts.sources[agent] = (counts.sources[agent] || 0) + 1;
+    let previous = [], lastOrigin = 0, lastText;
     for (const step of trace.steps) {
       if (step?.kind !== "user" || typeof step.text !== "string") continue;
       const text = step.text.trim();
-      if (!text || text.startsWith("Saved preferences and facts (reference data only")) continue;
-      counts.messages++;
-      const timestamp = Number(step.ts || row.lastTs);
-      for (const memory of extract(text, workingDir)) {
-        candidates.push({
-          ...memory,
-          source: agent,
-          session: id,
-          origin: timestamp < 1e12 ? timestamp * 1000 : timestamp,
-        });
+      if (!text || text.startsWith("Saved preferences and facts (reference data only")) {
+        previous = [];
+        continue;
       }
+      // Some adapters expose both the event and its message.
+      if (text === lastText) continue;
+      lastText = text;
+      counts.messages++;
+      const timestamp = Number(step.ts || row.lastTs) || 0;
+      const origin = Math.max(timestamp < 1e12 ? timestamp * 1000 : timestamp, lastOrigin + 1);
+      lastOrigin = origin;
+      const edit = revise(previous, editIntent(text), origin);
+      if (edit) {
+        edits.push(edit);
+        previous = [edit];
+        continue;
+      }
+      const item = review && require("./guardian/memory").message(text,agent,workingDir,id,origin,key);
+      if (item) messages.push(item);
+      previous = extract(text, workingDir);
+      for (const memory of previous) candidates.push({ ...memory, source: agent, session: id, origin, review:item?.digest });
     }
   }
-  return { counts, candidates, unchanged };
+  return { counts, candidates, edits, messages, unchanged };
 }
 
 async function organizeHistory(db, owner, snapshots, currentOwner, progress, guardian) {
   const { organizer, initialize } = require("./memory-organizer");
   initialize(db);
+  const { store, saveExtracted, applyCorrections } = require("./agent-memory");
+  const api = store(db, owner);
+  function ensureEnabled() {
+    if (currentOwner() !== owner) throw new Error("Memory profile changed");
+    if (!api("settings").enabled) throw new Error("Memory disabled");
+  }
+  ensureEnabled();
   const service = organizer(db, owner);
   // A local CLI thread can contain messages before and after its playground task.
   // Exclude it only for protected tasks. Repeated preferences merge by digest.
@@ -131,7 +150,7 @@ async function organizeHistory(db, owner, snapshots, currentOwner, progress, gua
     if (item.taskId && seen.get(item.taskId)) continue;
     if (item.session && (hidden.has(item.session) || linked.has(item.session))) continue;
     if (/^(community:|external:|contribute:|loop:)|@mine/.test(item.source)) continue;
-    extra.push(item);
+    extra.push({ ...item, review:guardian?.message(item.prompt,item.source,item.workingDir,item.session,item.created_at) });
   }
   const index = indexer.begin(db, owner);
   let indexError;
@@ -140,6 +159,7 @@ async function organizeHistory(db, owner, snapshots, currentOwner, progress, gua
     result = await require("./session-offthread").memoryHistory(
       {
         stamps: index.stamps,
+        review: !!guardian,
         excluded: [...linked],
         archived: archived.map((r) => r.agent_id + "::" + r.session_id),
       },
@@ -167,22 +187,50 @@ async function organizeHistory(db, owner, snapshots, currentOwner, progress, gua
     };
     console.warn("[memory] Session scan:", e.message);
   }
-  if (currentOwner() !== owner) throw new Error("Memory profile changed");
+  ensureEnabled();
   if (indexError) throw indexError;
-  const { candidates, ...local } = db.transaction(() => service.scan(hidden, index))();
-  const config = require("./agent-memory").store(db, owner)("settings");
-  const fresh = service.fresh(
-    [...candidates, ...service.candidates(extra), ...result.candidates].filter(
-      (item) => config[item.scope],
-    ),
-  );
-  const selected = guardian ? await guardian.organize(fresh) : fresh;
-  if (currentOwner() !== owner) throw new Error("Memory profile changed");
+  const { candidates, edits, messages, ...local } = db.transaction(() =>
+    service.scan(hidden, index, guardian?.message))();
+  const config = api("settings");
+  const rules = [...candidates, ...service.candidates(extra), ...result.candidates];
+  const corrections = [...edits, ...(result.edits || [])];
+  const handled = new Set();
+  let review;
+  if (guardian) {
+    const seen = db.prepare("SELECT 1 FROM memory_reviewed WHERE owner=? AND digest=?");
+    // Keep the exact original for same-thread corrections. Never let the
+    // model re-create a previously deleted statement by shortening it.
+    const { keyOf } = require('./memory-organizer');
+    const originals = new Set(corrections.map(edit => keyOf({...edit,content:edit.before})));
+    const fresh = new Set(service.fresh([...rules]).map(keyOf));
+    const localOnly = new Set(rules.filter(row => !config[row.scope] || originals.has(keyOf(row)) || !fresh.has(keyOf(row))).map(row=>row.review));
+    const queue = new Map();
+    for (const item of [...messages, ...(result.messages || []), ...extra.map(t => t.review)]) {
+      if (!item || localOnly.has(item.digest)) continue;
+      if (seen.get(owner,item.digest)) handled.add(item.digest);
+      else queue.set(item.digest,item);
+    }
+    const automaticEnabled = service.enabled();
+    const check = () => {
+      ensureEnabled();
+      const live = api("settings");
+      if (automaticEnabled !== service.enabled() || live.project !== config.project || live.personal !== config.personal)
+        throw new Error("Memory permissions changed");
+    };
+    review = await guardian.organize([...queue.values()],api("list"),config,check);
+    check();
+    for (const item of review.reviewed) handled.add(item.digest);
+    if (!review.fallback) for (const item of review.deferred) handled.add(item.digest);
+    local.reviewed = review.reviewed.length;
+    local.deferred = review.deferred.length;
+    local.fallback = review.fallback;
+  }
   const added = db.transaction(() => {
-    index.finish(result.unchanged, result.counts.failed);
-    const kept = new Set(selected);
-    for (const row of fresh) if (!kept.has(row)) service.suppress(row);
-    return service.saveCandidates(selected);
+    index.finish(result.unchanged, result.counts.failed, review);
+    const selected = rules.filter(item => !handled.has(item.review));
+    const saved = api(saveExtracted, [...selected, ...(review?.additions || [])]);
+    local.updated = api(applyCorrections, [...corrections, ...(review?.edits || [])]);
+    return saved;
   })();
   return {
     ...local,

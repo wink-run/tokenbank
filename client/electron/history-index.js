@@ -58,14 +58,15 @@ function postings(rows) {
 function init(db) {
   db.exec(
     'CREATE TABLE IF NOT EXISTS history_sources(id INTEGER PRIMARY KEY, owner TEXT, key TEXT, agent TEXT, sid TEXT, dir TEXT, stamp TEXT, UNIQUE(owner,key));' +
-      'CREATE TABLE IF NOT EXISTS history_hits(id INTEGER PRIMARY KEY, ref TEXT UNIQUE, source INTEGER, seq INTEGER, digest TEXT);' +
+      'CREATE TABLE IF NOT EXISTS memory_reviewed(owner TEXT, digest TEXT, PRIMARY KEY(owner,digest));' +
+    'CREATE TABLE IF NOT EXISTS history_hits(id INTEGER PRIMARY KEY, ref TEXT UNIQUE, source INTEGER, seq INTEGER, digest TEXT);' +
       'CREATE INDEX IF NOT EXISTS history_by_source ON history_hits(source);' +
       "CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(words,content='',contentless_delete=1,detail=none)",
   );
 }
 
 // Revisit unchanged text once after extraction rules change, retaining valid FTS references.
-const extractionVersion = 'v2:';
+const extractionVersion = 'v4:';
 function begin(db, owner) {
   init(db);
   const old = new Map(
@@ -128,10 +129,19 @@ function begin(db, owner) {
     });
     return true;
   }
-  function finish(unchanged, failed) {
+  function finish(unchanged, failed, review) {
     for (const key of unchanged || []) old.delete(key);
     const mark = db.prepare('UPDATE history_sources SET stamp=? WHERE id=? AND owner=?');
     for (const [stamp, id] of changed) mark.run(stamp ? extractionVersion + stamp : null, id, owner);
+    if (review) {
+      const record = db.prepare('INSERT OR IGNORE INTO memory_reviewed VALUES(?,?)');
+      for (const item of review.reviewed) record.run(owner,item.digest);
+      // Revisit unfinished sources without rebuilding the FTS index.
+      const retry = db.prepare(`UPDATE history_sources SET stamp=substr(stamp,${extractionVersion.length + 1}) WHERE owner=? AND key=? AND stamp LIKE ?`);
+      for (const key of new Set(review.deferred.map(item => item.key))) {
+        if (key) retry.run(owner,key,extractionVersion + '%');
+      }
+    }
     for (const [key, { id }] of old) if (!failed || key.startsWith('task:')) erase(id);
   }
   return { stamps, write, task, finish };

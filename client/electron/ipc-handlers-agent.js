@@ -69,7 +69,7 @@ function registerAgentHandlers() {
     const owner = currentOwner();
     const api = require('./agent-memory').store(db, owner);
     const history = require('./memory-history');
-    if (action === 'organizeStatus') return history.historyStatus(owner);
+    if (action === 'organizeStatus') return { ...history.historyStatus(owner), version: api('libraryVersion') };
     if (action === 'library') return { ...api(action, data), job: history.historyStatus(owner) };
     if (action === 'organize') {
       return require('./loops').getService().runMemory(event.remote ? [] : data?.snapshots);

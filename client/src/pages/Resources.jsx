@@ -1818,8 +1818,12 @@ export default function Resources() {
     }
   }
 
-  /** 智能体模板能放进的通用智能体（已纳管的） */
-  function visibleTargets() {
+  /** 能放进的智能体：提示词走全部已纳管应用，技能和智能体模板走可承载的通用智能体 */
+  function visibleTargets(resource) {
+    if (resource?.type === 'prompt') {
+      const list = managedAppTargets.length ? managedAppTargets : (promptAgents.length ? promptAgents : agents);
+      return list.filter((a) => a && a.id);
+    }
     return (assistantAgents.length ? assistantAgents : agents).filter((a) => a && a.id);
   }
 
@@ -1898,7 +1902,7 @@ export default function Resources() {
     for (const p of res?.projections || []) {
       if (p.agentId && !have.has(p.agentId)) have.set(p.agentId, p);
     }
-    const targets = visibleTargets();
+    const targets = visibleTargets(res);
     return createPortal(
       <>
         <div className="fixed inset-0 z-[90]" onClick={() => setVisibleMenu(null)} />
@@ -2978,7 +2982,7 @@ export default function Resources() {
           <div className={LIB_LIST_CLS}>
             <div className={`hidden md:grid ${LIB_GRID} gap-3 px-4 py-2 text-[11px] text-zinc-400 border-b border-zinc-100 dark:border-white/[0.05]`}>
               <span className="truncate">{t('resources.col.name')}</span>
-              <span className="truncate">{typeFilter === 'prompt' ? '' : t('resources.assistant.runInTitle')}</span>
+              <span className="truncate">{t('resources.assistant.runInTitle')}</span>
               <span className="truncate">{t('resources.col.status')}</span>
               <span />
             </div>
@@ -3043,6 +3047,12 @@ export default function Resources() {
       return next;
     });
   };
+  const openInstallPeer = (item) => {
+    getConfig().read().then(cfg => setInstallSecrets(!!cfg?.sync_account_secrets)).catch(() => setInstallSecrets(false));
+    setInstallPick(new Set(mesh.others.filter(d => d.online).map(d => d.device_id)));
+    setInstallErr('');
+    setInstallTo(item);
+  };
   const installOnPeers = async () => {
     if (!installTo || busy) return;
     const chosen = mesh.others.filter(d => d.online && installPick.has(d.device_id));
@@ -3053,7 +3063,11 @@ export default function Resources() {
     const bad = [];
     for (const d of chosen) {
       try {
-        const r = await window.electronAPI?.resource?.installToDevice?.({ resourceId: installTo.resourceId, deviceId: d.device_id });
+        const r = await window.electronAPI?.resource?.installToDevice?.({
+          resourceId: installTo.resourceId,
+          deviceId: d.device_id,
+          kind: installTo.kind || 'resource',
+        });
         if (!r?.success) bad.push(`${deviceLabel(d)}：${r?.error || t('resources.installPeerFailed')}`);
         else ok.push(r.device || deviceLabel(d));
       } catch (e) {
@@ -3102,12 +3116,7 @@ export default function Resources() {
         label: busy === `peer-${li.resourceId}` ? t('resources.busy') : t('resources.installPeer'),
         title: t('resources.installPeerHint'),
         disabled: !!busy && busy !== `peer-${li.resourceId}`,
-        onClick: () => {
-          getConfig().read().then(cfg => setInstallSecrets(!!cfg?.sync_account_secrets)).catch(() => setInstallSecrets(false));
-          setInstallPick(new Set(mesh.others.filter(d => d.online).map(d => d.device_id)));
-          setInstallErr('');
-          setInstallTo({ resourceId: li.resourceId, name: li.name });
-        },
+        onClick: () => openInstallPeer({ resourceId: li.resourceId, name: li.name, kind: 'resource' }),
       },
       disc && li.resourceId && !li.builtin && {
         key: 'uninstall',
@@ -3212,8 +3221,8 @@ export default function Resources() {
 
   /** 在哪些应用里：和工具页一样用应用 logo 叠放，悬停看名字 */
   function renderAppNames(apps, type, li) {
-    // 提示词：接了 Token Bank 的应用都能用，不按应用分
-    if (type === 'prompt') return null;
+    // 提示词和技能、智能体一样：图标后面点开，勾选在哪些智能体里可用
+    if (type === 'prompt' && li?.resourceId) return renderVisibleToggles(li.item);
     if (type === 'skill' && li) {
       // 和智能体模板同一套：图标后面一个按钮，点开勾选在哪些智能体里可见
       const res = skillToggleResource(li);
@@ -3404,7 +3413,7 @@ export default function Resources() {
         stats={[
           [t('resources.col.uses'), li.useCount || '0'],
           [t('resources.stat.lastUsed'), fmtAgo(li.lastUsed)],
-          ...(li.type === 'prompt' ? [] : [[t('resources.assistant.runInTitle'), li.type === 'skill' ? skillAppsOf(li).length : li.apps.length]]),
+          [t('resources.assistant.runInTitle'), li.type === 'skill' ? skillAppsOf(li).length : li.apps.length],
         ]}
         footer={menu.length > 0 ? (
           <>
@@ -3421,10 +3430,13 @@ export default function Resources() {
           </>
         ) : null}
       >
-        <InspectorSection title={li.type === 'prompt' ? t('resources.col.apps') : t('resources.assistant.runInTitle')}>
+        <InspectorSection title={t('resources.assistant.runInTitle')}>
           <div className="space-y-2.5">
-            {li.type === 'prompt' ? (
-              <p className="m-0 text-[11px] text-zinc-500 dark:text-zinc-400">{t('resources.prompt.everywhere')}</p>
+            {li.type === 'prompt' && li.resourceId ? (
+              <>
+                {renderVisibleToggles(it)}
+                <p className="m-0 text-[10px] text-zinc-400">{t('resources.prompt.everywhere')}</p>
+              </>
             ) : li.type === 'skill' && li.resourceId ? (
               // 技能：勾选在哪些智能体里可见；下面保留没放进去的原因，以及一次启用到全部
               <>
@@ -3923,7 +3935,7 @@ export default function Resources() {
       </header>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3">
-        {memoryTab ? <MemoryLibrary query={memoryQuery} active={pageActive} addSignal={memoryAdd} /> : <>
+        {memoryTab ? <MemoryLibrary query={memoryQuery} active={pageActive} addSignal={memoryAdd} onInstallPeer={(m) => openInstallPeer({ resourceId: m.id, name: m.content, kind: 'memory' })} /> : <>
         {viewTab === 'recommend' && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">{t('resources.tab.recommend')}</span>
@@ -4145,7 +4157,7 @@ export default function Resources() {
         )}
 
         {isMcp ? (
-          <McpProvidersTab viewTab={viewTab} searchQuery={debouncedQuery} createSignal={mcpCreateSignal} onCountChange={setMcpCount} />
+          <McpProvidersTab viewTab={viewTab} searchQuery={debouncedQuery} createSignal={mcpCreateSignal} onCountChange={setMcpCount} onInstallPeer={(s) => openInstallPeer({ resourceId: s.id, name: s.display_name || s.name, kind: 'mcp' })} />
         ) : loading ? (
           <div className="space-y-3 py-2" aria-busy="true">
             {[1, 2, 3].map(i => (

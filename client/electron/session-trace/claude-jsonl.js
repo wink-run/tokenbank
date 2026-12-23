@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const {
-  extractContext, msgText, toolResultText, resolveProjectName,
+  clipTraceText, extractContext, msgText, toolResultText, resolveProjectName,
   pickUsage, buildTraceStats, fileTimeSpan, stepTs,
   readBoundedLines, traceCacheKey, createTraceCache, MAX_JSONL_FILE_BYTES,
 } = require('./shared');
@@ -61,7 +61,7 @@ function buildClaudeStyleSteps(rawLines, timeSpan) {
   for (const line of rawLines) {
     let data;
     try { data = JSON.parse(line); } catch { lineIdx++; continue; }
-    const ts = stepTs(timeSpan, lineIdx);
+    const ts = Date.parse(data.timestamp) || stepTs(timeSpan, lineIdx);
     const usage = pickUsage(data) || pickUsage(data.message);
 
     if (data.type === 'user') {
@@ -81,7 +81,7 @@ function buildClaudeStyleSteps(rawLines, timeSpan) {
             const text = String(b.text || '');
             steps.push({
               idx: steps.length, kind: 'user', label: 'User prompt', ts,
-              text: extractContext(text), ...(usage || {}),
+              text: clipTraceText(extractContext(text, { forTrace: true })), ...(usage || {}),
             });
             // Slash 调用 Skill（与 tool_use Skill 并列计入）
             for (const skill of slashSkillsFromUserText(text)) {
@@ -94,7 +94,7 @@ function buildClaudeStyleSteps(rawLines, timeSpan) {
           } else if (typeof b === 'string' && b.trim()) {
             steps.push({
               idx: steps.length, kind: 'user', label: 'User prompt', ts,
-              text: extractContext(b), ...(usage || {}),
+              text: clipTraceText(extractContext(b, { forTrace: true })), ...(usage || {}),
             });
             for (const skill of slashSkillsFromUserText(b)) {
               steps.push({
@@ -107,7 +107,7 @@ function buildClaudeStyleSteps(rawLines, timeSpan) {
         }
       } else {
         const rawText = msgText(msg);
-        const text = extractContext(rawText);
+        const text = clipTraceText(extractContext(rawText, { forTrace: true }));
         if (text) {
           steps.push({
             idx: steps.length, kind: 'user', label: 'User prompt', ts,

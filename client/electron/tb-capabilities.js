@@ -65,7 +65,7 @@ function formatConfiguredToolsSection(tools) {
     const how = s.type === 'api' ? `${s.method || 'POST'} ${s.url || ''}` : [s.command, ...(s.args || [])].filter(Boolean).join(' ');
     lines.push(`- ${title} [${s.type === 'api' ? 'API' : '命令'}] ${how}${s.description ? `：${s.description}` : ''}`);
   }
-  lines.push('详情用 tb_get_resource(type=api|cli, name=...)；arguments 里的字段会覆盖请求体模板里的同名字段。');
+  lines.push('详情用 tb_get_resource(type=api|cli, name=...)；arguments 里的字段会覆盖请求体模板里的同名字段，也会替换地址、请求头和请求体里的 {{ 参数 }}。');
   return lines.join('\n');
 }
 

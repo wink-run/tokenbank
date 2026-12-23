@@ -163,3 +163,13 @@ test('没传工作目录：在默认工作区里执行，并把用的目录交�
   assert.strictEqual(st.context.workingDir, r.workingDir);
   assert.ok(require('fs').statSync(r.workingDir).isDirectory());
 }));
+
+test('桌面游乐场本机执行没传目录：不用远程 mesh 默认工作区', () => withExecutor(async () => {
+  const r = await executor.execute('codex', 'Hi', {
+    mode: 'direct', taskOrigin: 'manual', sessionKey: 'claude-code',
+  });
+  const meshDefault = require('path').join(require('os').homedir(), '.tokenbank', 'mesh-workspaces', 'default');
+  assert.ok(r.workingDir);
+  assert.notStrictEqual(r.workingDir, meshDefault);
+  assert.ok(require('fs').statSync(r.workingDir).isDirectory());
+}));

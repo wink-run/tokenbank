@@ -1809,6 +1809,108 @@ class MCPManager {
     return row ? this._formatServerRow(row) : null;
   }
 
+  /** 和设置页「同步账户密钥」同一个开关。默认关。 */
+  _accountSecretsOn() {
+    try { return !!require('../shared/config-loader').readAgentConfig()?.sync_account_secrets; }
+    catch { return false; }
+  }
+
+  /**
+   * 装到另一台自己的设备：命令、地址、请求配置。不带本机应用绑定。
+   * 环境变量和请求头跟「同步账户密钥」一致：开关开着才带上。
+   */
+  packForPeer(serverId) {
+    this.init();
+    const s = this.getServer(serverId);
+    if (!s) { const e = new Error('工具不存在'); e.status = 404; throw e; }
+    if (s.builtin) { const e = new Error('自带的工具不用装，那台设备自己就有'); e.status = 400; throw e; }
+    const kind = s.metadata?.tool_kind === 'api' || s.metadata?.tool_kind === 'cli' ? s.metadata.tool_kind : 'mcp';
+    const secretsOn = this._accountSecretsOn();
+    const payload = {
+      type: 'mcp',
+      name: s.name,
+      display_name: s.display_name || s.name,
+      description: s.metadata?.description || '',
+      tool_kind: kind,
+      mcp_type: s.type || 'stdio',
+      command: s.command || '',
+      args: Array.isArray(s.args) ? s.args : [],
+      url: s.url || '',
+      method: s.metadata?.method || '',
+      body: s.metadata?.body || '',
+      timeout_ms: s.metadata?.timeout_ms || null,
+      cwd: s.metadata?.cwd || '',
+      icon: s.metadata?.icon || '',
+    };
+    // 关着开关时不带密钥，对端已有的密钥保持不动
+    if (secretsOn) {
+      payload.env = s.env && typeof s.env === 'object' ? s.env : {};
+      payload.headers = s.metadata?.headers && typeof s.metadata.headers === 'object' ? s.metadata.headers : {};
+    }
+    if (Buffer.byteLength(JSON.stringify(payload)) > 2 * 1024 * 1024) {
+      const e = new Error('这个工具太大，装不过去'); e.status = 413; throw e;
+    }
+    return payload;
+  }
+
+  /** 另一台设备把工具装到本机。同名的更新配置；已有的应用绑定不动。 */
+  installFromPeer(payload = {}) {
+    this.init();
+    const name = String(payload.name || '').trim();
+    if (!name) { const e = new Error('工具内容不完整'); e.status = 400; throw e; }
+    const db = this._getDb();
+    const existing = db.prepare('SELECT id, builtin FROM mcp_servers WHERE name = ?').get(name);
+    if (existing?.builtin) {
+      const e = new Error('那台设备上的同名工具是自带的，没有覆盖'); e.status = 409; throw e;
+    }
+    const prev = existing ? this.getServer(existing.id) : null;
+    const kind = payload.tool_kind === 'api' || payload.tool_kind === 'cli' ? payload.tool_kind : 'mcp';
+    const metadata = {
+      ...(prev?.metadata || {}),
+      tool_kind: kind,
+      description: payload.description || '',
+    };
+    if (payload.icon) metadata.icon = payload.icon;
+    if (kind === 'api') {
+      metadata.method = String(payload.method || prev?.metadata?.method || 'POST').toUpperCase();
+      if (payload.body) metadata.body = String(payload.body);
+      else delete metadata.body;
+      if (payload.timeout_ms) metadata.timeout_ms = Number(payload.timeout_ms);
+      else delete metadata.timeout_ms;
+    }
+    if (kind === 'cli' || kind === 'mcp') {
+      if (payload.cwd) metadata.cwd = String(payload.cwd);
+      else if (!prev) delete metadata.cwd;
+    }
+    // 没带 headers 表示这次不同步密钥，保留本机原值
+    if (payload.headers && typeof payload.headers === 'object' && !Array.isArray(payload.headers)) {
+      metadata.headers = payload.headers;
+    }
+    if (!existing) metadata.gateway_clients = [];
+    const mcpType = payload.mcp_type === 'sse' || payload.mcp_type === 'http' ? payload.mcp_type : (payload.url ? 'http' : 'stdio');
+    const saved = this.saveServer({
+      id: existing?.id,
+      name,
+      display_name: payload.display_name || prev?.display_name || name,
+      type: mcpType,
+      command: payload.command || prev?.command || '',
+      args: Array.isArray(payload.args) ? payload.args : (prev?.args || []),
+      url: payload.url || prev?.url || '',
+      env: payload.env && typeof payload.env === 'object' ? payload.env : (prev?.env || {}),
+      metadata,
+      tool_kind: kind,
+      skipAutoSync: true,
+    });
+    // 新装的工具先只进资产库，不自动给本机应用；saveServer 新建 API/CLI 时会默认绑上
+    if (!existing) {
+      const row = db.prepare('SELECT metadata FROM mcp_servers WHERE id = ?').get(saved.server.id);
+      const meta = this._parseJson(row?.metadata, {});
+      db.prepare('UPDATE mcp_servers SET metadata = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify({ ...meta, gateway_clients: [] }), Date.now(), saved.server.id);
+    }
+    return { success: true, id: saved.server.id, name, updated: !!existing };
+  }
+
   listProfiles() {
     this.init();
     const db = this._getDb();

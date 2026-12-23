@@ -254,6 +254,11 @@ test('目录纳管把 metadata.files 落到 ~/.agents/skills，再次纳管只�
   const escapeName = 'tb-cf-should-not-escape.txt';
   for (const name of names) cleanupResource(name);
 
+  // 这个用例只看配套文件落盘，不把新技能默认投到本机智能体
+  const targets = require('../resource-agent-targets');
+  const origAgents = targets.listManagedResourceAgentIds;
+  targets.listManagedResourceAgentIds = () => [];
+
   withCatalog(() => {
     try {
       const iconB64 = Buffer.from([9, 8, 7]).toString('base64');
@@ -402,6 +407,7 @@ test('目录纳管把 metadata.files 落到 ~/.agents/skills，再次纳管只�
       assert.equal(fs.existsSync(path.join(localHub, 'extra.txt')), false);
       assert.notEqual(rm.getResource(saved.resource.id).source, 'catalog');
     } finally {
+      targets.listManagedResourceAgentIds = origAgents;
       for (const name of names) cleanupResource(name);
     }
   });

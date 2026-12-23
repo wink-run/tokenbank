@@ -8,6 +8,8 @@ const path = require('path');
 
 const rm = require('../resource-manager');
 const rc = require('../resource-catalog');
+const targets = require('../resource-agent-targets');
+const gw = require('../mcp-gateway-targets');
 
 // python-expert 依赖 skill: systematic-debugging, prompt: code-review（均在内置目录）
 const ASSISTANT = 'python-expert-assistant';
@@ -27,6 +29,11 @@ function cleanup() {
 test('纳管智能体级联纳管其 skill / prompt 依赖', () => {
   rc.resetCatalogCache();
   cleanup();
+  // 这个用例只看级联纳管，不把新资产默认投到本机智能体
+  const origAgents = targets.listManagedResourceAgentIds;
+  const origApps = gw.listManagedAppTargetIds;
+  targets.listManagedResourceAgentIds = () => [];
+  gw.listManagedAppTargetIds = () => new Set();
   try {
     const res = rm.installFromCatalog(ASSISTANT);
     assert.equal(res.success, true);
@@ -46,6 +53,8 @@ test('纳管智能体级联纳管其 skill / prompt 依赖', () => {
     const again = rm.installFromCatalog(ASSISTANT);
     assert.equal(again.alreadyInstalled, true);
   } finally {
+    targets.listManagedResourceAgentIds = origAgents;
+    gw.listManagedAppTargetIds = origApps;
     cleanup();
   }
 });

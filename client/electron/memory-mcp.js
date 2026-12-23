@@ -56,13 +56,15 @@ const tools = [
     name: 'tb_save_memory',
     level: 'operate',
     description:
-      '仅在用户明确要求记住时保存一条偏好或项目约定。不要保存密码或密钥。pending 表示还要在资产 → 记忆中确认，不能声称已生效。',
-    annotations: { destructiveHint: false },
+      '仅在用户明确要求时保存偏好或项目约定。更新时先查原文，传入 id、revision 和修改后的完整内容，保留其他约定。不要保存密码或密钥。pending 表示还要在资产 → 记忆中确认，不能声称已生效。',
+    annotations: { destructiveHint: true },
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       required: ['content', 'scope'],
       properties: {
+        id: { type: 'string', description: '更新原记忆时提供' },
+        revision: { type: 'string', description: '与 id 一同提供，来自最新查询' },
         content: { type: 'string', minLength: 1, maxLength: 500 },
         scope,
       },
@@ -153,12 +155,23 @@ function run(name, a, ctx) {
   if (a.scope !== undefined && (!scope.enum.includes(a.scope) || !config[a.scope]))
     throw Error('记忆范围不可用');
   if (a.scope === 'project' && !project) throw Error('未提供当前项目目录');
+  const shared = (row) => row.scope === 'project' || !row.target;
   if (name === 'tb_save_memory') {
     if (!a.scope || typeof a.content !== 'string' || !a.content.trim() || a.content.length > 500)
       throw Error('请提供范围和 1–500 字的记忆');
+    if (a.id !== undefined || a.revision !== undefined) {
+      if (ctx.level !== 'full' || !config.autoSave) throw Error('更新原记忆需要完整权限和直接保存授权');
+      if (!a.id || !a.revision || typeof a.id !== 'string' || typeof a.revision !== 'string')
+        throw Error('请提供原记忆的 id 和 revision');
+      const row = api('preview', {
+        project, limit: 1,
+        match: r => shared(r) && r.scope === a.scope && r.id === a.id && r.revision === a.revision,
+      })[0];
+      if (!row) throw Error('记忆已变化或不可用，请重新查询');
+      return { status: 'saved', ...api('save', { ...row, content: a.content, source: 'MCP' }) };
+    }
     return api('mcpSave', { scope: a.scope, content: a.content, target: project, source: 'MCP' });
   }
-  const shared = (row) => row.scope === 'project' || !row.target;
   if (name === 'tb_forget_memory') {
     if (a.confirm !== true || typeof a.id !== 'string' || typeof a.revision !== 'string')
       throw Error('请先确认要删除的记忆');

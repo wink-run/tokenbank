@@ -123,8 +123,18 @@ test('real handler and executor keep original task, refuse unbound bridge and ne
     options: { sessionInstanceId: 'local', mode: 'direct', workingDir: __dirname },
   };
   assert.equal((await execute({}, chat)).success, true);
-  assert.equal(api({}, 'library').pending.length, 0, 'ordinary chats wait for the background loop');
+  assert.equal(api({}, 'library').pending.length, 0);
+  assert.ok(!api({}, 'list').some(r => r.content === chat.prompt));
   assert.equal(calls[2][3][require('../agent-memory').origin], undefined);
+  const preference = '我平时写公众号文章，习惯先说结论。尽量减少小标题，字数控制在1000字左右';
+  assert.equal((await execute({}, {...chat,prompt:'记住，'+preference})).success,true);
+  db.exec("UPDATE agent_tasks SET created_at=rowid; UPDATE agent_memories SET updated=rowid");
+  assert.equal((await execute({}, {...chat,prompt:'要多用小标题'})).success,true);
+  assert.match(calls[4][2], /多用小标题，字数控制在1000字左右/);
+  assert.doesNotMatch(calls[4][2], /减少小标题/);
+  assert.equal((await execute({}, {...chat,agentId:'claude-code',prompt:'请按我平时的习惯写一篇公众号文章'})).success,true);
+  assert.match(calls[5][2], /多用小标题，字数控制在1000字左右/);
+  assert.doesNotMatch(calls[5][2], /减少小标题/);
 });
 
 test('management RPC only reads memory after owner authorization, without binding a port', async (t) => {
@@ -267,16 +277,14 @@ test('organize local history, isolate projects and profiles, never resurrect a r
   add('记住，不该出现', { memoryProfile: hash('other') });
   add('记住，社区不该出现', {}, 'community:test@owner');
   assert.equal(api('organize').added, 3);
-  const { pending } = api('library');
-  assert.equal(pending.length, 3);
-  const project = pending.find((r) => r.scope === 'project');
+  const { rows, pending } = api('library');
+  assert.equal(pending.length, 0);
+  const project = rows.find((r) => r.content === '本项目使用 pnpm');
   assert.equal(project.target, require('fs').realpathSync(__dirname));
-  assert.equal(api('count'), 3);
-  const route = pending.find((r) => r.source === 'test');
-  api('dismiss', { digests: [route.digest] });
-  const edit = pending.find((r) => r.content.includes('小标题'));
+  assert.equal(api('count'), 6);
+  api('delete', rows.find((r) => r.source === 'test'));
+  const edit = rows.find((r) => r.content.includes('写文章少用小标题'));
   api('save', { ...edit, content: '文章要连贯' });
-  assert.equal(api('approve', { digests: [project.digest] }), 1);
   assert.equal(api('count'), 5);
   api(
     'delete',
@@ -296,12 +304,11 @@ test('continuous organization defaults on and separate from usable memories', (t
   api('autoOrganize', { enabled: true });
   assert.equal(store(db, 'alice')('collect', task).added, 1);
   assert.equal(api('collect', task).added, 0);
-  assert.equal(api('preview', { agent: 'codex' }).length, 2);
+  assert.equal(api('preview', { agent: 'codex' }).length, 3);
   assert.equal(store(db, 'bob')('library').pending.length, 0);
   api('settings', { agent: 'codex', config: { enabled: false } });
   api('collect', { ...task, prompt: '以后请少用专业术语' });
-  assert.equal(api('library').pending.length, 1);
-  api('approve', { digests: api('library').pending.map((p) => p.digest) });
+  assert.equal(api('library').pending.length, 0);
   assert.equal(api('count'), 4);
 });
 
@@ -461,12 +468,35 @@ test('recall searches beyond 500, avoids unrelated matches and prioritizes lates
   assert.deepEqual(find('中文英文回答').map(r=>r.content),['默认用英文回答']);
 });
 
-test('bulk confirmation preserves the original chronological order', t => {
+test('direct saving preserves the original chronological order', t => {
   const {api} = setup(t);
   const {recall,access} = require('../agent-memory');
   api('collect',{prompt:'以后默认用英文回答',created_at:1000});
   api('collect',{prompt:'以后默认用中文回答',created_at:2000});
-  api('approve',{digests:api('library').pending.map(r=>r.digest)});
+  assert.equal(api('library').pending.length, 0);
   // A manually saved preference is more recent than both historical candidates.
   assert.deepEqual(recall(api,{[access]:'owner'},'中文英文回答','codex').map(r=>r.content),['使用简体中文']);
+});
+
+test('upgrade adopts local suggestions once without approving MCP or dismissed items', t => {
+  const {api,db} = setup(t);
+  const service = require('../memory-organizer').organizer(db,'alice');
+  const local = {content:'我平时写文章习惯先说结论',source:'claude-code',target:'',scope:'personal'};
+  service.saveCandidates([local,{...local,source:'MCP',content:'外部建议'}]);
+  service.suppress({...local,content:'已忽略'});
+  assert.equal(store(db,'bob')('count'),0);
+  assert.equal(store(db,'alice')('count'),4);
+  assert.equal(store(db,'alice')('count'),4);
+  assert.deepEqual(api('library').pending.map(r=>r.source),['MCP']);
+  assert.ok(api('preview',{agent:'codex'}).some(r=>r.content===local.content));
+});
+
+test('a deleted preference stays deleted through replay and can be explicitly remembered again', t => {
+  const {api,personal} = setup(t);
+  api('delete',personal);
+  assert.equal(api('collect',{prompt:'以后使用简体中文'}).added,0);
+  assert.equal(api('collect',{prompt:'记住，使用简体中文'}).added,1);
+  assert.equal(api('collect',{prompt:'记住，使用简体中文'}).added,0);
+  assert.equal(api('collect',{prompt:'我喜欢先举例。不要保存这条'}).added,0);
+  assert.equal(api('collect',{prompt:'这篇文章请多用小标题'}).added,0);
 });

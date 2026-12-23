@@ -6,6 +6,7 @@ function terms(value) {
     else for (let i = 1; i < word.length; i++) set.add(word.slice(i - 1, i + 1));
   }
   if (/写作|文章|文风|小标题|撰写/.test(value)) set.add('写作');
+  for (const word of ['以后','今后','默认','我的','平时','习惯','喜欢','偏好','尽量','请帮','帮我','不要']) set.delete(word);
   return set;
 }
 
@@ -29,11 +30,20 @@ function rankMemories(rows, text, skip = []) {
     /记忆|记得什么|记住了什么|我的偏好|\b(?:memories|memory|what do you remember)\b/i.test(text);
   let left = 1200;
   const latest = new Set();
+  // A newer, relevant writing profile can include a replacement for an
+  // older standalone rule. Never discard the rest of a compound profile.
+  const headingProfiles = new Set();
   return rows
     .filter((row) => {
       if (skip.includes(row.id)) return false;
       const topic = preferenceTopic(row.content);
-      if (!topic) return true;
+      if (!topic) {
+        if (query.has('写作') && /(?:少用|多用|减少|不用|不要用|增加)小标题/.test(row.content)) {
+          headingProfiles.add(JSON.stringify([row.scope, row.target]));
+        }
+        return true;
+      }
+      if (topic === 'headings' && headingProfiles.has(JSON.stringify([row.scope, row.target]))) return false;
       const key = JSON.stringify([row.scope, row.target, topic]);
       if (latest.has(key)) return false;
       latest.add(key);
@@ -57,7 +67,7 @@ function rankMemories(rows, text, skip = []) {
 // Parse only user-authored messages, never the agent's "I remembered" response.
 function memoryIntent(text) {
   const input = typeof text === 'string' ? text.trim() : '';
-  const explicit = /^(?:请)?(?:帮我)?(?:记住|remember\b)[，,：:\s]*/i;
+  const explicit = /^(?:请)?(?:帮我)?(?:记住|牢记|remember\b)[，,：:\s]*/i;
   const requested = explicit.test(input);
   if (!requested && !/^(?:以后|今后).+/s.test(input)) return null;
   const content = input.replace(explicit, '').trim();

@@ -190,13 +190,15 @@ export function LibrarySectionHead({ title, count, extra }) {
 }
 
 /** 行内：名称 + 徽标 / 副标题（两行） */
-export function LibraryRowTitle({ logo, name, chips, sub, subClass = 'text-zinc-500 dark:text-zinc-400' }) {
+export function LibraryRowTitle({ logo, name, chips, sub, wrapName = false, subClass = 'text-zinc-500 dark:text-zinc-400' }) {
   return (
     <div className="flex flex-nowrap items-center gap-3 min-w-0">
       {logo}
       <div className="min-w-0">
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
-          <span className="max-sm:basis-full text-[13px] font-medium text-zinc-900 dark:text-zinc-50 truncate">{name}</span>
+          <span className={'max-sm:basis-full text-[13px] font-medium text-zinc-900 dark:text-zinc-50 ' +
+            (wrapName ? 'line-clamp-3 break-words [overflow-wrap:anywhere]' : 'truncate')}
+            title={wrapName ? name : undefined}>{name}</span>
           {chips}
         </div>
         {sub && <p className={`text-[11px] truncate mt-0.5 empty:hidden ${subClass}`}>{sub}</p>}

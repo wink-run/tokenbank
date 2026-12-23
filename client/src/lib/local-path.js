@@ -94,6 +94,70 @@ export function looksLikeLocalPath(s) {
 }
 
 /**
+ * 回复里的相对路径：`tweet_xxx/`、`tweet_xxx/tweet.md`、`tweet.md`。
+ * 不含空格和 `..`，避免把普通句子当成路径。
+ */
+export function looksLikeRelativeLocalPath(s) {
+  const t = String(s || '').trim().replace(/\\/g, '/');
+  if (t.length < 3 || t.length > 400) return false;
+  if (/[\n\r\s]/.test(t)) return false;
+  if (/^(https?:|mailto:|file:|~\/|\/|[A-Za-z]:\/)/i.test(t)) return false;
+  if (t.split('/').includes('..') || t.startsWith('.')) return false;
+  if (/\/$/.test(t)) return /^[\w.@+-]+(?:\/[\w.@+-]+)*\/$/.test(t);
+  const m = /\.([A-Za-z0-9]{1,12})$/.exec(t);
+  if (!m || !KNOWN_PATH_EXTS.has(`.${m[1].toLowerCase()}`)) return false;
+  return /^[\w.@+-]+(?:\/[\w.@+-]+)*$/.test(t);
+}
+
+let _pathContext = null;
+const _pathContextListeners = new Set();
+
+/** 绝对路径或可解析的相对路径，都可以在回复里点开 */
+export function canOpenLocalPath(s) {
+  if (looksLikeLocalPath(s)) return true;
+  // 相对路径只在本机执行的会话里点开；远程回复保持原来的纯文本
+  return !!_pathContext?.resolveRelative && looksLikeRelativeLocalPath(s);
+}
+
+/** 游乐场当前会话：相对路径按工作目录和会话线程解析。仅本机执行时打开 */
+export function setLocalPathContext(ctx) {
+  _pathContext = ctx && ctx.resolveRelative ? {
+    workingDir: String(ctx.workingDir || ''),
+    historyThreadId: String(ctx.historyThreadId || ''),
+    resolveRelative: true,
+  } : null;
+  for (const fn of _pathContextListeners) fn();
+}
+
+export function subscribeLocalPathContext(fn) {
+  _pathContextListeners.add(fn);
+  return () => _pathContextListeners.delete(fn);
+}
+
+/** 相对路径解析成磁盘上的绝对路径；找不到返回空串 */
+export async function resolveOpenablePath(filePath) {
+  const raw = String(filePath || '').trim().replace(/^file:\/\//i, '');
+  if (!raw) return '';
+  if (looksLikeAbsoluteLocalPath(raw) || raw === '~' || raw.startsWith('~/')) return raw;
+  if (!looksLikeRelativeLocalPath(raw)) return '';
+  // 远程跨设备执行：相对路径属于那台机器，不在本机目录里找
+  if (!_pathContext?.resolveRelative) return '';
+  const api = typeof window !== 'undefined' ? window.electronAPI?.resource?.resolvePath : null;
+  if (!api || !_pathContext) return '';
+  try {
+    const res = await api({
+      targetPath: raw,
+      workingDir: _pathContext.workingDir,
+      historyThreadId: _pathContext.historyThreadId,
+    });
+    return res?.success && res.path ? res.path : '';
+  } catch (err) {
+    console.warn('[local-path] resolvePath failed:', err);
+    return '';
+  }
+}
+
+/**
  * 去掉路径捕获末尾的句读标点，但保留合法扩展名（.pptx / .tar.gz 等）。
  * 旧正则把 `.` 当终止符会把扩展名截断到链接外。
  */
@@ -156,11 +220,11 @@ export function splitGluedLocalPath(raw) {
 export function unwrapLocalPathToken(raw) {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return { path: '', rest: '' };
-  if (looksLikeLocalPath(trimmed)) return { path: trimmed, rest: '' };
+  if (canOpenLocalPath(trimmed)) return { path: trimmed, rest: '' };
   const collapsed = trimmed.replace(/[\s\u200b]+/g, '');
-  if (collapsed && looksLikeLocalPath(collapsed)) return { path: collapsed, rest: '' };
+  if (collapsed && canOpenLocalPath(collapsed)) return { path: collapsed, rest: '' };
   const split = splitGluedLocalPath(collapsed || trimmed);
-  if (looksLikeLocalPath(split.path)) return split;
+  if (canOpenLocalPath(split.path)) return split;
   return { path: '', rest: '' };
 }
 
@@ -181,8 +245,14 @@ async function downloadRemote(target) {
  * - 其它文件（pptx / mp4 等）→ 系统默认应用打开
  */
 export async function openLocalPath(filePath) {
-  const target = String(filePath || '').trim().replace(/^file:\/\//i, '');
+  let target = String(filePath || '').trim().replace(/^file:\/\//i, '');
   if (!target) return;
+  // 相对路径先落到当前会话的真实目录，预览栏才能显示完整路径
+  if (looksLikeRelativeLocalPath(target)) {
+    const resolved = await resolveOpenablePath(target);
+    if (!resolved) return;
+    target = resolved;
+  }
 
   // 仅对可预览类型走应用内预览；Office/媒体等交给系统打开
   const preferInAppPreview = (() => {

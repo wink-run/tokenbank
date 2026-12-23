@@ -285,7 +285,8 @@ export default function LocalFilePreviewHost() {
           <div className="text-sm font-medium text-zinc-800 dark:text-zinc-100 truncate">
             {data?.kind === 'directory' ? `📁 ${title}` : title}
           </div>
-          <div className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate font-mono" title={state.path}>
+          {/* 完整路径换行显示，窄栏里也不会被截成省略号 */}
+          <div className="text-[11px] text-zinc-400 dark:text-zinc-500 break-all font-mono" title={state.path}>
             {state.path}
             {data?.size != null ? ` · ${fmtSize(data.size)}` : ''}
             {data?.kind === 'directory' && data.entries

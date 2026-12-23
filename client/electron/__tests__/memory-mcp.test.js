@@ -133,3 +133,22 @@ test('history is separate from saved memory, scoped, revalidated and revocable',
   set({history:false});
   assert.equal((await call(read,args)).isError,true);
 });
+
+test('MCP edit requires a fresh, visible revision and explicit write permission', async t => {
+  const {api,set} = setup(t);
+  const row = api('save',{scope:'personal', content:'文章减少小标题，1000字', pinned:true});
+  const update = {scope:'personal',id:row.id,revision:row.revision,content:'文章多用小标题，1000字'};
+  assert.ok((await call(save,update)).isError);
+  set({autoSave:true});
+  assert.ok((await call(save,update,{...owner,level:'operate'})).isError);
+  const version = api('library').version;
+  assert.equal(value(await call(save,update)).id,row.id);
+  assert.notEqual(api('library').version,version);
+  assert.ok((await call(save,update)).isError);
+  assert.equal(api('count'),1);
+  assert.equal(api('list')[0].pinned,1);
+  const project = api('save',{scope:'project',target:__dirname,content:'项目使用 pnpm'});
+  assert.ok((await call(save,{...update,...project,scope:'project'},{...owner,memoryDir:''})).isError);
+  const privateRow = api('save',{scope:'personal',agents:['codex'],content:'限 Codex'});
+  assert.ok((await call(save,{...update,...privateRow})).isError);
+});

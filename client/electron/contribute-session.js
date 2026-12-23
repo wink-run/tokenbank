@@ -85,16 +85,62 @@ function ensureContributeWorkspace(assistantId, consumerKey, sessionKey) {
 /**
  * 本机游乐场：每个对话线程一个目录，放在项目外面。
  * Claude 的看图缓存按工作目录分，线程分开后就不会读到别的对话留下的图。
+ * 只计算路径，不创建。
  */
-function ensureLocalSessionDir(projectDir, threadId) {
+function localSessionDir(projectDir, threadId) {
   const thread = safeSegment(threadId, '');
   if (!thread) return '';
   const root = projectDir && fs.existsSync(projectDir) ? path.resolve(projectDir) : '';
   if (!root) return '';
   const slug = root.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(-60) || 'work';
-  const dir = path.join(os.homedir(), '.tokenbank', 'agent-sessions', slug, thread);
+  return path.join(os.homedir(), '.tokenbank', 'agent-sessions', slug, thread);
+}
+
+function ensureLocalSessionDir(projectDir, threadId) {
+  const dir = localSessionDir(projectDir, threadId);
+  if (!dir) return '';
   fs.mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+/**
+ * 把本机回复里的相对路径解析成真实文件。
+ * Claude 本机对话写在会话目录，其它情况落在工作目录；两处都找，先会话目录。
+ * 只给本机执行用：跨设备回复里的相对路径属于那台机器，调用方不要拿来查本机。
+ */
+function resolveRelativeLocalPath(targetPath, workingDir, historyThreadId) {
+  const rel = String(targetPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!rel || path.isAbsolute(rel) || rel.split('/').includes('..')) return '';
+  const bases = [];
+  const sessionDir = localSessionDir(workingDir, historyThreadId);
+  if (sessionDir) bases.push(sessionDir);
+  if (workingDir && fs.existsSync(workingDir)) bases.push(path.resolve(workingDir));
+  for (const base of bases) {
+    const abs = path.resolve(base, rel);
+    const root = base.endsWith(path.sep) ? base : base + path.sep;
+    if (abs !== base && !abs.startsWith(root)) continue;
+    if (fs.existsSync(abs)) return abs;
+  }
+  // 历史会话恢复后，线程号可能已不是当初的目录名。到同一项目的会话目录里再找一次。
+  const root = workingDir && fs.existsSync(workingDir) ? path.resolve(workingDir) : '';
+  if (!root) return '';
+  const slug = root.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(-60) || 'work';
+  const sessionsRoot = path.join(os.homedir(), '.tokenbank', 'agent-sessions', slug);
+  let best = '';
+  let bestTime = -1;
+  try {
+    for (const name of fs.readdirSync(sessionsRoot)) {
+      const abs = path.resolve(sessionsRoot, name, rel);
+      const prefix = path.resolve(sessionsRoot, name) + path.sep;
+      if (!abs.startsWith(prefix) || !fs.existsSync(abs)) continue;
+      const mtime = fs.statSync(abs).mtimeMs;
+      if (mtime >= bestTime) {
+        best = abs;
+        bestTime = mtime;
+      }
+    }
+  } catch { /* 没有会话目录 */ }
+  return best;
 }
 
 // 收哪些文件、一轮几个由 task-outputs 统一定；这里只管 base64 送法的上限（与服务端 /media/agent 一致）。
@@ -440,6 +486,8 @@ module.exports = {
   resolveSessionDirKey,
   ensureContributeWorkspace,
   ensureLocalSessionDir,
+  localSessionDir,
+  resolveRelativeLocalPath,
   collectWorkspaceArtifacts,
   harvestWorkspace,
   packArtifacts,

@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const {
-  expandHome, extractContext, toolResultText, resolveProjectName,
+  expandHome, clipTraceText, extractContext, toolResultText, resolveProjectName,
   readSessionCwd, buildTraceStats, fileTimeSpan, stepTs, isRawErrorLine,
   traceCacheKey, createTraceCache,
 } = require('./shared');
@@ -51,10 +51,11 @@ function codexIsEnvironmentContext(text) {
   return /<environment_context>/i.test(text);
 }
 
-function codexUserText(data) {
+function codexUserText(data, forTrace = false) {
+  const read = text => clipTraceText(extractContext(text, { forTrace }));
   if (data.type === 'event_msg' && data.payload?.type === 'user_message') {
     const m = data.payload.message;
-    if (typeof m === 'string' && !codexIsEnvironmentContext(m)) return extractContext(m);
+    if (typeof m === 'string' && !codexIsEnvironmentContext(m)) return read(m);
   }
   if (data.type === 'response_item') {
     const p = data.payload || {};
@@ -62,14 +63,14 @@ function codexUserText(data) {
       const c = p.content;
       if (typeof c === 'string') {
         if (codexIsEnvironmentContext(c)) return '';
-        return extractContext(c);
+        return read(c);
       }
       if (Array.isArray(c)) {
         const text = c
           .filter(x => x?.type === 'input_text' || x?.type === 'text')
           .map(x => x.text || '')
           .join(' ');
-        if (text && !codexIsEnvironmentContext(text)) return extractContext(text);
+        if (text && !codexIsEnvironmentContext(text)) return read(text);
       }
     }
   }
@@ -328,7 +329,7 @@ function traceFile(sessionId, file) {
         if (pt === 'user_message') {
           steps.push({
             idx: steps.length, kind: 'user', label: 'User prompt', _line: at,
-            text: codexUserText(data) || extractContext(String(data.payload?.message || '')),
+            text: codexUserText(data, true), ts: Date.parse(data.timestamp),
           });
         } else if (pt === 'agent_message') {
           steps.push({
@@ -362,8 +363,8 @@ function traceFile(sessionId, file) {
             is_error: /(\b|")error/i.test(out.slice(0, 80)), text: out.slice(0, 4000),
           });
         } else if (p.type === 'message' && p.role === 'user') {
-          const t = codexUserText(data);
-          if (t) steps.push({ idx: steps.length, kind: 'user', label: 'User prompt', _line: at, text: t });
+          const t = codexUserText(data, true);
+          if (t) steps.push({ idx: steps.length, kind: 'user', ts: Date.parse(data.timestamp), label: 'User prompt', _line: at, text: t });
         } else if (p.type === 'message' && p.role === 'assistant') {
           const t = codexAssistantText(data);
           if (t) steps.push({ idx: steps.length, kind: 'assistant', label: 'Assistant', _line: at, text: t });
@@ -383,7 +384,7 @@ function traceFile(sessionId, file) {
 
   // 回填时间戳：用实际读到的非空行数铺开（截断时按已读部分铺）。
   const timeSpan = fileTimeSpan(file, Math.max(lineIdx, 1));
-  for (const s of steps) { s.ts = stepTs(timeSpan, s._line); delete s._line; }
+  for (const s of steps) { s.ts ||= stepTs(timeSpan, s._line); delete s._line; }
 
   const cwdHint = readSessionCwd(file, AGENT_ID);
   const { project, project_path } = resolveProjectName({

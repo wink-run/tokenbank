@@ -42,6 +42,8 @@ import {
   shouldContinueTurn,
   displayPromptOf,
   execWorkingDirFor,
+  localWorkingDirFor,
+  isMeshDefaultWorkspace,
   canResumeInterruptedSession,
   buildInterruptedContinuePrompt,
   buildTimeoutContinuePrompt,
@@ -54,6 +56,7 @@ import {
   isUnroutedInboundEvent,
   forgetTaskRoute,
   hasTaskRoute,
+  conversationRanLocally,
 } from '../lib/debug-agent-store';
 import { useLang } from '../store/lang';
 import { usePinBottomScroll } from '../lib/use-pin-bottom-scroll';
@@ -75,7 +78,7 @@ import LocalFilePreviewHost from '../components/LocalFilePreview';
 import { StreamMarkdownContent } from '../components/RichMediaContent';
 import CopyMessageButton from '../components/CopyMessageButton';
 import { onMessageCopy } from '../lib/copy-message';
-import { openLocalPath } from '../lib/local-path';
+import { openLocalPath, setLocalPathContext } from '../lib/local-path';
 import { saveAgentSessionSnapshot, saveLlmSessionSnapshot, listAgentSessionSnapshots, listLlmSessionSnapshots, findAgentSessionForContinue, historySnapshotMatchesOpenSession, isAgentHistoryTaskHidden } from '../lib/debug-session-history';
 import {
   B64_OMITTED, persistImageList, resolveImageList, serializeImageSrc, isImageRef,
@@ -796,8 +799,13 @@ function loadAgentWorkingDir() {
     const saved = localStorage.getItem(AGENT_WORKING_DIR_KEY) || '';
     if (saved) return saved;
   } catch { /* 读不到就用默认 */ }
-  // 没选过：不传目录，执行端用默认工作区
+  // 没选过：本机执行不传目录，由执行端选本机可用目录；远程仍用那台的默认工作区
   return '';
+}
+
+/** 本机标签当前该用的目录：会话目录，否则上次选的本机目录 */
+function currentLocalWorkingDir(sessionDir, uiDir = '') {
+  return localWorkingDirFor(sessionDir || uiDir, loadAgentWorkingDir());
 }
 
 function saveAgentWorkingDir(dir) {
@@ -807,13 +815,20 @@ function saveAgentWorkingDir(dir) {
   } catch {}
 }
 
-/** 空会话才用上次目录当种子；已有轮次的会话尊重其自身绑定 */
+/** 空会话才用上次目录当种子；已有轮次的会话尊重其自身绑定。mesh 默认目录不算本机绑定 */
 function seedEmptySessionWorkingDir(key) {
   if (!key) return;
   const sess = getStoreSession(key);
-  if (normalizeWorkingDir(sess.sessionWorkingDir)) return;
-  if (sess.conversationTurns?.length || sess.cliSessionId) return;
+  const current = normalizeWorkingDir(sess.sessionWorkingDir);
   const last = loadAgentWorkingDir();
+  const next = currentLocalWorkingDir(current);
+  // 已被自动绑到 mesh 默认目录：改回上次选的本机目录，并丢掉旧 cwd 的 CLI 会话
+  if (current && next && current !== next) {
+    patchStoreSession(key, { sessionWorkingDir: next, cliSessionId: null });
+    return;
+  }
+  if (current) return;
+  if (sess.conversationTurns?.length || sess.cliSessionId) return;
   if (last) patchStoreSession(key, { sessionWorkingDir: last });
 }
 
@@ -1072,6 +1087,24 @@ export default function Debug() {
   const [mainAgentId, setMainAgentId] = useState(() => loadMainAgentId());
   const [delegations, setDelegations] = useState({});
   const [conversationTurns, setConversationTurns] = useState([]);
+  // 本机执行：回复里的相对目录按当前会话解析。跨设备 / 社区回复不按本机目录找文件
+  useEffect(() => {
+    const key = selectedAgent ? agentSessionKey(selectedAgent) : '__hub__';
+    const sess = getStoreSession(key);
+    const lastTaskId = currentTask?.id || conversationTurns?.[conversationTurns.length - 1]?.taskId || '';
+    const localRun = conversationRanLocally({
+      agent: selectedAgent,
+      sessionKey: key,
+      taskId: lastTaskId,
+      playDeviceId: sess?.playDeviceId || '',
+    });
+    setLocalPathContext(localRun ? {
+      workingDir: agentWorkingDir,
+      historyThreadId: sess?.historyThreadId || '',
+      resolveRelative: true,
+    } : null);
+    return () => setLocalPathContext(null);
+  }, [selectedAgent, agentWorkingDir, conversationTurns, currentTask]);
   // 外部智能体就某个任务后来推的消息（它自己的定时任务等），按任务 id 分组
   const [pushedByTask, setPushedByTask] = useState({});
   // 和外部智能体的当前对话：它这段时间给别的任务推来的消息（定时任务等）
@@ -1632,10 +1665,13 @@ export default function Debug() {
         });
         const threadId = local.sessionKey
           || (turns[0]?.taskId ? `task:${turns[0].taskId}` : null);
+        const recoveredDir = normalizeWorkingDir(local.sessionWorkingDir);
+        const localDir = currentLocalWorkingDir(recoveredDir);
         patchStoreSession(syncKey, {
           conversationTurns: turns,
-          sessionWorkingDir: local.sessionWorkingDir || '',
-          cliSessionId: local.cliSessionId || null,
+          sessionWorkingDir: localDir || '',
+          // 目录从 mesh 默认工作区改回本机目录时，不能拿旧 cwd 的 CLI 会话续跑
+          cliSessionId: (recoveredDir && localDir && recoveredDir !== localDir) ? null : (local.cliSessionId || null),
           historyThreadId: threadId,
           currentUserPrompt: '',
           currentUserImages: [],
@@ -1752,8 +1788,16 @@ export default function Debug() {
     setExecuting(!!saved.executing);
     setDelegations(saved.delegations || {});
     setConversationTurns(saved.conversationTurns || []);
-    // 作曲栏展示当前会话目录，勿用全局 lastDefault 覆盖
-    setAgentWorkingDir(saved.sessionWorkingDir || '');
+    // 作曲栏展示当前会话目录。本机若被自动绑到 mesh 默认目录，改回上次选的本机目录
+    const rawDir = normalizeWorkingDir(saved.sessionWorkingDir);
+    const localDir = currentLocalWorkingDir(rawDir);
+    if (localDir !== rawDir) {
+      patchStoreSession(key, {
+        sessionWorkingDir: localDir,
+        ...(rawDir ? { cliSessionId: null } : {}),
+      });
+    }
+    setAgentWorkingDir(localDir || '');
   }
   syncSessionToStateRef.current = syncSessionToState;
 
@@ -2758,10 +2802,12 @@ export default function Debug() {
     }
     const execKey = agentSessionKey(selectedAgent);
     if (autoContinue && getStoreSession(execKey).executing) return;
-    const workDir = normalizeWorkingDir(
-      getStoreSession(execKey).sessionWorkingDir || agentWorkingDir.trim(),
-    );
-    // 没选目录也照发：执行端在默认工作区里跑
+    const workDir = runAgent?.mesh
+      ? normalizeWorkingDir(getStoreSession(execKey).sessionWorkingDir || agentWorkingDir.trim())
+      : currentLocalWorkingDir(
+        getStoreSession(execKey).sessionWorkingDir || agentWorkingDir.trim(),
+      );
+    // 没选目录也照发：本机由执行端选本机可用目录，远程在那台的默认工作区里跑
 
     setDirError('');
     // 气泡展示原文；图片缩略图与文件名一起放进 currentUserImages
@@ -2860,7 +2906,7 @@ export default function Debug() {
         prompt: execPrompt,
         options: {
           skipOrganize: autoContinue || execPrompt !== prompt,
-          workingDir: execWorkingDirFor(runAgent, workDir),
+          workingDir: execWorkingDirFor(runAgent, workDir, loadAgentWorkingDir()),
           mode: execMode,
           mainAgentId: isHubMode ? activeAgent.id : mainAgentId,
           mcpProfile: isHubMode ? MCP_PROFILE_DEVELOPMENT : undefined,
@@ -2895,8 +2941,10 @@ export default function Debug() {
           taskResult: null,
           currentTask: { id: result.taskId, status: 'running', created_at: Date.now() },
           agentPrompt: '',
-          // 没选目录时执行端用了默认工作区：记到会话上，下一轮接着同一个 CLI 会话
-          ...(!workDir && result.workingDir ? { sessionWorkingDir: normalizeWorkingDir(result.workingDir) } : {}),
+          // 本机没选目录时，只记下真正的本机目录；mesh 默认工作区留给远程执行
+          ...(!workDir && result.workingDir && (runAgent?.mesh || !isMeshDefaultWorkspace(result.workingDir))
+            ? { sessionWorkingDir: normalizeWorkingDir(result.workingDir) }
+            : {}),
         });
         // IPC 完成事件丢失时的轮询兜底
         pollTaskUntilTerminal(result.taskId, execKey);
@@ -4233,12 +4281,12 @@ export default function Debug() {
                 </span>
               )}
               {agentWorkingDir ? (
-                <span className="group/dir relative flex-1 min-w-0">
+                <span className="group/dir relative flex-1 min-w-[16rem] basis-[16rem]">
                   <button
                     type="button"
                     onClick={() => openLocalPath(agentWorkingDir)}
                     title={agentWorkingDir}
-                    className="block w-full min-w-0 truncate text-xs font-mono text-left text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+                    className="block w-full min-w-0 break-all text-xs font-mono text-left text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
                   >
                     <span className="font-sans font-medium text-zinc-700 dark:text-zinc-200">
                       {workingDirBasename(agentWorkingDir)}
@@ -4254,7 +4302,7 @@ export default function Debug() {
                   </span>
                 </span>
               ) : (
-                <span className="flex-1 min-w-0 truncate text-xs font-mono text-zinc-400 dark:text-zinc-500">
+                <span className="flex-1 min-w-[16rem] basis-[16rem] break-all text-xs font-mono text-zinc-400 dark:text-zinc-500">
                   {t('debug.agent.noWorkingDir')}
                 </span>
               )}

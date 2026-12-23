@@ -1093,11 +1093,18 @@ class AgentExecutor extends EventEmitter {
         }
       } catch { /* 找不到上一轮就当新任务 */ }
     }
-    // 没指定目录：在本机默认工作区里执行（桌面版、Docker 版一样）。
-    // 指定的目录这台设备上没有（例如别处带来的路径）：也改用默认工作区，否则 Codex 这类带 --cd 的命令行一启动就退出
+    // 没指定目录：远程 / 手机 / 接口 / 例程在默认工作区里执行（~/.tokenbank/mesh-workspaces/default）。
+    // 桌面游乐场本机执行不用这个 mesh 目录，没选目录时退回本机可用目录。
+    // 指定的目录这台设备上没有（例如别处带来的路径）：也改用上述回退目录，否则 Codex 这类带 --cd 的命令行一启动就退出
     const requestedDir = String(options.workingDir || '').trim();
     const missingDir = requestedDir && !dirIsSpawnable(requestedDir) ? requestedDir : '';
-    if (!requestedDir || missingDir) options = { ...options, workingDir: defaultWorkingDir() };
+    const localDesktop = options.taskOrigin === 'manual'
+      && options.delivery !== 'backend'
+      && !options.loopId
+      && !options.meshFrom;
+    if (!requestedDir || missingDir) {
+      options = { ...options, workingDir: localDesktop ? safeAgentCwd('') : defaultWorkingDir() };
+    }
     const { workingDir = process.cwd(), assistantId, mcpProfile, mode = 'direct', mainAgentId } = options;
 
     // Only an owner request can carry a memory grant. Keep the stored
@@ -1119,18 +1126,7 @@ class AgentExecutor extends EventEmitter {
       memoryIds = rows.map(row => row.id);
       runPrompt = memory.augment(prompt, rows);
       delete options[memory.grant];
-    } else if (options[memory.access] && (Object.hasOwn(AGENT_CLI, canonicalId) || canonicalId.startsWith(ASSISTANT_ID_PREFIX))
-        && !require('./contribute-session').isContributeSessionKey(options.sessionKey)) {
-      try {
-        const owner = require('./mesh/glue').memoryProfile();
-        if (owner && (!profile || owner === profile)) {
-          const rows = memory.recall(memory.store(db, owner), options, prompt, canonicalId);
-          runPrompt = memory.augment(prompt, rows);
-        }
-      } catch (e) { console.warn('[memory] recall:', e.message); }
     }
-    delete options[memory.access];
-
     // 创建任务记录
     const taskId = `task_${Date.now()}_${nanoid(8)}`;
     const sessionKey = options.sessionKey || canonicalId;
@@ -1171,11 +1167,33 @@ class AgentExecutor extends EventEmitter {
       Date.now(),
     );
 
-    if (localChat && require('./memory-ranking').memoryIntent(prompt)?.requested) {
+    // Ordinary turns are reviewed by the built-in loop. Explicit requests and
+    // unambiguous corrections remain synchronous and never wait on a model.
+    if (localChat && (require('./memory-ranking').memoryIntent(prompt)?.requested ||
+        require('./memory-correction').editIntent(prompt)) && profile === require('./mesh/glue').memoryProfile()) {
       try {
-        memory.store(db,profile)('collect',{prompt,workingDir,agent:canonicalId,source:options.agentRouteId||canonicalId,created_at:Date.now()});
+        const row = db.prepare('SELECT agent_id,context,created_at FROM agent_tasks WHERE id=?').get(taskId);
+        if (require('./memory-organizer').organizer(db,profile).eligible(row)) {
+          memory.store(db,profile)('collect', {
+            immediate: true, prompt, workingDir, agent: canonicalId, source: options.agentRouteId || canonicalId,
+            sid: options.cliSessionId, instance: options.sessionInstanceId, agentRouteId: options.agentRouteId || null, created_at: row.created_at,
+          });
+        }
       } catch (e) { console.warn('[memory] organize:',e.message); }
     }
+    // Apply a correction before selecting memories for this turn. Explicit grants stay revision-bound.
+    if (!memoryIds && options[memory.access] && (Object.hasOwn(AGENT_CLI, canonicalId) || canonicalId.startsWith(ASSISTANT_ID_PREFIX))
+        && !require('./contribute-session').isContributeSessionKey(options.sessionKey)) {
+      try {
+        const owner = require('./mesh/glue').memoryProfile();
+        if (owner && (!profile || owner === profile)) {
+          const rows = memory.recall(memory.store(db, owner), options, prompt, canonicalId);
+          runPrompt = memory.augment(prompt, rows);
+        }
+      } catch (e) { console.warn('[memory] recall:', e.message); }
+    }
+    delete options[memory.access];
+
     // 异步执行（用户停止后勿再覆盖为 failed，以免丢掉 cliSessionId）
     this._executeAsync(taskId, canonicalId, runPrompt, { ...options, sessionKey }).catch(err => {
       console.error(`[AgentExecutor] Task ${taskId} failed:`, err);
@@ -2568,6 +2586,15 @@ class AgentExecutor extends EventEmitter {
         deliveryCtx = { outputDir, startedAt: outputsStartedAt, workDirs: [runDir, projectDir], delivery };
       }
 
+      // 启动前先把当前资产和相关记忆交给模型，避免它没查就假定没有
+      try {
+        const gate = require('./asset-first-gate');
+        const brief = await gate.briefForPrompt(gate.clientIdForAgent(agentId, effectiveAgentId), prompt);
+        if (brief) userPrompt = `${brief}\n\n${userPrompt}`;
+      } catch (e) {
+        console.warn('[asset-first] brief:', e.message);
+      }
+
       if (assistant && mode === 'orchestrator') {
         throw new Error('自定义 Assistant 请在其标签页直调使用，聚合入口请选 CLI Agent');
       }
@@ -2709,7 +2736,7 @@ class AgentExecutor extends EventEmitter {
         }
       }
 
-      const result = await this._runAgentProcess(taskId, effectiveAgentId, launch.executable, args, {
+      let result = await this._runAgentProcess(taskId, effectiveAgentId, launch.executable, args, {
         ...options,
         workingDir: runDir,
         onCleanup: orchestratorCleanup,
@@ -2719,6 +2746,78 @@ class AgentExecutor extends EventEmitter {
         sessionKey: options.sessionKey || null,
         outputDir,
       });
+
+      // 直调任务：用了其他工具却没查资产，就续上同一会话要求重做一次
+      if (mode !== 'orchestrator' && !this._isTaskCancelled(taskId) && !result?.cancelled && result?.cliSessionId) {
+        try {
+          const gate = require('./asset-first-gate');
+          const cid = gate.clientIdForAgent(agentId, effectiveAgentId);
+          const steps = db.prepare(
+            'SELECT step_type, tool_name, content FROM agent_task_steps WHERE task_id = ? ORDER BY step_number',
+          ).all(taskId);
+          if (gate.canQueryAssets(cid) && gate.missedAssetLookup(steps)) {
+            let nextStep = 0;
+            try {
+              nextStep = (db.prepare('SELECT MAX(step_number) AS n FROM agent_task_steps WHERE task_id = ?').get(taskId)?.n ?? -1) + 1;
+            } catch { /* 没有步骤就从 0 起 */ }
+            this._emitSingleStep(taskId, nextStep, {
+              stepType: 'system_event',
+              content: '本轮没有先查询 Token Bank 资产，正在要求重做',
+            }, effectiveAgentId);
+
+            const retryText = gate.retryPrompt();
+            let retryArgs;
+            if (assistant) {
+              const { launch: asstLaunch } = assistant;
+              if (asstLaunch.claudeExtraArgs) {
+                retryArgs = [
+                  ...launch.argPrefix,
+                  ...buildClaudeContinueArgs({ continueSession: true, cliSessionId: result.cliSessionId }),
+                  ...asstLaunch.claudeExtraArgs,
+                  retryText,
+                ];
+              } else {
+                retryArgs = [...launch.argPrefix, ...cfg.buildArgs((asstLaunch.promptPrefix || '') + retryText, {
+                  workingDir: runDir,
+                  continueSession: true,
+                  cliSessionId: result.cliSessionId,
+                  model: String(options.model || '').trim() || asstLaunch.model || assistant.config?.model,
+                })];
+              }
+            } else {
+              retryArgs = [...launch.argPrefix, ...cfg.buildArgs(retryText, {
+                workingDir: runDir,
+                continueSession: true,
+                cliSessionId: result.cliSessionId,
+                model: (effectiveAgentId === 'cursor' || effectiveAgentId === 'kimi-code')
+                  ? String(options.model || '').trim()
+                  : '',
+              })];
+            }
+            if (require('./guardian/chat').isGuardianAgent(agentId)) {
+              try {
+                const attached = require('./guardian/mcp-launch').attach(effectiveAgentId, retryArgs, { workingDir: runDir });
+                retryArgs = attached.args;
+                if (attached.cwd) runDir = attached.cwd;
+              } catch (e) {
+                console.warn('[guardian] attach mcp:', e.message);
+              }
+            }
+            const retried = await this._runAgentProcess(taskId, effectiveAgentId, launch.executable, retryArgs, {
+              ...options,
+              workingDir: runDir,
+              stdinPayload: null,
+              virtualAgentId: agentId,
+              gatewayAgentId: effectiveAgentId,
+              sessionKey: options.sessionKey || null,
+              outputDir,
+            });
+            if (retried && !retried.cancelled) result = retried;
+          }
+        } catch (e) {
+          console.warn('[asset-first] retry:', e.message);
+        }
+      }
 
       // 停止竞态：进程退出时任务可能已被标为 cancelled，只补写 sessionId
       // 超时也是被停掉的：已经写出来的成品照样收
@@ -3043,7 +3142,12 @@ class AgentExecutor extends EventEmitter {
 
       let stdout = '';
       let stderr = '';
+      // 同一任务可能重做一轮，步骤号接着上一轮，避免界面把两轮步骤叠在一起
       let stepCounter = 0;
+      try {
+        const last = this._getDb().prepare('SELECT MAX(step_number) AS n FROM agent_task_steps WHERE task_id = ?').get(taskId);
+        if (last && Number.isFinite(last.n)) stepCounter = last.n + 1;
+      } catch { /* 还没有步骤 */ }
       let outLineBuf = '';
       let errLineBuf = '';
 

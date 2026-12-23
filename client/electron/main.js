@@ -2741,8 +2741,10 @@ function scheduleSkillReconcile(delayMs = 3000) {
       const rm = require('./resource-manager');
       try { rm.ensureBuiltinSkill(); } catch (e) { console.warn('[skills] tokenbank-skill:', e.message); }
       const r = rm.ensureSkillsInManagedApps();
-      if (r.added.length) {
-        console.log(`[skills] 自动补齐 ${r.added.length} 处`);
+      const prompts = rm.ensurePromptsInManagedApps();
+      if (r.added.length || prompts.added) {
+        if (r.added.length) console.log(`[skills] 自动补齐 ${r.added.length} 处`);
+        if (prompts.added) console.log(`[prompts] 默认开放 ${prompts.added} 个`);
         try { mainWindow?.webContents?.send('resources:changed'); } catch { /* 窗口没开 */ }
       }
     } catch (e) {

@@ -163,7 +163,7 @@ function saveMcpViewTab(tab) {
  * viewTab：由资源页「资产库 / 为你推荐」驱动（managed / catalog）；不传时自带视图切换。
  * searchQuery：资源页顶部搜索；createSignal 递增时打开「自定义 MCP」。
  */
-export default function McpProvidersTab({ viewTab: controlledView = null, searchQuery = '', createSignal = 0, onCountChange } = {}) {
+export default function McpProvidersTab({ viewTab: controlledView = null, searchQuery = '', createSignal = 0, onCountChange, onInstallPeer } = {}) {
   const { t } = useLang();
   const [catalog, setCatalog] = useState([]);
   // 应用专属的 MCP 默认折起来：只在各自应用里用，不用也不能在这里配置
@@ -239,14 +239,16 @@ export default function McpProvidersTab({ viewTab: controlledView = null, search
   const listableCount = servers.filter((s) => !s.builtin && !isRelaySelfServer(s)).length;
   useEffect(() => { onCountChange?.(loading ? null : listableCount); }, [listableCount, loading, onCountChange]);
 
-  // 主栏有 backdrop-filter 时 fixed 会相对主栏定位；弹窗挂到 body 并复位滚动
+  // 主栏有 backdrop-filter 时 fixed 会相对主栏定位；弹窗挂到 body。
+  // 只在打开/切换到另一条工具时滚回顶部。依赖整份 editServer 会在每次按键时重置滚动，底部「描述」无法输入。
+  const editServerId = editServer?.id ?? null;
   useEffect(() => {
-    if (!editServer) return undefined;
+    if (!editServerId) return undefined;
     const id = requestAnimationFrame(() => {
       if (editPanelRef.current) editPanelRef.current.scrollTop = 0;
     });
     return () => cancelAnimationFrame(id);
-  }, [editServer]);
+  }, [editServerId]);
 
   const loadAll = useCallback(async (opts = {}) => {
     if (!window.electronAPI?.mcp) {
@@ -1200,6 +1202,7 @@ function renderApiFields(form, patch) {
       <label className="block space-y-1">
         <span className="text-[10px] text-zinc-500">URL</span>
         <input value={form.url || ''} onChange={e => patch({ url: e.target.value })} placeholder={t('providers.mcp.apiUrlPh')} className={`${FIELD_CLS} font-mono`} />
+        <p className="text-[10px] text-zinc-400">{t('providers.mcp.apiUrlVarHint')}</p>
       </label>
       <label className="block space-y-1">
         <span className="text-[10px] text-zinc-500">{t('providers.mcp.headersJson')}</span>
@@ -1668,8 +1671,16 @@ function renderToolKindToggle(kind, onChange) {
   }
 
   function serverMenuItems(s) {
+    const canPeer = !s.builtin && !isRelaySelfServer(s) && !exclusiveOwner(s) && typeof onInstallPeer === 'function';
     return [
       !s.builtin && { key: 'edit', label: t('resources.edit'), disabled: !!busy, onClick: () => openEditServer(s) },
+      canPeer && {
+        key: 'peer',
+        label: t('resources.installPeer'),
+        title: t('resources.installPeerHint'),
+        disabled: !!busy,
+        onClick: () => onInstallPeer(s),
+      },
       !s.builtin && { key: 'uninstall', label: t('providers.mcp.uninstall'), danger: true, disabled: !!busy, onClick: () => handleUninstall(s) },
     ].filter(Boolean);
   }

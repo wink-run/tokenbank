@@ -117,6 +117,16 @@ test('游乐场派到我的其他设备：不带本机目录（没选工作区�
   assert.strictEqual(S.execWorkingDirFor(remote, '/Users/me/proj'), undefined);
   assert.strictEqual(S.execWorkingDirFor(local, '/Users/me/proj/'), '/Users/me/proj');
   assert.strictEqual(S.execWorkingDirFor(local, ''), undefined);
+  // 本机执行：会话被自动绑到 mesh 默认目录时，改用上次选的本机目录
+  assert.strictEqual(
+    S.execWorkingDirFor(local, '/Users/me/.tokenbank/mesh-workspaces/default', '/Users/me/proj'),
+    '/Users/me/proj',
+  );
+  assert.strictEqual(S.localWorkingDirFor('/Users/me/.tokenbank/mesh-workspaces/default', ''), '');
+  assert.strictEqual(
+    S.localWorkingDirFor('/Users/me/other', '/Users/me/proj'),
+    '/Users/me/other',
+  );
 
   const key = 'codex@mine/macmini';
   assert.strictEqual(S.shouldContinueTurn(remote, key, ''), false);
