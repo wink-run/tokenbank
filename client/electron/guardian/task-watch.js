@@ -113,6 +113,7 @@ async function handleFailed(evt = {}) {
   const agentId = evt.agentId || null;
   if (!agentId) return;
   if (require('./chat').isGuardianAgent(agentId)) return;   // 智能管家自己的对话失败，对话里已经说了，不再另说一遍
+  if (String(evt.sessionKey || '').startsWith('loop:')) return;   // 例程失败由例程收尾时统一说，避免同一件事说两遍
   const error = String(evt.error || evt.result?.error || '');
   const c = classify(error);
   const who = agentName(agentId);
@@ -141,17 +142,27 @@ async function handleFailed(evt = {}) {
         signature: `task-fail|${agentId}|judge|${j.tell.slice(0, 40)}`,
         meta: { agentId, kind: 'unknown', taskId: evt.taskId || null, byJudge: true },
       });
+      return;
     }
+    // 不用立刻动手的失败也记下来，对话里能看到这次调用没办成
+    guardian.record({
+      category: 'gateway', kind: 'task-failed', status: 'failed',
+      title: `派给 ${who} 的任务失败了`,
+      detail: error.slice(0, 300),
+      signature: `task-fail|${agentId}|unknown`,
+      meta: { agentId, kind: 'unknown', taskId: evt.taskId || null },
+    });
     return;
   }
+  const needsUser = c.kind === 'runtime-missing' || c.kind === 'not-logged-in';
   guardian.record({
-    category: 'gateway', kind: 'task-failed', status: 'info',
+    category: 'gateway', kind: 'task-failed', status: needsUser ? 'info' : 'failed',
     title: `派给 ${who} 的任务失败：${c.title}`,
     detail: error.slice(0, 300),
     advice: c.advice,
     signature: `task-fail|${agentId}|${c.kind}`,
-    // 只有要用户自己动手的（应用没装好、没登录）才提；超时、上下文太长这类留给自省复盘
-    needsUser: c.kind === 'runtime-missing' || c.kind === 'not-logged-in',
+    // 要用户自己动手的开口说；其余失败记下来，让用户知道这次调用没生效
+    needsUser,
     ...(c.link ? { link: c.link } : {}),
     meta: { agentId, kind: c.kind, taskId: evt.taskId || null },
   });

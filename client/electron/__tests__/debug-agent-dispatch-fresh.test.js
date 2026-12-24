@@ -192,6 +192,27 @@ test('preferRicherSteps：DB 缺 tool_result 时保留内存失败态，避免�
   assert.equal(S.hasOpenToolCalls(got), false);
 });
 
+test('归档轮次：后到的成品清单要补进已归档结果', () => {
+  S.clearSessionTaskState('__hub__');
+  S.archiveCompletedTurn('__hub__', {
+    user: '生成网页',
+    steps: [{ stepType: 'output', content: '写好了 helloworld.html' }],
+    taskId: 'mesh:dev:t-art',
+    result: { summary: '写好了 helloworld.html' },
+  });
+  S.archiveCompletedTurn('__hub__', {
+    user: '生成网页',
+    steps: [{ stepType: 'output', content: '写好了 helloworld.html' }],
+    taskId: 'mesh:dev:t-art',
+    result: {
+      summary: '写好了 helloworld.html',
+      artifacts: [{ name: 'helloworld.html', path: '/Users/ully/.tokenbank/mesh-files/t-art/helloworld.html' }],
+    },
+  });
+  const turn = S.getStoreSession('__hub__').conversationTurns[0];
+  assert.equal(turn.result?.artifacts?.[0]?.name, 'helloworld.html');
+});
+
 test('archiveCompletedTurn：归档时闭合未完成工具，避免历史显示不全', () => {
   S.clearSessionTaskState('__hub__');
   S.archiveCompletedTurn('__hub__', {

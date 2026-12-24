@@ -5,12 +5,14 @@ const Database=require('better-sqlite3');
 const {LoopService}=require('../loops'),{handle}=require('../loops-http');
 test('event HTTP authentication, replay, body validation and size limits',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tb-loop-http-')),db=new Database(path.join(dir,'test.db'));
+  const prevHome=process.env.HOME, prevProfile=process.env.USERPROFILE;
+  process.env.HOME=dir; process.env.USERPROFILE=dir;
   let calls=0;
   const s=new LoopService({db,executor:{findHttpRequest:()=>null,execute:async()=>({taskId:`task-${++calls}`})},resolveHarness:async target=>({agentId:target,options:{}})});
   const loop=s.save({target:'codex',prompt:'test',trigger:{kind:'event'}}),info=s.eventInfo(loop.id);
   const server=http.createServer((req,res)=>handle(req,res,{cleanPath:req.url,service:s}));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  t.after(async()=>{await new Promise(resolve=>server.close(resolve));s.stop();db.close();fs.rmSync(dir,{recursive:true,force:true});});
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));s.stop();db.close();fs.rmSync(dir,{recursive:true,force:true});process.env.HOME=prevHome;process.env.USERPROFILE=prevProfile;});
   const url=`http://127.0.0.1:${server.address().port}${info.path}`;
   const post=(body,token=info.token)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:typeof body==='string'?body:JSON.stringify(body)});
   assert.equal((await fetch(url)).status,405);

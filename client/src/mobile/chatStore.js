@@ -259,6 +259,7 @@ function buildPrompt(history, next) {
 function agentSnapshot(agent) {
   return {
     id: agent.id,
+    ...(agent.assignedIds ? { assignedIds: agent.assignedIds } : {}),
     name: agent.name || agent.display_name || '',
     display_name: agent.display_name || '',
     owner_nickname: agent.owner_nickname || '',
@@ -291,12 +292,15 @@ export function sendMessage(key, agent, text, ctx = {}) {
   const quote = String(ctx.quote || '').trim();
   // 发给智能体的这句：有引用时引用块在前
   const said = withQuote(body, quote);
+  const assigned = agent.playground && ctx.assignment;
+  const executor = assigned || agent;
   const conv = state.convs[key];
-  const history = (conv?.messages || []).filter((m) => !m.pending);
+  const history = (conv?.messages || []).filter((m) => !m.pending && !m.assignment && !m.assignedTo);
   const userMsg = {
     id: newId('u'),
     role: 'user',
-    content: body,
+    content: assigned ? ctx.token + ' ' + body : body,
+    ...(assigned ? { assignment: agentSnapshot(assigned), token: ctx.token } : {}),
     at: Date.now(),
     ...(imgs.length ? { images: imgs.map((a) => a.thumb || a.dataUrl) } : {}),
     ...(files.length ? { files: files.map((a) => ({ name: a.name || 'file' })) } : {}),
@@ -307,6 +311,8 @@ export function sendMessage(key, agent, text, ctx = {}) {
   const payload = {
     images: imgs.length ? imgs.map((a) => ({ dataUrl: a.dataUrl, name: a.name || 'image' })) : undefined,
     files: files.length ? files.map((a) => ({ dataUrl: a.dataUrl, name: a.name || 'file' })) : undefined,
+    // 点名交给别的智能体：这一轮单独开，不续上一轮的命令行会话
+    assigned: !!assigned,
   };
   const reply = {
     id: newId('a'),
@@ -316,7 +322,12 @@ export function sendMessage(key, agent, text, ctx = {}) {
     tools: [],
     startedAt: Date.now(),
     own: !!agent.playground,
-    device: agent.device || '',
+    device: executor.device || '',
+    ...(assigned ? { assignedTo: assigned.id } : {}),
+    // 智能体路由：底部要显示实际执行的智能体和设备
+    ...((agent.kind === 'route' || String(agent.id || '').startsWith('route:'))
+      ? { routeTurn: true, executors: seedExecutors(agent, assigned, ctx.agents) }
+      : {}),
   };
   setConv(key, (c) => ({
     agent: agentSnapshot(agent),
@@ -327,7 +338,7 @@ export function sendMessage(key, agent, text, ctx = {}) {
     lastUsedAt: Date.now(),
   }));
   const sessionId = state.convs[key].sessionId;
-  if (agent.playground) runOwn(key, reply.id, agent, buildPrompt(history, said), sessionId, payload);
+  if (agent.playground) runOwn(key, reply.id, executor, assigned ? said : buildPrompt(history, said), sessionId, { ...payload, agents: ctx.agents });
   else runCloud(key, reply.id, agent, ctx.loggedIn || conv?.shareId ? buildPrompt(history, said) : said, payload, { ...ctx, turnText: body });
   return true;
 }
@@ -340,10 +351,11 @@ export function regenerate(key, agent, ctx = {}) {
   let i = msgs.length - 1;
   while (i >= 0 && msgs[i].role !== 'user') i -= 1;
   if (i < 0) return;
-  const text = msgs[i].content;
+  const { assignment, token, content } = msgs[i];
+  const text = assignment ? content.slice(token.length).trimStart() : content;
   const attachments = attachMem.get(msgs[i].id);
   setConv(key, () => ({ messages: msgs.slice(0, i) }));
-  sendMessage(key, agent, text, { ...ctx, attachments, quote: msgs[i].quote });
+  sendMessage(key, agent, text, { ...ctx, assignment, token, attachments, quote: msgs[i].quote });
 }
 
 /** 删掉失败的那一轮，返回原话和它的引用给页面放回输入框，方便改了再发 */
@@ -371,6 +383,116 @@ export function classifyError(raw, status) {
 }
 
 // ── 自己的智能体：后端 bridge ─────────────────────────────────────────────────
+
+/** 列表里找出这个执行 id（含各台设备上的 variants） */
+function findListedAgent(list, id) {
+  const want = String(id || '');
+  if (!want) return null;
+  for (const row of list || []) {
+    if (row?.id === want) return row;
+    for (const v of row?.variants || []) if (v?.id === want) return v;
+  }
+  return null;
+}
+
+/** 任务上的设备名：远程设备优先，本机任务常常没有这一项 */
+function deviceOfTask(task) {
+  const d = task?.context?.meshDevice || task?.result?.device;
+  if (!d) return '';
+  if (typeof d === 'string') return d;
+  return String(d.label || d.name || '');
+}
+
+/** 把执行 id 收成底部要显示的一条：名称 + 设备 */
+function executorOf(id, agents, extra = {}) {
+  const raw = String(id || '');
+  // codex@mine/mac-mini → 本机名单里的 codex，设备用后面那段
+  const mine = raw.match(/^(.+)@mine(?:\/(.+))?$/);
+  const baseId = mine ? mine[1] : raw;
+  const listed = findListedAgent(agents, raw) || findListedAgent(agents, baseId);
+  // 列表里的显示名优先，避免底部只露出 claude-code 这种 id
+  const listedName = listed?.display_name || listed?.name || '';
+  const name = extra.name || listedName || baseId || raw;
+  const device = extra.device || listed?.device || (mine && mine[2]) || '';
+  return { id: raw || listed?.id || '', name, device };
+}
+
+/** 这一轮一开始就能确定的执行方：点名的、或路由的主智能体 */
+function seedExecutors(agent, assignment, agents) {
+  if (assignment?.assignedIds?.length) {
+    return assignment.assignedIds.map((id) => executorOf(id, agents));
+  }
+  if (assignment) {
+    return [executorOf(assignment.id, agents, { name: assignment.name, device: assignment.device })];
+  }
+  if (agent?.kind === 'route' || String(agent?.id || '').startsWith('route:')) {
+    const mainId = agent.mainAgentId || agent.raw?.id;
+    return mainId ? [executorOf(mainId, agents)] : [];
+  }
+  return [];
+}
+
+/** 派出去之后，实际干活的是子任务，不再显示主智能体 */
+function addWorker(prev, step, agents) {
+  const one = {
+    ...executorOf(step.agentId, agents, { name: step.agentName, device: step.device }),
+    delegated: true,
+  };
+  const kept = (prev || []).filter((e) => e.delegated && e.id !== one.id);
+  return [...kept, one];
+}
+
+/** 用任务状态更新实际执行方：有子任务就用子任务，否则用这一轮自己 */
+function executorsFromTask(task, agents) {
+  if (!task) return [];
+  const kids = Array.isArray(task.children) ? task.children : [];
+  if (kids.length) {
+    return kids.map((k) => ({
+      ...executorOf(k.agent_id, agents, { device: deviceOfTask(k) }),
+      delegated: true,
+    }));
+  }
+  if (task.agent_id === 'multi-assignment') {
+    return (task.context?.assignedIds || []).map((id) => executorOf(id, agents));
+  }
+  const id = task.agent_id || task.context?.mainAgentId;
+  if (!id) return [];
+  return [executorOf(id, agents, { device: deviceOfTask(task) })];
+}
+
+function nextExecutors(m, task, agents) {
+  const fromTask = executorsFromTask(task, agents);
+  // 子任务已经出来：以库里的为准（设备名更全）
+  if ((task?.children || []).length) return fromTask;
+  // 事件流已经记下派给了谁，轮询时子任务还没挂上，先留着
+  if ((m.executors || []).some((e) => e.delegated)) return m.executors;
+  return fromTask.length ? fromTask : (m.executors || []);
+}
+
+/** 显示时用当前名单补名称和设备，名单晚到也能改过来 */
+function filledExecutors(list, agents) {
+  return (list || []).map((e) => (
+    agents?.length ? executorOf(e.id, agents, { name: e.name && e.name !== e.id ? e.name : '', device: e.device }) : e
+  ));
+}
+
+/** 消息左上角：Claude Code、Codex */
+export function formatExecutorNames(list, agents) {
+  return filledExecutors(list, agents).map((e) => e.name).filter(Boolean).join('、');
+}
+
+/** 底部设备：和直连对话同一位置；多台去重 */
+export function formatExecutorDevices(list, agents) {
+  const seen = new Set();
+  const out = [];
+  for (const e of filledExecutors(list, agents)) {
+    if (e.device && !seen.has(e.device)) {
+      seen.add(e.device);
+      out.push(e.device);
+    }
+  }
+  return out.join('、');
+}
 
 /** 执行步骤 → 回复：正文按流合并，工具调用和派活记成一行一行 */
 function applyStep(m, step) {
@@ -412,7 +534,7 @@ function rebuildFromSteps(steps) {
 
 function runOwn(key, msgId, agent, prompt, sessionId, payload = {}) {
   const api = window.electronAPI?.agent;
-  const ctl = { stopped: false, taskId: null, off: null, timer: null };
+  const ctl = { stopped: false, taskId: null, off: null, timer: null, agents: payload.agents || [] };
   const cleanup = () => { ctl.off?.(); clearTimeout(ctl.timer); };
   ctl.stop = () => {
     ctl.stopped = true;
@@ -432,6 +554,15 @@ function runOwn(key, msgId, agent, prompt, sessionId, payload = {}) {
       const isRoute = agent.kind === 'route';
       if (isRoute && !agent.mainAgentId) throw Object.assign(new Error('noMain'), { kind: 'noMain' });
       const sessionKey = `ios:${agent.id}:${sessionId}`;
+      // 同一段对话接着上一轮：执行端才会续上命令行会话，桌面历史也归成一场。
+      // 点名那一轮、以及新对话的第一句，都单独开。
+      const prior = payload.assigned ? null : [...(state.convs[key]?.messages || [])]
+        .reverse()
+        .find((m) => m.role === 'assistant' && m.id !== msgId && !m.assignedTo);
+      const continueOpts = prior ? {
+        continueSession: true,
+        ...(prior.taskId ? { previousTaskId: prior.taskId } : {}),
+      } : {};
       const r = await api.execute({
         agentId: raw.id,
         prompt,
@@ -443,13 +574,16 @@ function runOwn(key, msgId, agent, prompt, sessionId, payload = {}) {
           mcpProfile: 'development',
           workingDir: workingDir || undefined,
           sessionKey,
+          ...continueOpts,
           images: payload.images,
           files: payload.files,
         } : {
           mode: 'direct',
+          assignedIds: agent.assignedIds,
           // 没选过目录就不传，执行的那台用自己的默认工作区
           workingDir: raw.mesh ? undefined : (workingDir || undefined),
           sessionKey,
+          ...continueOpts,
           images: payload.images,
           files: payload.files,
         },
@@ -506,7 +640,14 @@ function followOwn(key, msgId, ctl) {
     if (step.taskId !== taskId && step.parentTaskId !== taskId) return;
     // 子任务的正文不混进主回复，只记「派给了谁」
     if (step.parentTaskId === taskId && step.taskId !== taskId && (step.stepType || 'output') !== 'delegation') return;
-    patchMessage(key, msgId, (m) => applyStep(m, step));
+    patchMessage(key, msgId, (m) => {
+      const next = applyStep(m, step);
+      // 路由这一轮：派出去时立刻改成实际接手的智能体
+      if ((m.routeTurn || String(key).startsWith('route:')) && (step.stepType || step.step_type) === 'delegation' && step.phase !== 'complete' && step.agentId) {
+        next.executors = addWorker(m.executors, step, ctl.agents);
+      }
+      return next;
+    });
   }) || null;
 
   let misses = 0;
@@ -537,6 +678,7 @@ function followOwn(key, msgId, ctl) {
           ...(artifacts.length ? { artifacts } : {}),
           ...(credits != null ? { credits } : {}),
           ...(device ? { device } : {}),
+          ...((m.routeTurn || String(key).startsWith('route:')) ? { routeTurn: true, executors: nextExecutors(m, task, ctl.agents) } : {}),
           ...(task.status === 'cancelled' ? { stopped: true } : {}),
           ...(task.status === 'failed' ? { error: task.error || task.result?.error || 'failed', errorKind: classifyError(task.error || task.result?.error) } : {}),
           tools: (m.tools || []).map((x) => ({ ...x, done: true })),
@@ -552,6 +694,7 @@ function followOwn(key, msgId, ctl) {
         ...(rebuilt.tools.length > (m.tools || []).length ? { tools: rebuilt.tools } : {}),
         ...(!m.thinkingText && rebuilt.thinkingText ? { thinking: true, thinkingText: rebuilt.thinkingText } : {}),
         ...(device && !m.device ? { device } : {}),
+        ...((m.routeTurn || String(key).startsWith('route:')) ? { routeTurn: true, executors: nextExecutors(m, task, ctl.agents) } : {}),
         note: task.status === 'unreachable' ? 'unreachable' : '',
       }));
     }
@@ -911,6 +1054,30 @@ export function openShare(key, agentId, share) {
 
 // ── 重开 App：接上没跑完的 ─────────────────────────────────────────────────────
 
+/** 打开路由对话时，给已经跑完、当时没记下执行方的回复补上智能体和设备 */
+const fillingExec = new Set();
+export async function fillRouteExecutors(key, agents) {
+  const conv = state.convs[key];
+  const api = window.electronAPI?.agent;
+  if (!conv || !api?.getTaskStatus) return;
+  for (const m of conv.messages || []) {
+    if (m.role !== 'assistant' || !m.taskId || m.pending) continue;
+    // 只有 id、没有设备名时再查一次，名单加载完成后能补全
+    if (m.executors?.length && m.executors.every((e) => e.name && e.name !== e.id && e.device)) continue;
+    if (fillingExec.has(m.id)) continue;
+    fillingExec.add(m.id);
+    try {
+      const st = await api.getTaskStatus(m.taskId).catch(() => null);
+      const task = st?.success ? st.status : null;
+      if (!task) continue;
+      const executors = nextExecutors({ ...m, routeTurn: true }, task, agents);
+      if (executors.length) patchMessage(key, m.id, { routeTurn: true, executors });
+    } finally {
+      fillingExec.delete(m.id);
+    }
+  }
+}
+
 let resumed = false;
 export function resumePending() {
   if (resumed) return;
@@ -924,7 +1091,7 @@ export function resumePending() {
       continue;
     }
     if (m.own) {
-      const ctl = { stopped: false, taskId: m.taskId, off: null, timer: null };
+      const ctl = { stopped: false, taskId: m.taskId, off: null, timer: null, agents: [] };
       const api = window.electronAPI?.agent;
       ctl.stop = () => {
         ctl.stopped = true;

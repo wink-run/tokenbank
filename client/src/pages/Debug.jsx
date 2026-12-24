@@ -1,3 +1,4 @@
+import { useAgentMention } from '../components/AgentMention';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { isWebBridge } from '../api/webBridge';
 import { createPortal } from 'react-dom';
@@ -41,6 +42,7 @@ import {
   syncDelegatedMirrorToAgentTab,
   shouldContinueTurn,
   displayPromptOf,
+  originalRequestOf,
   execWorkingDirFor,
   localWorkingDirFor,
   isMeshDefaultWorkspace,
@@ -952,7 +954,6 @@ export default function Debug() {
   const [promptList,     setPromptList]    = useState([]);
 
   // Agent 模式状态
-  const [restoredNotice, setRestoredNotice] = useState(false);
   const pendingAgentEntry = useRef(null);
   const [agentsError, setAgentsError] = useState('');
   const agentLoadGeneration = useRef(0);
@@ -1102,7 +1103,7 @@ export default function Debug() {
       workingDir: agentWorkingDir,
       historyThreadId: sess?.historyThreadId || '',
       resolveRelative: true,
-    } : null);
+    } : { resolveRelative: false });
     return () => setLocalPathContext(null);
   }, [selectedAgent, agentWorkingDir, conversationTurns, currentTask]);
   // 外部智能体就某个任务后来推的消息（它自己的定时任务等），按任务 id 分组
@@ -1119,6 +1120,7 @@ export default function Debug() {
   // 任意会话 executing 变化时递增，驱动侧栏运行绿点刷新
   const [runningRev, setRunningRev] = useState(0);
   const agentTextareaRef = useRef(null);
+  const mention = useAgentMention(allAgents, agentTextareaRef, agentPrompt, setAgentPrompt);
   const selectedAgentRef = useRef(null);
   selectedAgentRef.current = selectedAgent;
   const executeAgentRef = useRef(null);
@@ -1601,6 +1603,9 @@ export default function Debug() {
         }
       } catch { /* ignore */ }
 
+      // 跨设备任务要等产出拉回本机。还在跑时不能按正文提前收尾，否则成品清单是空的
+      if (String(taskId).startsWith('mesh:')) return;
+
       if (!sess.taskSteps?.some(s => s.content?.trim())) return;
       // 仍有未闭合工具：只是在等结果，绝不可提前收尾成「未收到结果/失败」
       if (hasOpenToolCalls(sess.taskSteps)) return;
@@ -1682,7 +1687,6 @@ export default function Debug() {
           delegations: {},
         });
         syncSessionToStateRef.current?.(syncKey);
-        setRestoredNotice(true);
         return;
       }
 
@@ -1701,7 +1705,6 @@ export default function Debug() {
       if (current.sessionInstanceId !== sess.sessionInstanceId || current.skipHistoryRecover) return;
       mergeTaskIntoStore(full.status);
       syncSessionToStateRef.current?.(syncKey);
-      setRestoredNotice(true);
     } catch (err) {
       console.warn('[Debug] recoverSessionHistory failed:', err);
     }
@@ -1848,8 +1851,8 @@ export default function Debug() {
     const terminal = patch.currentTask?.status;
     if (resolvedKey && terminal && ['completed', 'failed', 'cancelled'].includes(terminal)) {
       let rawSteps = preferRicherSteps(patch.taskSteps || [], sess.taskSteps || []);
-      // 社区智能体：流式步骤里仍是出租方路径，收尾时换成中转地址
-      if (String(resolvedKey).startsWith('community:')) {
+      // 社区 / 跨设备：步骤里仍是对方机器上的路径，收尾时换成能打开的地址或文件名
+      if (String(resolvedKey).startsWith('community:') || String(taskId || '').startsWith('mesh:')) {
         const remoteResult = patch.taskResult || sess.taskResult || null;
         const arts = remoteResult?.artifacts;
         rawSteps = presentRemoteAgentSteps(rawSteps, arts);
@@ -2064,7 +2067,6 @@ export default function Debug() {
     }
     if (typeof draft === 'string' && draft.trim()) patchStoreSession(key, { agentPrompt: draft });
     if (resumeSession && !snapshot.executing) patchStoreSession(key, { skipHistoryRecover: 0 });
-    setRestoredNotice((!newSession || snapshot.executing) && !!(snapshot.conversationTurns?.length || snapshot.currentUserPrompt || snapshot.taskResult));
     // 换了智能体才重置设备；同一行里换设备不走这里
     if ((agent?.id ?? null) !== (selectedAgent?.id ?? null)) {
       setPlayDeviceId('');
@@ -2683,7 +2685,7 @@ export default function Debug() {
   );
 
   /** 停止后可一键续接（同工作目录 + 有 session / 中止轮） */
-  const canResumeContinue = !taskCanStop && !!activeAgent && !!agentWorkingDir.trim()
+  const canResumeContinue = !mention.selected && !taskCanStop && !!activeAgent && !!agentWorkingDir.trim()
     && canResumeInterruptedSession(agentSessionKey(selectedAgent), normalizeWorkingDir(agentWorkingDir.trim()));
 
   /** 停止后点「继续」：带 --resume / 进度摘要续跑 */
@@ -2761,18 +2763,22 @@ export default function Debug() {
     const attachFallback = filePayload.length
       ? t('debug.agent.attachOnlyPrompt')
       : (attachPayload.length ? t('debug.agent.imageOnlyPrompt') : '');
-    const prompt = text || attachFallback;
-    if (!activeAgent || !prompt || !window.electronAPI?.agent) {
+    const assignment = promptOverride == null ? mention.selected : mention.parse(text);
+    if (assignment?.invalid) return;
+    const prompt = (assignment ? assignment.body.trim() : text) || attachFallback;
+    const useRoute = isHubMode && !assignment;
+    if ((!activeAgent && !assignment) || !prompt || !window.electronAPI?.agent) {
       return;
     }
     // 超时续跑时 React 状态可能还没刷新，以 store 里的 executing 为准
     if (!autoContinue && (executing || taskCanStop)) return;
-    if (activeAgent.custom && isHubMode) {
+    if (useRoute && activeAgent.custom) {
       return;
     }
     // 未安装的 CLI 不可执行；Cursor 引导一键安装官方 Agent CLI
     // 用对话框里选中的那一台，不看侧栏那一行（一行里可能本机没装、别的设备有）
-    const runAgent = execAgent || activeAgent;
+    const runAgent = assignment?.agent || execAgent || activeAgent;
+    const runCommunity = isCommunityPlaygroundAgent(runAgent);
     if (runAgent.type === 'cli' && runAgent.installed === false) {
       if (runAgent.id === 'cursor' && runAgent.canInstallCli) {
         await installCursorCli({ confirm: true });
@@ -2811,11 +2817,11 @@ export default function Debug() {
 
     setDirError('');
     // 气泡展示原文；图片缩略图与文件名一起放进 currentUserImages
-    const displayPrompt = text || attachFallback;
+    const displayPrompt = assignment ? assignment.token + ' ' + prompt : prompt;
     let displayImages = attachPayload.map(p => p.dataUrl).filter(Boolean);
     try { displayImages = await persistImageList(displayImages); } catch { /* 落盘失败仍用内存图 */ }
     displayImages = displayImages.concat(filePayload.map(p => fileMarker(p.name)));
-    setAgentPrompt(prompt);
+    setAgentPrompt(displayPrompt);
     let sess = getStoreSession(execKey);
 
     // 内存轮次空但非「新会话」：从本地历史回填，避免跟一嘴就拆成新历史条
@@ -2844,13 +2850,15 @@ export default function Debug() {
     // 换了设备就不续上一台的命令行会话（上下文还在这条对话里，执行是新的一轮）
     const runDevice = runAgent?.mesh?.device?.device_id || 'self';
     const knownDevice = sess.playDeviceId || (runAgent?.mesh ? '' : 'self');
-    const continueSession = knownDevice === runDevice && shouldContinueTurn(runAgent, execKey, workDir);
+    // A one-turn assignment must never resume another agent's CLI session (in either direction).
+    const isolated = !!assignment || !!sess.assignedAgentId || String(lastTurn?.user || '').trimStart().startsWith('@');
+    const continueSession = !isolated && knownDevice === runDevice && shouldContinueTurn(runAgent, execKey, workDir);
     const resumeCliSessionId = continueSession
       ? (sess.cliSessionId || lastTurn?.cliSessionId || lastTurn?.result?.cliSessionId || undefined)
       : undefined;
     // 无 sessionId 时把上次进度写进 prompt，避免停止后续接「失忆」
     // 没有可恢复的 CLI 会话时，超时续跑要把已生成正文整段带上
-    const execPrompt = ((autoContinue || turnTimedOut(lastTurn)) && !resumeCliSessionId)
+    const execPrompt = (!isolated && (autoContinue || turnTimedOut(lastTurn)) && !resumeCliSessionId)
       ? buildTimeoutContinuePrompt(prompt, lastTurn)
       : (continueSession && !resumeCliSessionId
         && ['cancelled', 'failed'].includes(lastTurn?.status))
@@ -2886,17 +2894,19 @@ export default function Debug() {
       sessionInstanceId: instanceId,
       playDeviceId: runDevice,
       // 续接时保留 id，避免新一轮开始前被清空
-      cliSessionId: resumeCliSessionId || sess.cliSessionId || null,
+      assignedAgentId: assignment?.agent.id || null,
+      stopAssignment: false,
+      cliSessionId: isolated ? null : (resumeCliSessionId || sess.cliSessionId || null),
       historyThreadId: stickyThread,
     });
     setPendingImages([]);
     setAttachError('');
 
     // 聚合入口 = 主 Agent 编排；Agent tab = 直调
-    const execMode = isHubMode ? 'orchestrator' : 'direct';
+    const execMode = useRoute ? 'orchestrator' : 'direct';
 
     // 看护：聚合入口里紧接着的追问如果是在纠正上一次的汇总，算一次汇总失败（异步复盘，不影响这次执行）
-    if (isHubMode && !autoContinue && lastTurn?.taskId && lastTurn.status === 'completed') {
+    if (useRoute && !isolated && !autoContinue && lastTurn?.taskId && lastTurn.status === 'completed') {
       try { window.electronAPI?.guardian?.dispatchFeedback?.({ type: 'followup', mode: 'orchestrator', prompt, prevTaskId: lastTurn.taskId }); } catch { /* ignore */ }
     }
 
@@ -2908,10 +2918,11 @@ export default function Debug() {
           skipOrganize: autoContinue || execPrompt !== prompt,
           workingDir: execWorkingDirFor(runAgent, workDir, loadAgentWorkingDir()),
           mode: execMode,
-          mainAgentId: isHubMode ? activeAgent.id : mainAgentId,
-          mcpProfile: isHubMode ? MCP_PROFILE_DEVELOPMENT : undefined,
+          assignedIds: assignment?.agent.assignedIds,
+          mainAgentId: useRoute ? activeAgent.id : assignment ? undefined : mainAgentId,
+          mcpProfile: useRoute ? MCP_PROFILE_DEVELOPMENT : undefined,
           // 聚合入口走智能体路由：和外部系统调智能体接口是同一套
-          agentRouteId: isHubMode ? (hubRouteId || 'agent-router-default') : undefined,
+          agentRouteId: useRoute ? (hubRouteId || 'agent-router-default') : undefined,
           sessionKey: execKey,
           sessionInstanceId: instanceId,
           continueSession,
@@ -2922,12 +2933,12 @@ export default function Debug() {
           files: filePayload.length ? filePayload : undefined,
           // Cursor 把选中的模型传给 CLI；网关 Agent 的模型在路由里，不从这里传。
           // 社区智能体用出租者的模型，不把本机选择传过去。
-          model: !communityAgent && (activeAgent.runtimeAgentId || activeAgent.id) === 'cursor'
+          model: !runCommunity && (runAgent.runtimeAgentId || runAgent.id) === 'cursor'
             ? (cursorModelId || undefined)
             : undefined,
           // 游乐场要边执行边显示过程，等价于接口里的 stream: true
-          stream: communityAgent ? true : undefined,
-          workspace: runAgent?.mesh && meshWorkspace ? meshWorkspace : undefined,
+          stream: runCommunity ? true : undefined,
+          workspace: runAgent?.mesh && runAgent.id === execAgent?.id && meshWorkspace ? meshWorkspace : undefined,
         },
       });
 
@@ -2946,6 +2957,9 @@ export default function Debug() {
             ? { sessionWorkingDir: normalizeWorkingDir(result.workingDir) }
             : {}),
         });
+        if (assignment?.agent.assignedIds && getStoreSession(execKey).stopAssignment) {
+          await window.electronAPI.agent.cancel(result.taskId);
+        }
         // IPC 完成事件丢失时的轮询兜底
         pollTaskUntilTerminal(result.taskId, execKey);
       } else {
@@ -2958,7 +2972,7 @@ export default function Debug() {
         if (alt && window.confirm(t('debug.mesh.switchAsk', { device: result.device, alt: alt.mesh?.device?.label || t('debug.mesh.self') }))) {
           setPlayDeviceId(alt.id);
           setMeshWorkspace('');
-          setAgentPrompt(prompt);
+          setAgentPrompt(displayPrompt);
           return;
         }
         setAgentPrompt(text);
@@ -2978,23 +2992,27 @@ export default function Debug() {
   const finishedTurn = !executing && !taskCanStop && conversationTurns.length
     ? conversationTurns[conversationTurns.length - 1]
     : null;
+  const finishedAssignment = mention.parse(String(finishedTurn?.user || ''));
+  const finishedPrompt = finishedAssignment?.body ?? finishedTurn?.user;
   function redoLastTurn() {
     if (!finishedTurn?.user) return;
+    if (finishedAssignment?.invalid) {
+      alert(mention.invalid);
+      return;
+    }
+    // 上一轮若已是重做，剥掉旧提示，避免「不满意」那句叠多层
+    const originalPrompt = originalRequestOf(finishedPrompt);
     try {
       window.electronAPI?.guardian?.dispatchFeedback?.({
-        type: 'redo', mode: isHubMode ? 'orchestrator' : 'direct', agentId: activeAgent?.id, prompt: finishedTurn.user, taskId: finishedTurn.taskId,
+        type: 'redo', mode: isHubMode && !finishedAssignment ? 'orchestrator' : 'direct',
+        agentId: finishedAssignment?.agent?.id || activeAgent?.id, prompt: originalPrompt, taskId: finishedTurn.taskId,
       });
     } catch { /* ignore */ }
-    executeAgent(t('debug.guardian.redoPrompt', { prompt: finishedTurn.user }));
+    const redo = t('debug.guardian.redoPrompt', { prompt: originalPrompt });
+    executeAgent(finishedAssignment ? finishedAssignment.token + ' ' + redo : redo);
   }
   const turnFooter = finishedTurn?.user ? (
     <div className="flex flex-wrap items-center gap-2 pl-1 text-[11px] text-zinc-400">
-      {finishedTurn.status === 'completed' && (isHubMode || execAgent?.id) &&
-        <button type="button" className="px-2 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700"
-          onClick={() => navigate('/loops', { state: { returnTab: 'debug',
-            createLoop: { target: isHubMode ? (hubRouteId || 'agent-router-default') : execAgent.id, prompt: finishedTurn.user } } })}>
-          {t('loops.createFromAgent')}
-        </button>}
       <span>{t('debug.guardian.unhappy')}</span>
       <button type="button" onClick={redoLastTurn}
         className="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-800">
@@ -3009,7 +3027,7 @@ export default function Debug() {
     if (!/timeout/i.test(String(errorText || ''))) return;
     if (agentSessionKey(selectedAgentRef.current) !== key) return;
     const sess = getStoreSession(key);
-    if (sess.executing || sess.timeoutContinuePending) return;
+    if (sess.assignedAgentId || sess.executing || sess.timeoutContinuePending) return;
     if ((sess.timeoutContinues || 0) >= 2) return;
     // 完成事件和轮询可能各触发一次，先占住，避免连开两轮
     const stamp = Date.now();
@@ -3062,12 +3080,17 @@ export default function Debug() {
     const snap = readStoreSnapshot(execKey);
     const closedSteps = closePendingToolSteps(snap.taskSteps || [], t('debug.agent.aborted'));
     const taskId = currentTask?.id || snap.currentTask?.id;
+    const multi = getStoreSession(execKey).assignedAgentId === 'multi-assignment';
+    if (multi && !taskId) {
+      patchStoreSession(execKey, { stopAssignment: true });
+      return;
+    }
     // 停止前记下 session，取消接口也会回传已解析的 id
     let cliSid = snap.cliSessionId || snap.taskResult?.cliSessionId || null;
 
     try {
       // 其他设备派来的那场：只停它这一轮，不动本机别的任务
-      if (snap.currentTask?.inbound && taskId) {
+      if ((snap.currentTask?.inbound || multi) && taskId) {
         const res = await window.electronAPI.agent.cancel(taskId);
         if (res?.cliSessionId) cliSid = res.cliSessionId;
       } else if (window.electronAPI.agent.cancelAllActive) {
@@ -3086,7 +3109,7 @@ export default function Debug() {
     }
 
     // 无论后端是否找到进程，都释放 UI 锁并闭合未完成工具，避免卡死
-    releaseAllExecutingSessions();
+    if (!multi) releaseAllExecutingSessions();
     const task = currentTask?.id
       ? { ...currentTask, status: 'cancelled' }
       : snap.currentTask?.id
@@ -3135,7 +3158,6 @@ export default function Debug() {
 
   /** 清空当前标签页对话，便于开启新任务（目录继承当前会话，类似 Cursor 同工程开新 chat） */
   function startNewAgentSession() {
-    setRestoredNotice(false);
     const execKey = agentSessionKey(selectedAgent);
     const keepDir = normalizeWorkingDir(
       getStoreSession(execKey).sessionWorkingDir || agentWorkingDir || loadAgentWorkingDir(),
@@ -3800,7 +3822,6 @@ export default function Debug() {
 
       </div>
 
-      {mode === 'agent' && restoredNotice && <div role="status" className="px-4 py-2 text-sm bg-blue-50 text-blue-900 dark:bg-blue-950 dark:text-blue-100 flex flex-wrap items-center gap-3">{t('reliability.restored')}<button type="button" className="underline" onClick={startNewAgentSession}>{t('reliability.newTask')}</button><button type="button" className="ml-auto" onClick={() => setRestoredNotice(false)} aria-label={t('gateway.common.close')}>×</button></div>}
       {agentsError && <div role="alert" className="px-4 py-2 text-sm text-amber-700 dark:text-amber-300">{t('reliability.partialFailure')}: {agentsError} <button className="underline" onClick={() => loadAgents({ force: true })}>{t('reliability.retry')}</button></div>}
       {/* ── 主体：Agent 模式下左侧智能体列表 + 右侧对话 ── */}
       <div className="tb-debug-body flex flex-nowrap flex-1 min-h-0 min-w-0">
@@ -4391,6 +4412,7 @@ export default function Debug() {
               <p className="text-xs text-red-500 dark:text-red-400">{attachError}</p>
             )}
 
+            {mention.panel}
             <div
               className="flex gap-2 items-end"
               onDragOver={e => {
@@ -4429,24 +4451,25 @@ export default function Debug() {
               <textarea
                 ref={agentTextareaRef}
                 value={agentPrompt}
-                onChange={e => setAgentPrompt(e.target.value)}
+                {...mention.events}
                 onPaste={handleComposerPaste}
                 onKeyDown={e => {
+                  if (mention.keyDown(e) || e.nativeEvent.isComposing) return;
                   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                     e.preventDefault();
-                    if (!taskCanStop && activeAgent && (agentPrompt.trim() || pendingImages.length > 0)) executeAgent();
+                    if (!taskCanStop && (activeAgent || mention.selected) && (agentPrompt.trim() || pendingImages.length > 0)) executeAgent();
                   }
                 }}
-                disabled={!activeAgent}
-                placeholder={
-                  !activeAgent
-                    ? t('debug.agent.needAgent')
-                    : (isHubMode
-                      ? t('debug.agent.hubPlaceholder', { name: mainAgent?.name || '' })
-                      : t('debug.agent.directPlaceholder', { name: selectedAgent.name })
-                        // 社区智能体：发之前就知道要花积分
-                        + (isCommunityPlaygroundAgent(selectedAgent) ? t('debug.agent.communityCostHint') : ''))
-                      + (SEND_KEY ? t('debug.sendKeyHint', { key: SEND_KEY }) : '')
+                disabled={!activeAgent && !allAgents.length}
+                // 智能体路由用完整提示：默认策略执行，也可 @ 指派；直连某个智能体不显示
+                placeholder={!activeAgent
+                  ? t('debug.agent.needAgent')
+                  : ((isHubMode
+                    ? mention.hint
+                    : t('debug.agent.directPlaceholder', { name: selectedAgent.name })
+                      // 社区智能体：发之前就知道要花积分
+                      + (isCommunityPlaygroundAgent(selectedAgent) ? t('debug.agent.communityCostHint') : ''))
+                    + (SEND_KEY ? t('debug.sendKeyHint', { key: SEND_KEY }) : ''))
                 }
                 rows={2}
                 style={{ resize: 'none', height: composerTextH, minHeight: COMPOSER_H_MIN }}
@@ -4467,7 +4490,7 @@ export default function Debug() {
                 <button
                   type="button"
                   onClick={() => executeAgent()}
-                  disabled={!activeAgent || (!agentPrompt.trim() && pendingImages.length === 0)}
+                  disabled={mention.selected?.invalid || (!activeAgent && !mention.selected) || (!(mention.selected?.body ?? agentPrompt).trim() && pendingImages.length === 0)}
                   className={`${primaryBtn} px-4 h-9`}
                 >
                   <span className="text-sm">{t('debug.agent.execute')}</span>

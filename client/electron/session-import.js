@@ -332,7 +332,9 @@ function emitRecord(localStats, src, rec, ctx, doc, dataSourceOverride = null) {
     first_token_ms:      timing.first_token_ms ?? null,
     ...recordExtras(src, model, inTok, outTok, cCreate, cRead),
   });
-  if (ok) ctx.seq++;   // 仅写入成功才推进 seq（与旧逻辑一致）
+  // Codex 等用 {seq} 合成 request_id。增量重扫时首条已在库里会被 IGNORE，
+  // 若只在写入成功时才推进 seq，后续回合会一直撞上 seq=0，用量和 Trace 明细都补不进去。
+  ctx.seq++;
   return ok;
 }
 

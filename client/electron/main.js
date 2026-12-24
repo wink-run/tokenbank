@@ -5745,8 +5745,17 @@ app.whenReady().then(() => {
       localStats.setImportState(MIG, 1, 0);
     }
   } catch (e) { console.error('[session-import] migrate unskip sdk-cli', e.message); }
+  // 一次性迁移：Codex 增量重扫时 seq 未推进，多回合会话只留下首条用量。清导入状态后按修好的 seq 补录。
+  try {
+    const MIG = '__migrate_codex_seq_rescan_v1__';
+    if (!localStats.getImportState(MIG)) {
+      localStats.resetImportState('%.codex%sessions%');
+      localStats.setImportState(MIG, 1, 0);
+    }
+  } catch (e) { console.error('[session-import] migrate codex seq', e.message); }
   // 延后到 didFinishLaunching 返回之后：同步扫 DSH zstd 会卡住启动，且曾在该通知栈上 SIGTRAP
-  setImmediate(runSessionImport);
+  // force：启动前若已扫过一轮，迁移清掉的 Codex import_state 也要立刻重扫，不能被 20s 节流跳过
+  setImmediate(() => { try { scheduleSessionTelemetry({ force: true }); } catch {} });
   setInterval(runSessionImport, 30_000);
 
   if (!isDev) setupAutoUpdater();

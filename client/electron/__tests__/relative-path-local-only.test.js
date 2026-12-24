@@ -39,12 +39,21 @@ test('社区 / 外部智能体不按本机目录解析相对路径', () => {
   assert.equal(S.conversationRanLocally({
     agent: { id: 'community:asst-1', type: 'community' },
     sessionKey: 'community:asst-1',
-    taskId: 'community-abc',
+    taskId: 'task_community_1',
   }), false);
   assert.equal(S.conversationRanLocally({
     agent: { id: 'external:bot', type: 'external' },
     sessionKey: 'external:bot',
     taskId: 'ext-1',
+  }), false);
+});
+
+test('其他设备上的智能体不按本机目录解析相对路径', () => {
+  assert.equal(S.conversationRanLocally({
+    agent: { id: 'claude-code@mine/49gateway', mesh: { device: { device_id: 'dev-b' } } },
+    sessionKey: 'claude-code@mine/49gateway',
+    taskId: 'task_mesh_1',
+    playDeviceId: '',
   }), false);
 });
 

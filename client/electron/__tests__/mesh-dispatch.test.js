@@ -304,6 +304,9 @@ test('拉回的图写进本机项目，正文里的临时路径换成这台电�
     });
     assert.equal(held, 'hold');
     assert.equal((await executor.getTaskStatus('mesh:dev-e:t9')).status, 'running');
+    executor._getDb().prepare(
+      'INSERT INTO agent_task_steps (id, task_id, step_number, step_type, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run('s-t9', 'mesh:dev-e:t9', 1, 'output', '图在 /tmp/tb-art/xueye_ink.png', Date.now());
     await executor._pullMeshOutputs('mesh:dev-e:t9');
     const row = await executor.getTaskStatus('mesh:dev-e:t9');
     const dest = path.join(project, 'assets', 'snow-poem', 'xueye_ink.png');
@@ -311,6 +314,7 @@ test('拉回的图写进本机项目，正文里的临时路径换成这台电�
     assert.equal(fs.readFileSync(dest, 'utf8'), 'png');
     assert.match(row.result.output, new RegExp(dest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.doesNotMatch(row.result.output, /\/tmp\/tb-art\/xueye_ink\.png/);
+    assert.match(String(row.steps.find((s) => s.id === 's-t9')?.content || ''), new RegExp(dest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   } finally {
     executor._pollMeshTask = pollerOrig;
     glue.pullFile = pullOrig;
@@ -328,6 +332,41 @@ test('今天的任务数：派到其他设备上跑的算回它自己，另记�
     assert.strictEqual(st.tasks, 2);
     assert.strictEqual(st.remote, 2);
     assert.strictEqual(executor.listTodayTasks('assistant:r1').length, 2, '任务列表里也有');
+  } finally {
+    executor._pollMeshTask = pollerOrig;
+  }
+}));
+
+test('手机同一会话再发一轮，接着上一轮派到那台设备的任务', t => withDb(async (db) => {
+  const mesh = require('../mesh/glue');
+  const pollerOrig = executor._pollMeshTask;
+  executor._pollMeshTask = () => {};
+  const seen = [];
+  t.mock.method(mesh, 'submitAgentTask', async (opts) => {
+    seen.push(opts.previousResponseId || null);
+    return { id: `mesh:dev-phone:t${seen.length}`, device: 'mac', target: 'claude-code' };
+  });
+  try {
+    const agentId = 'claude-code@mine/mac';
+    const phoneKey = 'ios:claude-code:s_keep';
+    // 第一轮：没有上一轮，开新会话
+    await executor._submitMeshTask(agentId, '写网页', { sessionKey: phoneKey });
+    db.prepare("UPDATE agent_tasks SET status = 'completed' WHERE id = ?").run('mesh:dev-phone:t1');
+    // 手机旧版只带会话号、不带 continueSession：同一段对话仍接着上一轮
+    await executor._submitMeshTask(agentId, '再写一首', { sessionKey: phoneKey });
+    db.prepare("UPDATE agent_tasks SET status = 'completed' WHERE id = ?").run('mesh:dev-phone:t2');
+    // 新开的一段对话：会话号不同，不能接到上一段
+    await executor._submitMeshTask(agentId, '另一段', { sessionKey: 'ios:claude-code:s_new' });
+    // 桌面游乐场会话号是智能体 id，没说接着聊就开新会话
+    await executor._submitMeshTask(agentId, '桌面新开', { sessionKey: agentId });
+    // 桌面说接着聊：按会话号找到上一轮
+    db.prepare("UPDATE agent_tasks SET status = 'completed' WHERE id LIKE 'mesh:dev-phone:%'").run();
+    executor.trackMeshTask('mesh:dev-phone:desk', {
+      agentId, device: 'mac', prompt: '桌面上轮', sessionKey: agentId,
+    });
+    db.prepare("UPDATE agent_tasks SET status = 'completed' WHERE id = ?").run('mesh:dev-phone:desk');
+    await executor._submitMeshTask(agentId, '桌面续聊', { sessionKey: agentId, continueSession: true });
+    assert.deepStrictEqual(seen, [null, 'mesh:dev-phone:t1', null, null, 'mesh:dev-phone:desk']);
   } finally {
     executor._pollMeshTask = pollerOrig;
   }

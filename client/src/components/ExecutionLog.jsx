@@ -13,6 +13,7 @@ import {
 } from '../../shared/stream-text-merge.js';
 import { MarkdownContent, StreamMarkdownContent, PathLink } from './RichMediaContent';
 import { RemoteArtifacts } from './ExecutionResult';
+import { leftoverArtifacts } from '../lib/inline-artifacts';
 import { useLang } from '../store/lang';
 import { usePinBottomScroll } from '../lib/use-pin-bottom-scroll';
 import { closePendingToolSteps, hasOpenToolCalls } from '../lib/debug-agent-store';
@@ -751,13 +752,14 @@ function TaskCompletionCard({ result, task }) {
           </button>
           {summaryOpen && (
             <div className="text-[14px] leading-normal max-h-96 overflow-y-auto rounded-lg tb-soft-field px-3 py-2 text-zinc-700 dark:text-zinc-300">
-              <MarkdownContent content={displaySummary} density="reading" />
+              <MarkdownContent content={displaySummary} density="reading" artifacts={result?.artifacts} />
             </div>
           )}
         </div>
       )}
 
-      <RemoteArtifacts artifacts={result?.artifacts} />
+      {/* 摘要收起时正文里的成品看不见，清单仍全部列出 */}
+      <RemoteArtifacts artifacts={summaryOpen ? leftoverArtifacts(displaySummary, result?.artifacts) : result?.artifacts} />
 
       {files.length > 0 && (
         <div className="space-y-1 mt-2">
@@ -1817,8 +1819,9 @@ export default function ExecutionLog({
                   content={normalizeDisplayText(item.content)}
                   live={isLive}
                   density="reading"
+                  artifacts={!isLive ? item.artifacts : undefined}
                 />
-                <RemoteArtifacts artifacts={item.artifacts} />
+                <RemoteArtifacts artifacts={leftoverArtifacts(normalizeDisplayText(item.content), item.artifacts)} />
                 {isLive && (
                   <span className="inline-block animate-pulse text-blue-500 dark:text-blue-400 ml-0.5">▊</span>
                 )}

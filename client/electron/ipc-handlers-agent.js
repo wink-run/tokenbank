@@ -110,6 +110,10 @@ function registerAgentHandlers() {
       const memoryRequest = (!event.remote || event.memoryOwner) && options.memory?.agent === agentId
         && options.memory.ids?.length ? options.memory : null;
       delete options.memory;
+      if (agentId === 'multi-assignment') {
+        const result = await require('./multi-assignment').start(agentExecutor, prompt, options);
+        return { success: true, ...result };
+      }
       // 游乐场「聚合入口」带着智能体路由来：和智能体接口用同一个解析（谁来派、编排模式、按路由的规则和名单）
       if (options.agentRouteId) {
         // 「/codex 修一下」「/codex@mini 修一下」：点名了就直接交给它，跳过主智能体的挑选。

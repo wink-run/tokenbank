@@ -12,6 +12,34 @@ function Spark({ className }) {
   );
 }
 
+/** 静默执行只写在记录里；对话页要把做过的事和补充说明一起显示出来 */
+function silentBubble(r) {
+  const extra = [r.detail, r.advice, r.resultNote, r.status === 'failed' ? r.lastError : '']
+    .map((s) => String(s || '').trim())
+    .filter((s, i, arr) => s && s !== r.title && arr.indexOf(s) === i);
+  let head;
+  if (r.status === 'undone') head = `这件事我撤掉了：${r.title}`;
+  else if (r.status === 'failed') head = `这件事没办成：${r.title}`;
+  else head = `我处理好了，你不用管：${r.title}`;
+  return {
+    id: `silent-${r.id}`,
+    from: 'guardian',
+    at: r.undoneAt || r.appliedAt || r.lastAt || r.at || 0,
+    text: extra.length ? `${head}\n${extra.join('\n')}` : head,
+    silent: true,
+  };
+}
+
+/** 对话消息和静默执行记录按时间排在一起；旧的简报与记录重复，不再单独显示 */
+function chatTimeline(messages, records) {
+  const silent = (records || [])
+    .filter((r) => r && r.id && r.title && ['done', 'failed', 'undone'].includes(r.status))
+    .slice(0, 30)
+    .map(silentBubble);
+  return [...(messages || []).filter((m) => !m.brief), ...silent]
+    .sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
+}
+
 /**
  * 智能管家对话页：像管家一样说话，不是表单。
  * 智能管家主动说的话、简报、用户的话都在一条对话里；只有最后一条智能管家消息下面有快捷回复（可不用，直接打字）。
@@ -22,6 +50,7 @@ export default function GuardianChat() {
   const navigate = useNavigate();
   const api = typeof window !== 'undefined' ? window.electronAPI?.guardian : null;
   const [messages, setMessages] = useState([]);
+  const [records, setRecords] = useState([]);
   const [runtime, setRuntime] = useState(null);
   const [text, setText] = useState('');
   const [quote, setQuote] = useState(null);
@@ -47,16 +76,26 @@ export default function GuardianChat() {
     if (r.runtime) setRuntime(r.runtime);
   }, []);
 
+  const loadRecords = useCallback(async () => {
+    if (!api?.listRecords) return;
+    try {
+      const r = await api.listRecords({ limit: 80 });
+      if (Array.isArray(r?.records)) setRecords(r.records);
+    } catch { /* 保持上一次 */ }
+  }, [api]);
+
   const refresh = useCallback(async () => {
     if (!api?.convoList) return;
     try { apply(await api.convoList()); } catch { /* 保持上一次 */ }
-  }, [api, apply]);
+    await loadRecords();
+  }, [api, apply, loadRecords]);
 
   // 打开：问候 / 简报，并把消息标成已读（侧边栏的未读标记随之清掉）
   useEffect(() => {
     if (!api?.convoOpen) return;
     api.convoOpen().then((r) => {
       apply(r);
+      loadRecords();
       if (pendingAutoSend.current) {
         const v = pendingAutoSend.current;
         pendingAutoSend.current = '';
@@ -64,14 +103,15 @@ export default function GuardianChat() {
       }
       try { window.dispatchEvent(new Event('tb-guardian-changed')); } catch { /* ignore */ }
     }).catch(() => {});
-  }, [api, apply]);
+  }, [api, apply, loadRecords]);
 
   // 有回答在路上时跟得紧一点，正文才能一段段长出来；平时慢一点看有没有新推送
   const waiting = messages.some(m => m.pending);
   useDisplayPolling(refresh, waiting ? 1000 : 15000);
 
-  const lastLen = messages.length ? String(messages[messages.length - 1]?.text || '').length : 0;
-  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [messages.length, waiting, lastLen]);
+  const timeline = chatTimeline(messages, records);
+  const lastLen = timeline.length ? String(timeline[timeline.length - 1]?.text || '').length : 0;
+  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [timeline.length, waiting, lastLen]);
 
   if (!api?.convoOpen) return null;
 
@@ -109,9 +149,10 @@ export default function GuardianChat() {
   };
 
   // 你还没回答的问题都留着它的选择（可能被后来的消息压到上面）；你说过话之后，更早的就不再显示
-  const last = messages[messages.length - 1];
+  const spoken = messages.filter((m) => !m.brief);
+  const last = spoken[spoken.length - 1];
   let lastUserIdx = -1;
-  messages.forEach((m, i) => { if (m.from === 'user') lastUserIdx = i; });
+  timeline.forEach((m, i) => { if (m.from === 'user') lastUserIdx = i; });
   const cur = runtime && (runtime.runtimes || []).find(r => r.id === runtime.runtime);
 
   return (
@@ -125,7 +166,7 @@ export default function GuardianChat() {
       </header>
 
       <div className="flex-1 min-h-0 overflow-y-auto space-y-5 pb-4" role="log" aria-live="polite">
-        {messages.map((m, idx) => (m.from === 'user' ? (
+        {timeline.map((m, idx) => (m.from === 'user' ? (
           <div key={m.id} className="flex justify-end">
             <div className="max-w-[78%] rounded-2xl bg-blue-600 text-white px-4 py-2 text-[15px] leading-relaxed whitespace-pre-wrap">
               {m.quote && <p className="mb-1 border-l-2 border-white/60 pl-2 text-xs leading-snug text-white/80">{m.quote}</p>}
@@ -158,7 +199,7 @@ export default function GuardianChat() {
                   {m.text && <button type="button" onClick={() => cite(m.text)} className="text-xs text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400">{t('guardian.chat.quote')}</button>}
                 </div>
               )}
-              {!m.answered && (m.replies || []).length > 0 && (m === last || idx > lastUserIdx) && (
+              {!m.silent && !m.answered && (m.replies || []).length > 0 && (m.id === last?.id || idx > lastUserIdx) && (
                 <div className="flex flex-wrap gap-2 pt-0.5">
                   {m.replies.map((r, i) => (
                     <button key={i} type="button" disabled={sending} onClick={() => pick(m, i)}

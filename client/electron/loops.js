@@ -422,8 +422,10 @@ class LoopService {
     } finally { this.launching.delete(runId); }
   }
   finish(id, status, summary, error) {
+    let run = null;
+    let changed = false;
     this.db.transaction(() => {
-      const run = this.db.prepare('SELECT * FROM loop_runs WHERE id=?').get(id);
+      run = this.db.prepare('SELECT * FROM loop_runs WHERE id=?').get(id);
       if (!run || TERMINAL.has(run.status)) return;
       this.db.prepare('UPDATE loop_runs SET status=?,summary=?,error=?,finished_at=?,waiting=NULL,waiting_since=NULL WHERE id=?').run(status, text(summary,12000), text(error,3000), this.now(), id);
       if (status === 'completed') this.db.prepare('UPDATE loops SET needs_attention=0 WHERE id=?').run(run.loop_id);
@@ -431,7 +433,76 @@ class LoopService {
         // 异常后暂停，避免持续重复失败/扣费；用户检查后恢复。
         this.db.prepare('UPDATE loops SET needs_attention=1,enabled=0,next_run=NULL WHERE id=?').run(run.loop_id);
       }
+      changed = true;
     }).immediate();
+    if (changed && status === 'failed') this.reportLoopFailure(run, error);
+  }
+  // 例程失败后暂停，对话里要说清楚，用户才知道这次没跑成
+  reportLoopFailure(run, error) {
+    if (!run || String(run.loop_id || '').startsWith('builtin:memory:')) return;
+    try {
+      const loop = this.db.prepare('SELECT name FROM loops WHERE id=?').get(run.loop_id);
+      require('./guardian').record({
+        category: 'gateway', kind: 'loop-failed', status: 'failed',
+        title: `例程「${loop?.name || '未命名'}」失败了，已暂停`,
+        detail: String(error || '').slice(0, 300),
+        advice: '检查后在例程页恢复。',
+        signature: `loop-fail|${run.loop_id}`,
+        meta: { loopId: run.loop_id, runId: run.id },
+      });
+    } catch (e) { console.warn('[loops]', e.message); }
+  }
+  // 把新增、更新的记忆原文列出来，对话里能看到具体改了哪些
+  memoryDetail(addedItems, updatedItems) {
+    const lines = [];
+    const cap = 20;
+    if (addedItems.length) {
+      lines.push('新增：');
+      for (const item of addedItems.slice(0, cap)) lines.push(String(item.content || '').trim());
+      if (addedItems.length > cap) lines.push(`还有 ${addedItems.length - cap} 条`);
+    }
+    if (updatedItems.length) {
+      lines.push('更新：');
+      for (const item of updatedItems.slice(0, cap)) {
+        const before = String(item.before || '').trim();
+        const content = String(item.content || '').trim();
+        lines.push(before && before !== content ? `${before} → ${content}` : content);
+      }
+      if (updatedItems.length > cap) lines.push(`还有 ${updatedItems.length - cap} 条`);
+    }
+    return lines.filter(Boolean).join('\n').slice(0, 2000);
+  }
+  // 记忆整理做完要留下结果：新增、更新、没变化或失败，用户才知道有没有生效
+  reportMemory(job, automatic) {
+    try {
+      const result = job?.result || {};
+      if (job?.status === 'failed' || job?.status === 'cancelled') {
+        require('./guardian').record({
+          category: 'assets', kind: 'memory-organize', status: 'failed',
+          title: '记忆整理失败',
+          detail: String(job.error || '').slice(0, 300),
+          signature: 'memory-organize',
+        });
+        return;
+      }
+      const addedItems = Array.isArray(result.addedItems) ? result.addedItems : [];
+      const updatedItems = Array.isArray(result.updatedItems) ? result.updatedItems : [];
+      const added = addedItems.length || Number(result.added) || 0;
+      const updated = updatedItems.length || Number(result.updated) || 0;
+      // 自动整理且没有任何变化时不刷屏；手动整理无论有没有变化都说一声
+      if (automatic && !added && !updated && !result.failed && !result.fallback) return;
+      const bits = [];
+      if (added) bits.push(`新增 ${added} 条`);
+      if (updated) bits.push(`更新 ${updated} 条`);
+      if (!bits.length) bits.push(result.reviewed ? `检查了 ${result.reviewed} 条消息，记忆无需更新` : '没有发现新记忆');
+      if (result.fallback) bits.push('管家暂时不可用，已用本机规则整理');
+      if (result.failed) bits.push('部分会话未能读取');
+      require('./guardian').record({
+        category: 'assets', kind: 'memory-organize', status: result.failed ? 'failed' : 'done',
+        title: `整理了记忆：${bits.join('，')}`,
+        detail: this.memoryDetail(addedItems, updatedItems),
+      });
+    } catch (e) { console.warn('[memory]', e.message); }
   }
   wait(run, reason, message) {
     // 保留同一例程的互斥锁，持续失联一分钟后不再占用其他例程的执行名额。
@@ -523,6 +594,7 @@ class LoopService {
     if (!result.changes) return history.historyStatus(owner);
     return history.startHistory(this.db,owner,snapshots,currentOwner, job => {
       this.finish(id,job.result?.failed ? 'failed' : job.status,JSON.stringify(job.result || {}),job.error || (job.result?.failed ? '部分会话未能读取' : ''));
+      this.reportMemory(job, automatic);
     }, require('./guardian/memory'));
   }
   async tick() {

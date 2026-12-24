@@ -65,6 +65,38 @@ test('trace: 流式产出 user/tool/tool_result 步骤，并按 mtime+size 缓�
   } finally { restoreHome(); }
 });
 
+test('parseCodexRolloutFile: 新版 response_item 用户话也能当上下文', () => {
+  const { parseCodexRolloutFile } = require('../session-trace/codex-rollout');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-'));
+  const file = path.join(dir, 'rollout-x.jsonl');
+  fs.writeFileSync(file, [
+    JSON.stringify({ type: 'session_meta', payload: { cwd: '/tmp/proj' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>cwd</environment_context>' }] } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '帮我看用量' }] } }),
+    JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 } } } }),
+  ].join('\n'));
+  const p = parseCodexRolloutFile(file, {});
+  assert.equal(p.context, '帮我看用量');
+});
+
+test('trace: 新版 custom_tool_call 也能列出工具步骤', () => {
+  const { trace } = require('../session-trace/codex-rollout');
+  const sessDir = withTempHome();
+  try {
+    writeRollout(sessDir, [
+      { type: 'session_meta', payload: { cwd: '/tmp/proj' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '改文件' }] } },
+      { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch' } },
+      { type: 'response_item', payload: { type: 'custom_tool_call_output', output: 'ok' } },
+      { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '已改好' }] } },
+    ]);
+    const r = trace(SID);
+    assert.equal(r.error, undefined);
+    assert.deepEqual(r.steps.map(s => s.kind), ['user', 'tool', 'tool_result', 'assistant']);
+    assert.equal(r.steps[1].tool, 'apply_patch');
+  } finally { restoreHome(); }
+});
+
 test('trace: 超过 MAX_TRACE_STEPS 时截断并置 truncated', () => {
   const { trace, MAX_TRACE_STEPS } = require('../session-trace/codex-rollout');
   const sessDir = withTempHome();

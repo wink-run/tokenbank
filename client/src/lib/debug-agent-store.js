@@ -758,13 +758,15 @@ export function archiveCompletedTurn(sessionKey, turn) {
       || String(mergedResult?.summary || mergedResult?.output || '').length
         > String(prev.result?.summary || prev.result?.output || '').length
       || (mergedSteps.length > (prev.steps || []).length);
+    // 先归档时还没有成品，后到的 artifacts 仍要补上，否则远程文件点不开
+    const artsArrived = !!(turn.result?.artifacts?.length && !prev.result?.artifacts?.length);
     // 即使「不够更富」也要用闭合后的步骤回写，消掉历史里的「未完成」
-    if (!richer && !hasOpenToolCalls(prev.steps || [])) return;
+    if (!richer && !artsArrived && !hasOpenToolCalls(prev.steps || [])) return;
     turns[existingIdx] = {
       ...prev,
       steps: richer ? mergedSteps : prevSteps,
       delegations: { ...(prev.delegations || {}), ...(turn.delegations || {}) },
-      result: richer ? mergedResult : (prev.result || mergedResult),
+      result: (richer || artsArrived) ? mergedResult : (prev.result || mergedResult),
       status: turn.status || prev.status,
       timestamp: turn.timestamp || prev.timestamp,
       sentAt: prev.sentAt || turn.sentAt || null,
@@ -806,6 +808,28 @@ export function displayPromptOf(prompt) {
   const at = s.lastIndexOf('\n\nUser: ');
   if (at < 0) return s;
   return s.slice(at + '\n\nUser: '.length).replace(/\n\nAssistant:\s*$/, '').trim() || s;
+}
+
+// 与 locales 里 debug.guardian.redoPrompt 的前缀保持一致（中英文）
+const REDO_PREFIXES = [
+  '上一次的结果不满意，请重新做一遍（对照我的原始要求逐条检查，别遗漏）：',
+  "The last result wasn't right. Please do it again, checking every point of my original request:",
+];
+
+/** 重做提示只包一层：上一轮已经是重做时，取出里面的原始要求 */
+export function originalRequestOf(prompt) {
+  let s = String(prompt || '').trim();
+  let again = true;
+  while (again) {
+    again = false;
+    for (const prefix of REDO_PREFIXES) {
+      if (s.startsWith(prefix)) {
+        s = s.slice(prefix.length).trim();
+        again = true;
+      }
+    }
+  }
+  return s;
 }
 
 export function normalizeWorkingDir(dir) {
@@ -855,6 +879,8 @@ export function conversationRanLocally({ agent, sessionKey, taskId, playDeviceId
   const id = String(agent?.id || sessionKey || '');
   if (agent?.type === 'community' || agent?.community === true || id.startsWith('community:')) return false;
   if (agent?.type === 'external' || id.startsWith('external:')) return false;
+  // 选中的是其他设备上的同一智能体：相对路径属于那台机器
+  if (id.includes('@mine/') || id.startsWith('mine:') || agent?.mesh) return false;
   const tid = String(taskId || '');
   // mesh 任务：mesh:<device>:<id>；社区任务：community-...
   if (tid.startsWith('mesh:') || tid.startsWith('community-')) return false;

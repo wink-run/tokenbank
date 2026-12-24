@@ -932,8 +932,6 @@ export default function TokenDashboard() {
       </div>
       )}
 
-      {user && <button type="button" className={accountPill}
-        onClick={() => navigate('/gateway', { state: { focus: 'devices' } })}>{t('runtime.chain')} ›</button>}
       <section id="settings" className="scroll-mt-3">
         <Config embedded />
       </section>

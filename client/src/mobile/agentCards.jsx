@@ -44,19 +44,41 @@ function avatarColor(label) {
 function brandKey(agent, name) {
   const rt = appRuntime(agent);
   if (rt && resolveBrandIcon(rt)) return rt;
-  // 通用智能体就是本机装的应用：按运行时和名字认品牌；专业智能体是用户起的名字，不去猜
-  if (agent?.kind === 'general') {
-    const hay = `${agent.runtime || ''} ${name || ''}`.trim();
+  // 通用智能体、外部智能体按 id 和名字认品牌；专业智能体是用户起的名字，不去猜
+  if (agent?.kind === 'general' || agent?.kind === 'external') {
+    const hay = `${agent.id || ''} ${agent.runtime || ''} ${name || ''}`.trim();
     if (hay && resolveBrandIcon(hay)) return hay;
   }
   return '';
+}
+
+function isRouteAgent(agent) {
+  return agent?.kind === 'route' || String(agent?.id || '').startsWith('route:');
+}
+
+/** 和网关「路由」列表同一套分派图标：一分为三 */
+function RouteMark({ size = 24 }) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"
+      width={size} height={size} className="text-violet-500" aria-hidden>
+      <circle cx="5" cy="12" r="2" /><circle cx="19" cy="5" r="2" /><circle cx="19" cy="12" r="2" /><circle cx="19" cy="19" r="2" />
+      <path d="M7 12h10M7 11l10-5M7 13l10 5" />
+    </svg>
+  );
 }
 
 /** online 传 true / false 时在头像右下角标在线（绿点）或离线（灰点）；不传不标 */
 export function AgentAvatar({ agent, name, size = 44, online }) {
   const key = brandKey(agent, name);
   const label = String(name || '?').trim() || '?';
-  const face = key ? (
+  const face = isRouteAgent(agent) ? (
+    <div
+      style={{ width: size, height: size }}
+      className="shrink-0 rounded-xl flex items-center justify-center bg-white ring-1 ring-inset ring-black/5 dark:ring-white/10"
+    >
+      <RouteMark size={Math.round(size * 0.55)} />
+    </div>
+  ) : key ? (
     <div style={{ width: size, height: size }} className="shrink-0">
       <ServiceIcon id={key} name={name} boxClass="w-full h-full" imgClass="w-6 h-6" className="!rounded-xl ring-1 ring-inset ring-black/5 dark:ring-white/10 !bg-white" />
     </div>

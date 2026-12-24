@@ -94,6 +94,12 @@ test('手机 App 连过来发的：也按会话归成一场，标「手机」，
   const wrapped = 'Conversation so far:\nUser: hi\n\nAssistant: 你好\n\nUser: 写首诗\n\nAssistant:';
   assert.strictEqual(I.displayPromptOf(wrapped), '写首诗');
   assert.strictEqual(I.displayPromptOf('hi'), 'hi');
+  // 多次重做：剥掉叠上去的提示，只留原始要求
+  const once = '上一次的结果不满意，请重新做一遍（对照我的原始要求逐条检查，别遗漏）：\n\n生产一首诗，markdown文件';
+  const twice = `上一次的结果不满意，请重新做一遍（对照我的原始要求逐条检查，别遗漏）：\n\n${once}`;
+  assert.strictEqual(S.originalRequestOf(once), '生产一首诗，markdown文件');
+  assert.strictEqual(S.originalRequestOf(twice), '生产一首诗，markdown文件');
+  assert.strictEqual(S.originalRequestOf('生产一首诗，markdown文件'), '生产一首诗，markdown文件');
 
   const tasks = [
     { id: 'p2', prompt: wrapped, status: 'completed', created_at: 20, context: { sessionKey: 'ios:claude-code:s_1', mode: 'direct' } },

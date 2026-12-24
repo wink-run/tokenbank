@@ -220,8 +220,11 @@ test("history job survives detached UI, reports progress, coalesces starts and p
 
 test('built-in loop shares lock, deduplicates via guardian, respects cadence and opt-out',async t=>{
   require('../../cli/ipc-bridge').installElectronStub();
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'tb-memory-loop-'));
+  const prevHome=process.env.HOME, prevProfile=process.env.USERPROFILE;
+  process.env.HOME=home; process.env.USERPROFILE=home;
   const db = new Database(':memory:');
-  t.after(()=>db.close());
+  t.after(()=>{db.close();fs.rmSync(home,{recursive:true,force:true});process.env.HOME=prevHome;process.env.USERPROFILE=prevProfile;});
   db.exec("CREATE TABLE agent_tasks(id TEXT,agent_id TEXT,prompt TEXT,context TEXT,status TEXT,created_at INTEGER,result TEXT);CREATE TABLE session_meta(agent_id TEXT,session_id TEXT,archived INTEGER)");
   let now = Date.now(), calls = 0;
   const owner = 'loop-owner';
@@ -251,6 +254,10 @@ test('built-in loop shares lock, deduplicates via guardian, respects cadence and
   assert.equal(request.messages.length,3);
   assert.ok(!JSON.stringify(request).includes(__dirname));
   assert.deepEqual(api('list').map(r=>r.content).sort(),['本项目先说结论','默认先说结论'].sort());
+  const organized = require('../guardian').listRecords().find(r=>r.kind==='memory-organize');
+  assert.match(organized?.title||'',/整理了记忆：新增 2 条/);
+  assert.match(organized?.detail||'',/本项目先说结论/);
+  assert.match(organized?.detail||'',/默认先说结论/);
   assert.equal(run(),undefined);
   now+=3600000;
   assert.equal(run().status,'running');

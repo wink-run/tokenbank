@@ -26,7 +26,7 @@ function memoryDb() {
   return db;
 }
 
-async function runOnce({ delivery, confined = false, link, outcome = 'ok' } = {}) {
+async function runOnce({ delivery, confined = false, link, outcome = 'ok', taskOrigin } = {}) {
   const db = memoryDb();
   const work = fs.mkdtempSync(path.join(HOME, 'ws-'));
   const paintDir = fs.mkdtempSync(path.join('/tmp', 'tb-paint-'));
@@ -69,6 +69,7 @@ async function runOnce({ delivery, confined = false, link, outcome = 'ok' } = {}
         workingDir: work,
         ...(delivery ? { delivery } : {}),
         ...(confined ? { clientId: 'contribute' } : {}),
+        ...(taskOrigin ? { taskOrigin } : {}),
       });
     } catch (e) {
       if (outcome !== 'fail') throw e;
@@ -99,12 +100,15 @@ test('phone / web caller: the /tmp image is copied out and the reply points at i
   assert.ok(!/\/tmp\/tb-paint-/.test(result.summary));
 });
 
-test('desktop window caller: no hint, nothing collected', async () => {
-  const { result, seen } = await runOnce({});
-  assert.doesNotMatch(seen.prompt, /TB_OUTPUT_DIR/);
-  assert.equal(seen.outputDir, '');
-  assert.equal(result.artifacts, undefined);
-  assert.match(result.summary, /\/tmp\/tb-paint-/);
+test('desktop window caller: collects the file and keeps a local path', async () => {
+  const { result, seen } = await runOnce({ taskOrigin: 'manual' });
+  assert.match(seen.prompt, /TB_OUTPUT_DIR/);
+  assert.ok(seen.outputDir);
+  assert.equal(result.artifacts.length, 1);
+  assert.equal(result.artifacts[0].name, 'painting.png');
+  assert.ok(result.artifacts[0].path.startsWith(path.join(HOME, '.tokenbank', 'outputs')));
+  assert.equal(result.artifacts[0].url, undefined);
+  assert.ok(result.summary.includes(result.artifacts[0].path));
 });
 
 test('API caller on another machine: artifacts carry a cloud link and the reply uses it', async () => {
@@ -144,8 +148,9 @@ test('timed-out (stopped) task: files written so far are delivered', async () =>
   assert.equal(result.deliveryDone, true);
 });
 
-test('desktop window caller: failure stores nothing extra', async () => {
-  const { row, result } = await runOnce({ outcome: 'fail' });
+test('desktop window caller: failure still keeps files written before the error', async () => {
+  const { row, result } = await runOnce({ outcome: 'fail', taskOrigin: 'manual' });
   assert.equal(row.status, 'failed');
-  assert.deepEqual(result, {});
+  assert.equal(result.artifacts.length, 1);
+  assert.ok(fs.existsSync(result.artifacts[0].path));
 });

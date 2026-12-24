@@ -1,3 +1,4 @@
+import { useAgentMention } from '../components/AgentMention';
 // iOS App 的对话页。对话和任务都在 chatStore 里：这一页只负责显示和输入，
 // 离开这一页任务照样跑，回来接着看。
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -8,11 +9,14 @@ import { useAuth } from '../store/index';
 import { getPublicCommunityAgent } from '../api/client';
 import { StreamMarkdownContent, ZoomImage, LinkifiedText } from '../components/RichMediaContent';
 import { TaskArtifacts } from '../components/ExecutionResult';
+import LocalFilePreviewHost from '../components/LocalFilePreview';
+import { leftoverArtifacts } from '../lib/inline-artifacts';
 import { quoteSnippet } from '../lib/chat-quote';
 import { parseAgent, AgentAvatar, agentMeta, agentDesc } from './agentCards';
 import {
   useConv, isRunning, setOpenConv, setDraft, newChat, stopChat, useHistory, openHistory, deleteHistory,
   sendMessage, regenerate, editFailed, shareConv, syncShare, listShares, openShare, fetchShare,
+  fillRouteExecutors, formatExecutorNames, formatExecutorDevices,
 } from './chatStore';
 
 // 和网页同样的数量：图片 3 张，其他文件 4 个、每个 8MB。
@@ -152,18 +156,27 @@ function QuoteLine({ text, className = '' }) {
   return <div className={`border-l-2 border-zinc-300 dark:border-zinc-600 pl-2 text-[12px] leading-[17px] text-zinc-500 dark:text-zinc-400 line-clamp-2 break-words ${className}`}>{text}</div>;
 }
 
-function Reply({ m, isLast, running, now, onRegenerate, onEdit, onSignIn, onQuote }) {
+function Reply({ m, isLast, running, now, routeChat, agents, onRegenerate, onEdit, onSignIn, onQuote }) {
   const { t } = useLang();
   const [copied, setCopied] = useState(false);
   const elapsed = (m.endedAt || now) - (m.startedAt || now);
-  const meta = [msgTime(t, m.startedAt), m.device, m.startedAt ? formatDuration(t, elapsed) : '', m.credits > 0 ? t('mobile.chat.credits', { n: m.credits }) : m.credits === 0 ? t('mobile.chat.creditsFree') : ''].filter(Boolean).join(' · ');
+  // 路由这一轮：名称在气泡外侧左上角，设备仍放底部，和直连对话同一位置
+  const routed = !!(m.routeTurn || routeChat);
+  const names = routed ? formatExecutorNames(m.executors, agents) : '';
+  const device = routed ? (formatExecutorDevices(m.executors, agents) || m.device || '') : (m.device || '');
+  const duration = m.startedAt ? formatDuration(t, elapsed) : '';
+  const credits = m.credits > 0 ? t('mobile.chat.credits', { n: m.credits }) : m.credits === 0 ? t('mobile.chat.creditsFree') : '';
+  const meta = [msgTime(t, m.startedAt), device, duration, credits].filter(Boolean).join(' · ');
   const showActions = !m.pending && !!m.content;
+  const leftover = !m.pending ? leftoverArtifacts(m.content, m.artifacts) : [];
   return (
     <div className="self-start max-w-[92%] min-w-[40%]">
+      {/* 路由回复：实际执行的智能体名称放在气泡外侧左上角 */}
+      {names && <div className="px-1 mb-0.5 text-[11px] text-zinc-500 dark:text-zinc-400 truncate">{names}</div>}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 px-3 py-2 text-[15px] text-zinc-800 dark:text-zinc-100">
         <ToolSteps tools={m.tools} pending={m.pending} />
         {m.content
-          ? <StreamMarkdownContent content={m.content} live={!!m.pending} density="reading" className="text-[15px]" />
+          ? <StreamMarkdownContent content={m.content} live={!!m.pending} density="reading" className="text-[15px]" artifacts={!m.pending ? m.artifacts : undefined} />
           : m.pending && (
             <>
               <div className="flex items-center gap-2 text-[14px] text-zinc-400">
@@ -177,7 +190,7 @@ function Reply({ m, isLast, running, now, onRegenerate, onEdit, onSignIn, onQuot
               )}
             </>
           )}
-        {!m.pending && m.artifacts?.length > 0 && <TaskArtifacts artifacts={m.artifacts} />}
+        {leftover.length > 0 && <TaskArtifacts artifacts={leftover} />}
         {m.pending && m.note && (
           <div className="mt-1 text-[12px] text-amber-600">{t(`mobile.chat.note.${m.note}`)}</div>
         )}
@@ -185,7 +198,7 @@ function Reply({ m, isLast, running, now, onRegenerate, onEdit, onSignIn, onQuot
         {m.error && <ErrorBox m={m} isLast={isLast} onRetry={onRegenerate} onEdit={onEdit} onSignIn={onSignIn} />}
       </div>
       <div className="mt-1 px-1 flex items-center gap-3 text-[12px] text-zinc-400">
-        {meta && <span className="truncate">{m.pending ? t('mobile.chat.elapsed', { t: formatDuration(t, elapsed) }) + (m.device ? ` · ${m.device}` : '') : meta}</span>}
+        {meta && <span className="truncate">{m.pending ? t('mobile.chat.elapsed', { t: formatDuration(t, elapsed) }) + (device ? ` · ${device}` : '') : meta}</span>}
         <span className="flex-1" />
         {showActions && (
           <button type="button" className="text-zinc-500 dark:text-zinc-400 py-1"
@@ -267,7 +280,7 @@ function HistoryList({ chatKey, agentId, shares, onPick }) {
   );
 }
 
-export default function AgentChat() {
+export default function AgentChat({ agents = [] }) {
   const { t } = useLang();
   const navigate = useNavigate();
   const location = useLocation();
@@ -349,6 +362,14 @@ export default function AgentChat() {
 
   const { name, owner } = parseAgent(agent || conv?.agent || { id });
   const own = !!agent?.playground;
+  // 路由对话的 id 是 route:…；从历史恢复时 kind 可能还没带上
+  const routeChat = agent?.kind === 'route' || String(id || '').startsWith('route:');
+  // 路由对话：已完成的回复补上实际执行的智能体和设备
+  useEffect(() => {
+    if (!routeChat || !agents.length) return;
+    fillRouteExecutors(key, agents);
+  }, [routeChat, key, agents]);
+  const mention = useAgentMention(agents, inputRef, input, setInput, own);
   // 同一个智能体装在几台设备上：默认在线的那台（列表里本机排第一），可以在导航栏里换
   const variants = agent?.variants?.length > 1 ? agent.variants : null;
   const [deviceId, setDeviceId] = useState(() => {
@@ -369,6 +390,7 @@ export default function AgentChat() {
     author: conv?.shareId ? me : '',
     imageOnlyText: t('mobile.chat.imageOnly'),
     fileOnlyText: t('mobile.chat.fileOnly'),
+    agents,
   };
   const signIn = () => navigate('/login', { state: { from: location.pathname } });
   const foreign = conv?.foreignTurn || null;
@@ -432,7 +454,9 @@ export default function AgentChat() {
     const text = input.trim();
     if ((!text && !atts.length) || running || guestUsed || !agent || foreign) return;
     pinned.current = true;
-    if (sendMessage(key, target, text, { ...ctx, attachments: atts, quote })) {
+    if (mention.selected?.invalid) return;
+    const assignment = mention.selected?.agent;
+    if (sendMessage(key, target, mention.selected?.body ?? text, { ...ctx, assignment, token: mention.selected?.token, attachments: atts, quote })) {
       setInput(''); setQuote(''); setAtts([]); setAttErr(''); haptic('tap');
     }
   }
@@ -541,14 +565,18 @@ export default function AgentChat() {
               {/* 起手示例：点了填进输入框，改一改再发（与网页端一致） */}
               {!guestUsed && !foreign && (
                 <div className="mt-2 w-full grid grid-cols-2 gap-2 text-left">
-                  {[1, 2, 3, 4].map((n) => (
+                  {[1, 2, 3, 4].map((n) => {
+                    // 路由用分派案例，其他智能体仍用通用起手示例
+                    const sug = routeChat ? `mobile.chat.routeSug${n}` : `mobile.chat.sug${n}`;
+                    return (
                     <button key={n} type="button"
-                      onClick={() => { setInput(t(`mobile.chat.sug${n}.d`)); inputRef.current?.focus(); }}
+                      onClick={() => { setInput(t(`${sug}.d`)); inputRef.current?.focus(); }}
                       className="tb-press rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 px-3 py-2.5">
-                      <div className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">{t(`mobile.chat.sug${n}.t`)}</div>
-                      <div className="mt-0.5 text-[12px] leading-[16px] text-zinc-500 dark:text-zinc-400 line-clamp-2">{t(`mobile.chat.sug${n}.d`)}</div>
+                      <div className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">{t(`${sug}.t`)}</div>
+                      <div className="mt-0.5 text-[12px] leading-[16px] text-zinc-500 dark:text-zinc-400 line-clamp-2">{t(`${sug}.d`)}</div>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -575,7 +603,7 @@ export default function AgentChat() {
                 {m.at ? <div className="px-1 text-[11px] text-zinc-400">{msgTime(t, m.at)}</div> : null}
               </div>
             ) : (
-              <Reply key={m.id} m={m} isLast={i === lastIdx} running={running} now={now}
+              <Reply key={m.id} m={m} isLast={i === lastIdx} running={running} now={now} routeChat={routeChat} agents={agents}
                 onRegenerate={() => regenerate(key, target || conv?.agent, ctx)}
                 onEdit={() => { const back = editFailed(key); if (back) { setInput(back.text); setQuote(back.quote); inputRef.current?.focus(); } }}
                 onQuote={() => { const q = quoteSnippet(m.content); if (q) { setQuote(q); inputRef.current?.focus(); } }}
@@ -632,6 +660,7 @@ export default function AgentChat() {
                 className="shrink-0 w-6 h-6 -mt-0.5 rounded-full text-zinc-400 text-[16px] leading-6 text-center">×</button>
             </div>
           )}
+          {mention.panel}
           <div className="flex items-end gap-2 pb-2">
             <input ref={fileRef} type="file" multiple className="hidden"
               onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
@@ -644,8 +673,10 @@ export default function AgentChat() {
               ref={inputRef}
               rows={1}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder={t('mobile.detail.placeholder')}
+              {...mention.events}
+              onKeyDown={mention.keyDown}
+              // 智能体路由：默认策略执行，也可 @ 指派；直连某个智能体不显示这句
+              placeholder={routeChat ? mention.hint : t('mobile.detail.placeholder')}
               className="flex-1 resize-none rounded-2xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-900 px-3 py-2 text-[16px] leading-[22px] text-zinc-900 dark:text-zinc-100 outline-none"
             />
             {running ? (
@@ -654,7 +685,7 @@ export default function AgentChat() {
                 <span className="w-3.5 h-3.5 rounded-sm bg-white dark:bg-zinc-900" />
               </button>
             ) : (
-              <button type="button" onClick={send} disabled={(!input.trim() && !atts.length) || !!foreign} aria-label={t('mobile.detail.send')}
+              <button type="button" onClick={send} disabled={mention.selected?.invalid || (!(mention.selected?.body ?? input).trim() && !atts.length) || !!foreign} aria-label={t('mobile.detail.send')}
                 className="shrink-0 w-10 h-10 rounded-full bg-blue-600 text-white flex items-center justify-center disabled:opacity-30">
                 <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
               </button>
@@ -663,6 +694,8 @@ export default function AgentChat() {
           </>
         )}
       </div>
+      {/* HTML / Markdown 点开后全屏预览页面 */}
+      <LocalFilePreviewHost />
     </div>
   );
 }

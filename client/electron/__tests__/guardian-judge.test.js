@@ -147,9 +147,11 @@ test('task failure the rules cannot name: the model decides whether the user nee
   reset(() => ({ action: 'ignore' }));
   await taskWatch.handleFailed({ agentId: 'codex', error: 'segfault in worker 3' });
   assert.equal(convo.list().length, n);
-  // 规则认得出的不问模型
+  assert.equal(guardian.listRecords({}).find(r => r.kind === 'task-failed' && r.status === 'failed')?.title, '派给 Codex 的任务失败了');
+  // 规则认得出的不问模型，失败仍记下来
   await taskWatch.handleFailed({ agentId: 'codex', error: 'request timed out' });
   assert.equal(calls.length, 1);
+  assert.match(guardian.listRecords({}).find(r => r.signature === 'task-fail|codex|timeout')?.title || '', /任务超时/);
 });
 
 test('new skill with no rule: the model picks the apps it suits (only managed ones); risky skills are never enabled; undo becomes a case', async () => {

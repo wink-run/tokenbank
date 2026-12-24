@@ -5,6 +5,8 @@ import { useLang } from '../store/lang';
 import { PathLink, ZoomImage } from './RichMediaContent';
 import { resolveMediaUrl } from '../lib/mediaUrl';
 import { useFileUrl, isRemoteFrontend } from '../api/files';
+import { artifactOpenKind, isPagePreviewFile } from '../lib/inline-artifacts';
+import { openLocalFilePreview, openLocalPath } from '../lib/local-path';
 
 /** 把 data URL 存成文件。坏数据只是下不下来，不打断结果卡。 */
 function downloadDataUrl(file) {
@@ -64,7 +66,9 @@ function LocalArtifact({ file }) {
       {kind === 'image' && <ZoomImage src={file.path} alt={name} className={mediaClass} />}
       {kind === 'video' && view && <video src={view} controls playsInline preload="metadata" className="max-h-64 w-full rounded-lg bg-black" />}
       {kind === 'audio' && view && <audio src={view} controls preload="metadata" className="w-full" />}
-      {remote
+      {isPagePreviewFile(file) && file.path
+        ? <button type="button" onClick={() => openLocalPath(file.path)} className={linkNameClass}>{name}</button>
+        : remote
         ? (download
           ? <a href={download} download={name} target="_blank" rel="noopener noreferrer" className={linkNameClass}>{name}</a>
           : <span className={nameClass}>{name}</span>)
@@ -84,7 +88,16 @@ function RelayedArtifact({ file }) {
       {src && <img src={src} alt={name} className={mediaClass} />}
       {kind === 'video' && href && <video src={href} controls playsInline preload="metadata" className="max-h-64 w-full rounded-lg bg-black" />}
       {kind === 'audio' && href && <audio src={href} controls preload="metadata" className="w-full" />}
-      {href ? (
+      {isPagePreviewFile(file) && (href || file.path) ? (
+        <button
+          type="button"
+          onClick={() => {
+            if (file.path) openLocalPath(file.path);
+            else openLocalFilePreview({ url: href, name, mime: file.mime });
+          }}
+          className={linkNameClass}
+        >{name}</button>
+      ) : href ? (
         <a href={href} download={name} target="_blank" rel="noopener noreferrer" className={linkNameClass}>{name}</a>
       ) : (
         <button type="button" onClick={() => downloadDataUrl(file)} className={linkNameClass}>{name}</button>
@@ -103,11 +116,17 @@ export function RemoteArtifacts({ artifacts }) {
   const list = (Array.isArray(artifacts) ? artifacts : [])
     .filter((item) => item && (item.path || item.dataUrl || artifactHref(item)));
   if (!list.length) return null;
+  const remote = isRemoteFrontend();
   return (
     <div className="mt-2 space-y-2">
-      {list.map((file, index) => (file.path && !artifactHref(file)
-        ? <LocalArtifact key={`${file.path}-${index}`} file={file} />
-        : <RelayedArtifact key={`${file.name || 'file'}-${index}`} file={file} />))}
+      {list.map((file, index) => {
+        // 桌面：已拉回本机的文件走应用内预览；只有中转地址时才用浏览器打开
+        const kind = artifactOpenKind(file, remote);
+        const local = kind === 'local' || kind === 'remote';
+        return local
+          ? <LocalArtifact key={`${file.path || file.name}-${index}`} file={file} />
+          : <RelayedArtifact key={`${file.name || 'file'}-${index}`} file={file} />;
+      })}
     </div>
   );
 }

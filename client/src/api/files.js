@@ -58,6 +58,12 @@ export async function fileUrl(filePath, { download = false } = {}) {
   return `${base}/api/fs/${token}${encodePath(raw)}${download ? '?download=1' : ''}`;
 }
 
+/** HTML 应在浏览器里渲染成网页，不能带 download=1 变成附件 */
+export function isHtmlPath(filePath) {
+  const s = String(filePath || '').split(/[?#]/)[0];
+  return /\.html?$/i.test(s);
+}
+
 /** 组件里用：路径变了重新取地址 */
 export function useFileUrl(filePath, opts) {
   const download = !!opts?.download;

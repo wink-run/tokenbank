@@ -2,10 +2,20 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { haptic } from '../platform/haptics';
 import { resolveMediaUrl, isLocalFilePath } from '../lib/mediaUrl';
-import { fileUrl } from '../api/files';
+import { fileUrl, useFileUrl, isRemoteFrontend } from '../api/files';
 import { isMarkdownStable, softenStreamingMarkdown } from '../lib/stream-markdown';
 import {
+  artifactFromToken,
+  artifactKind,
+  artifactOpenKind,
+  indexArtifacts,
+  isPagePreviewFile,
+  splitArtifactMentions,
+  takeMediaPreviews,
+} from '../lib/inline-artifacts';
+import {
   canOpenLocalPath,
+  looksLikeRelativeLocalPath,
   openLocalPath,
   resolveOpenablePath,
   splitGluedLocalPath,
@@ -147,6 +157,7 @@ export function StreamMarkdownContent({
   theme = 'default',
   preferPlainWhileLive = false,
   density = 'default',
+  artifacts,
 }) {
   const stable = useStableStreamText(content, { live });
   const display = live ? softenStreamingMarkdown(stable) : String(stable || '');
@@ -167,7 +178,7 @@ export function StreamMarkdownContent({
     );
   }
 
-  return <MarkdownContent content={display} className={className} theme={theme} density={density} />;
+  return <MarkdownContent content={display} className={className} theme={theme} density={density} artifacts={artifacts} />;
 }
 
 /** 可点击本地路径（用 code/span，避免嵌套 button；中性字色，少网页蓝链感） */
@@ -211,8 +222,134 @@ export function PathLink({ path, className, title }) {
   );
 }
 
+function artifactHref(file) {
+  const url = String(file?.url || '');
+  if (/^https?:\/\//i.test(url) || url.startsWith('/media/agent/')) return resolveMediaUrl(url);
+  return '';
+}
+
+/** 按成品来源打开：本机路径预览，远程地址在浏览器里打开 */
+async function openArtifact(file) {
+  const kind = artifactOpenKind(file, isRemoteFrontend());
+  const href = artifactHref(file);
+  // HTML / Markdown 有路径时按页面预览，避免远程地址只给出源码或下载
+  if (isPagePreviewFile(file) && file?.path && (kind === 'local' || kind === 'remote' || kind === 'url')) {
+    await openLocalPath(file.path);
+    return;
+  }
+  if (kind === 'local' && file?.path) {
+    await openLocalPath(file.path);
+    return;
+  }
+  if (kind === 'url' && href) {
+    // 只有中转地址时，HTML / Markdown 仍在应用里按页面预览
+    if (isPagePreviewFile(file)) {
+      const { openLocalFilePreview } = await import('../lib/local-path');
+      if (await openLocalFilePreview({ url: href, name: file.name, mime: file.mime })) return;
+    }
+    window.open(href, '_blank', 'noopener');
+    return;
+  }
+  if (kind === 'remote' && file?.path) {
+    await openLocalPath(file.path);
+    return;
+  }
+  if (kind === 'data' && file?.dataUrl) {
+    window.open(file.dataUrl, '_blank', 'noopener');
+  }
+}
+
+/** 正文里点到的成品：显示原文，点开对应文件 */
+function ArtifactMention({ file, label, className }) {
+  const remote = isRemoteFrontend();
+  const kind = artifactOpenKind(file, remote);
+  const href = artifactHref(file);
+  // 网页 / 手机没有本机预览，先换成能打开的地址
+  const view = useFileUrl(kind === 'remote' ? file.path : '');
+  const name = label || file?.name || 'file';
+  const cls = `${className || ''} underline underline-offset-2 cursor-pointer`;
+  const target = kind === 'url' ? href : (kind === 'remote' ? view : '');
+  // HTML / Markdown 点开看页面，不走下载链接
+  if (target && !isPagePreviewFile(file)) {
+    return (
+      <a href={target} target="_blank" rel="noopener noreferrer" className={cls}
+        onClick={(e) => e.stopPropagation()}>{name}</a>
+    );
+  }
+  if (kind === 'local' || kind === 'remote' || kind === 'data' || (kind === 'url' && isPagePreviewFile(file))) {
+    const open = () => { openArtifact(file); };
+    return (
+      <code role="link" tabIndex={0} title={file.path || file.url || name} className={cls}
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); open(); }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            open();
+          }
+        }}
+      >{name}</code>
+    );
+  }
+  return <code className={className}>{name}</code>;
+}
+
+/** 点名的图 / 音视频跟在那一段后面，不另起文末清单 */
+function ArtifactPreview({ file }) {
+  const kind = artifactKind(file);
+  const src = file?.path || artifactHref(file) || file?.dataUrl || '';
+  if (!src) return null;
+  if (kind === 'image') {
+    return (
+      <ZoomImage src={src} alt={file.name || ''}
+        className="block max-w-full max-h-80 my-1 rounded-lg border border-black/5 dark:border-white/10 object-contain bg-zinc-50 dark:bg-zinc-900/40" />
+    );
+  }
+  if (kind === 'video' || kind === 'audio') return <InlineMedia kind={kind} src={src} />;
+  return null;
+}
+
+function renderArtifactPreviews(text, art, keyPrefix) {
+  return takeMediaPreviews(text, art).map((file, j) => (
+    <ArtifactPreview key={`${keyPrefix}-pv-${j}`} file={file} />
+  ));
+}
+
+/** 本机执行、还没有成品清单时：相对文件名按当前工作目录打开 */
+function renderLocalFileNames(text, keyPrefix, pathClassName) {
+  const s = String(text || '');
+  if (!s) return s;
+  const re = /(?<![\w./\\-])([\w.@+-]+(?:\/[\w.@+-]+)*\.[A-Za-z0-9]{1,12})(?![\w.-])/g;
+  const nodes = [];
+  let last = 0;
+  let m;
+  let i = 0;
+  while ((m = re.exec(s)) !== null) {
+    const name = m[1];
+    if (!canOpenLocalPath(name) || !looksLikeRelativeLocalPath(name)) continue;
+    if (m.index > last) nodes.push(<React.Fragment key={`${keyPrefix}-t${i++}`}>{s.slice(last, m.index)}</React.Fragment>);
+    nodes.push(<PathLink key={`${keyPrefix}-l${i++}`} path={name} className={pathClassName} />);
+    last = m.index + name.length;
+  }
+  if (!nodes.length) return s;
+  if (last < s.length) nodes.push(<React.Fragment key={`${keyPrefix}-t${i++}`}>{s.slice(last)}</React.Fragment>);
+  return nodes;
+}
+
+/** 路径已经拆完后，剩下的文字里再认成品文件名 */
+function renderArtifactNames(text, keyPrefix, pathClassName, art) {
+  if (!art) return renderLocalFileNames(text, keyPrefix, pathClassName);
+  const parts = splitArtifactMentions(text, art.index);
+  if (parts.length === 1 && parts[0].type === 'text') return renderLocalFileNames(parts[0].value, keyPrefix, pathClassName);
+  return parts.map((p, i) => (
+    p.type === 'artifact'
+      ? <ArtifactMention key={`${keyPrefix}-a${i}`} file={p.file} label={p.label} className={pathClassName} />
+      : <React.Fragment key={`${keyPrefix}-t${i}`}>{renderLocalFileNames(p.value, `${keyPrefix}-l${i}`, pathClassName)}</React.Fragment>
+  ));
+}
+
 /** 纯文本中的本地路径拆成可点击片段 */
-function renderTextWithPaths(text, keyPrefix, pathClassName) {
+function renderTextWithPaths(text, keyPrefix, pathClassName, art) {
   const s = String(text || '');
   if (!s) return null;
   // 勿把 `.` 列入终止符，否则 `/path/file.pptx` 会在扩展名前断开
@@ -231,9 +368,14 @@ function renderTextWithPaths(text, keyPrefix, pathClassName) {
       continue;
     }
     if (start > last) {
-      nodes.push(<React.Fragment key={`${keyPrefix}-t${i++}`}>{s.slice(last, start)}</React.Fragment>);
+      const chunk = s.slice(last, start);
+      nodes.push(<React.Fragment key={`${keyPrefix}-t${i++}`}>{renderArtifactNames(chunk, `${keyPrefix}-m${i}`, pathClassName, art)}</React.Fragment>);
     }
-    if (canOpenLocalPath(full)) {
+    const hit = art ? artifactFromToken(full, art.index) : null;
+    if (hit) {
+      nodes.push(<ArtifactMention key={`${keyPrefix}-a${i++}`} file={hit} label={full} className={pathClassName} />);
+      last = start + full.length;
+    } else if (canOpenLocalPath(full)) {
       nodes.push(<PathLink key={`${keyPrefix}-p${i++}`} path={full} className={pathClassName} />);
       last = start + full.length;
       // 粘连后缀前补空格，避免视觉上仍像一个词
@@ -246,12 +388,14 @@ function renderTextWithPaths(text, keyPrefix, pathClassName) {
     }
   }
   if (last < s.length) {
-    nodes.push(<React.Fragment key={`${keyPrefix}-t${i++}`}>{s.slice(last)}</React.Fragment>);
+    const tail = s.slice(last);
+    nodes.push(<React.Fragment key={`${keyPrefix}-t${i++}`}>{renderArtifactNames(tail, `${keyPrefix}-m${i}`, pathClassName, art)}</React.Fragment>);
   }
-  return nodes.length ? nodes : s;
+  if (!nodes.length) return renderArtifactNames(s, keyPrefix, pathClassName, art);
+  return nodes;
 }
 
-function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', codeSize = 'text-[0.9em]') {
+function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', codeSize = 'text-[0.9em]', art = null) {
   if (!text) return null;
   const parts = tokenizeInline(text);
 
@@ -265,14 +409,18 @@ function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', code
 
   return parts.map((p, i) => {
     // 粗体 / 斜体内部继续解析（如 **文件：`/path/a.png`** 里的路径仍可点）
-    if (p.type === 'bold') return <strong key={i} className="font-semibold">{renderInline(p.value, codeClassName, codeSize)}</strong>;
-    if (p.type === 'italic') return <em key={i}>{renderInline(p.value, codeClassName, codeSize)}</em>;
+    if (p.type === 'bold') return <strong key={i} className="font-semibold">{renderInline(p.value, codeClassName, codeSize, art)}</strong>;
+    if (p.type === 'italic') return <em key={i}>{renderInline(p.value, codeClassName, codeSize, art)}</em>;
     if (p.type === 'code') {
       const trimmed = p.value.trim();
       // 整段已是合法路径时直接可点；折行后的路径先拼回再识别
       let { path: codePath, rest } = unwrapLocalPathToken(trimmed);
       if (!canOpenLocalPath(codePath)) {
         ({ path: codePath, rest } = splitGluedLocalPath(trimmed));
+      }
+      const codeArt = art ? (artifactFromToken(trimmed, art.index) || artifactFromToken(codePath, art.index)) : null;
+      if (codeArt) {
+        return <ArtifactMention key={i} file={codeArt} label={p.value} className={`px-1 py-0.5 rounded ${codeSize} font-mono ${pathCodeCls}`} />;
       }
       if (canOpenLocalPath(codePath)) {
         const gap = rest && /^[A-Za-z\u4e00-\u9fff]/.test(rest) ? ' ' : '';
@@ -342,7 +490,7 @@ function renderInline(text, codeClassName = 'bg-gray-100 dark:bg-gray-800', code
         </a>
       );
     }
-    return <React.Fragment key={i}>{renderTextWithPaths(p.value, `tx${i}`, pathCodeCls)}</React.Fragment>;
+    return <React.Fragment key={i}>{renderTextWithPaths(p.value, `tx${i}`, pathCodeCls, art)}</React.Fragment>;
   });
 }
 
@@ -454,7 +602,7 @@ function parseMarkdownBlocks(text) {
   return blocks;
 }
 
-function renderTextBlock(text, keyPrefix, theme = 'default', density = 'default') {
+function renderTextBlock(text, keyPrefix, theme = 'default', density = 'default', art = null) {
   const blocks = parseMarkdownBlocks(text);
   const isInv = theme === 'inverted';
   // reading：比智能管家正文小一号，14px / 行高 1.5；代码和表格再小一档
@@ -493,19 +641,29 @@ function renderTextBlock(text, keyPrefix, theme = 'default', density = 'default'
   const bodySize = compact ? 'text-[10px] leading-relaxed' : reading ? 'text-[14px] leading-normal' : 'text-sm';
   const codeBlockSize = reading ? 'text-[11px] leading-relaxed' : 'text-xs';
   const tableSize = reading ? 'text-[12px] leading-relaxed' : 'text-xs';
-  const inline = (value) => renderInline(value, codeInlineCls, codeSize);
+  const inline = (value) => renderInline(value, codeInlineCls, codeSize, art);
+  const previews = (value, key) => renderArtifactPreviews(value, art, key);
 
   return blocks.map((b, i) => {
     const key = `${keyPrefix}-${i}`;
     if (b.type === 'heading') {
       const cls = headingCls[b.level] || headingCls[3];
-      return <div key={key} className={cls}>{inline(b.text)}</div>;
+      return <div key={key} className={cls}>{inline(b.text)}{previews(b.text, key)}</div>;
     }
     if (b.type === 'code') {
       const trimmedCode = String(b.text || '').trim();
       // 整块已是路径优先原样使用；折行路径拼回后再判断
       const codePath = unwrapLocalPathToken(trimmedCode).path
         || splitGluedLocalPath(trimmedCode).path;
+      const codeArt = art ? (artifactFromToken(trimmedCode, art.index) || artifactFromToken(codePath, art.index)) : null;
+      if (codeArt) {
+        return (
+          <div key={key}>
+            <ArtifactMention file={codeArt} label={trimmedCode} className={`${codeBlockSize} font-mono`} />
+            {previews(trimmedCode, key)}
+          </div>
+        );
+      }
       // 本地路径代码块（含气泡里被折行的单条路径）：点击即可打开
       if (canOpenLocalPath(codePath) && !/\n\s*\n/.test(trimmedCode)) {
         return (
@@ -540,20 +698,21 @@ function renderTextBlock(text, keyPrefix, theme = 'default', density = 'default'
         <blockquote key={key}
           className={`border-l-2 pl-3 ${bodySize} italic ${quoteCls}`}>
           {inline(b.text)}
+          {previews(b.text, key)}
         </blockquote>
       );
     }
     if (b.type === 'ul') {
       return (
         <ul key={key} className={`list-disc list-outside pl-5 ${bodySize} space-y-0.5 ${bodyCls}`}>
-          {b.items.map((item, j) => <li key={j} className="pl-0.5">{inline(item)}</li>)}
+          {b.items.map((item, j) => <li key={j} className="pl-0.5">{inline(item)}{previews(item, `${key}-${j}`)}</li>)}
         </ul>
       );
     }
     if (b.type === 'ol') {
       return (
         <ol key={key} className={`list-decimal list-outside pl-5 ${bodySize} space-y-0.5 ${bodyCls}`}>
-          {b.items.map((item, j) => <li key={j} className="pl-0.5">{inline(item)}</li>)}
+          {b.items.map((item, j) => <li key={j} className="pl-0.5">{inline(item)}{previews(item, `${key}-${j}`)}</li>)}
         </ol>
       );
     }
@@ -565,6 +724,7 @@ function renderTextBlock(text, keyPrefix, theme = 'default', density = 'default'
       const thCls = isInv
         ? `${cellCls} text-left font-semibold bg-white/10`
         : `${cellCls} text-left font-semibold bg-zinc-50 dark:bg-zinc-800/60`;
+      const tableText = b.rows.flat().join('\n');
       return (
         <div key={key} className="overflow-x-auto my-1">
           <table className={`${tableSize} border-collapse w-full min-w-[12rem] ${bodyCls}`}>
@@ -593,12 +753,14 @@ function renderTextBlock(text, keyPrefix, theme = 'default', density = 'default'
               </tbody>
             )}
           </table>
+          {previews(tableText, key)}
         </div>
       );
     }
     return (
       <p key={key} className={`whitespace-pre-wrap ${bodySize} ${bodyCls}`}>
         {inline(b.text)}
+        {previews(b.text, key)}
       </p>
     );
   });
@@ -638,13 +800,15 @@ function useLocalPathContextTick() {
 }
 
 /** 轻量 Markdown 渲染（标题/列表/表格/引用/代码块/行内样式） */
-export function MarkdownContent({ content, className = '', theme = 'default', density = 'default' }) {
+export function MarkdownContent({ content, className = '', theme = 'default', density = 'default', artifacts }) {
   useLocalPathContextTick();
   if (!content) return null;
   const reading = density === 'reading';
+  // 每次渲染一份新的已预览集合，避免 StrictMode 重绘时漏图
+  const art = artifacts?.length ? { index: indexArtifacts(artifacts), previewed: new Set() } : null;
   return (
     <div className={`${reading ? 'space-y-1.5 leading-normal' : 'space-y-1.5 leading-relaxed'} break-words ${className}`}>
-      {renderTextBlock(content, 'md', theme, density)}
+      {renderTextBlock(content, 'md', theme, density, art)}
     </div>
   );
 }

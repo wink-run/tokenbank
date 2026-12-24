@@ -1,4 +1,4 @@
-import { fileUrl, isRemoteFrontend } from '../api/files';
+import { fileUrl, isHtmlPath, isRemoteFrontend } from '../api/files';
 import { isNativeApp } from '../platform/native';
 
 /**
@@ -74,6 +74,8 @@ export function isInAppPreviewablePath(filePath) {
  */
 export async function openLocalFilePreview(filePath) {
   if (!_openPreview) return false;
+  // 成品对象：有路径走路径，只有地址时按页面预览
+  if (filePath && typeof filePath === 'object') return _openPreview(filePath);
   const p = String(filePath || '').trim().replace(/^file:\/\//i, '');
   if (!p || !looksLikeAbsoluteLocalPath(p)) return false;
   return _openPreview(p);
@@ -112,19 +114,33 @@ export function looksLikeRelativeLocalPath(s) {
 let _pathContext = null;
 const _pathContextListeners = new Set();
 
+/** 这台电脑上的绝对路径。远程 Docker 的 /data/... 不在此列 */
+function looksLikeThisMachinePath(s) {
+  const t = String(s || '').trim().replace(/^file:\/\//i, '');
+  if (t === '~' || t.startsWith('~/')) return true;
+  if (/^[A-Za-z]:[\\/]/.test(t)) return true;
+  return /^\/(?:Users|home|tmp|var|opt|private|Volumes)(?:\/|$)/.test(t);
+}
+
 /** 绝对路径或可解析的相对路径，都可以在回复里点开 */
 export function canOpenLocalPath(s) {
-  if (looksLikeLocalPath(s)) return true;
+  if (looksLikeLocalPath(s)) {
+    // 远程会话：对方机器上的绝对路径不能按本机文件打开
+    if (_pathContext && _pathContext.resolveRelative === false) {
+      return looksLikeThisMachinePath(s);
+    }
+    return true;
+  }
   // 相对路径只在本机执行的会话里点开；远程回复保持原来的纯文本
   return !!_pathContext?.resolveRelative && looksLikeRelativeLocalPath(s);
 }
 
 /** 游乐场当前会话：相对路径按工作目录和会话线程解析。仅本机执行时打开 */
 export function setLocalPathContext(ctx) {
-  _pathContext = ctx && ctx.resolveRelative ? {
+  _pathContext = ctx ? {
     workingDir: String(ctx.workingDir || ''),
     historyThreadId: String(ctx.historyThreadId || ''),
-    resolveRelative: true,
+    resolveRelative: !!ctx.resolveRelative,
   } : null;
   for (const fn of _pathContextListeners) fn();
 }
@@ -229,11 +245,12 @@ export function unwrapLocalPathToken(raw) {
 }
 
 /**
- * 后端机器上的文件，经管理口下载。异步取地址前先开窗口，网页版才不会被当成弹窗拦掉；App 里交给系统打开。
+ * 后端机器上的文件，经管理口打开。异步取地址前先开窗口，网页版才不会被当成弹窗拦掉；App 里交给系统打开。
+ * HTML 按网页渲染；其它类型走附件下载。
  */
 async function downloadRemote(target) {
   const win = isNativeApp() ? null : window.open('', '_blank');
-  const url = await fileUrl(target, { download: true });
+  const url = await fileUrl(target, { download: !isHtmlPath(target) });
   if (!url) { win?.close(); return; }
   if (win) win.location.href = url;
   else window.open(url, '_blank');

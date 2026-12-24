@@ -2641,6 +2641,23 @@ class ResourceManager {
     };
   }
 
+  /** 权威目录还在磁盘上（含软链） */
+  _skillAuthorityPresent(authorityPath) {
+    if (!authorityPath) return false;
+    try { fs.lstatSync(authorityPath); return true; } catch { return false; }
+  }
+
+  /** 扫描分组是否就是当前权威目录；软链要跟到真身再比 */
+  _groupOwnsSkillAuthority(group, authorityPath) {
+    if (!authorityPath) return false;
+    let auth;
+    try { auth = fs.realpathSync(authorityPath); } catch { return false; }
+    return (group.agents || []).some((a) => {
+      if (!a?.skillDir) return false;
+      try { return fs.realpathSync(a.skillDir) === auth; } catch { return false; }
+    });
+  }
+
   /**
    * 扫描即纳管：把所有本机 Skill 静默纳管（未纳管→纳管，内容变更→更新），
    * 返回统一的本机 Skill 列表（均已纳管、带 resourceId + projections）。
@@ -2655,7 +2672,7 @@ class ResourceManager {
     // 轻量已纳管索引（勿走 listResources，避免同步阶段再拉全量投射/正文）
     const managedByName = new Map(
       this._getDb().prepare(
-        "SELECT id, name, hash, description FROM resources WHERE type = 'skill'",
+        "SELECT id, name, hash, description, metadata FROM resources WHERE type = 'skill'",
       ).all().map((r) => [r.name, r]),
     );
 
@@ -2672,6 +2689,15 @@ class ResourceManager {
         // 已纳管未变更：仍尝试一次 .agents 默认投射（幂等，靠 metadata 防重）
         this._maybeAutoProjectFromAgentsHub(managedRes.id, group);
         continue;
+      }
+      // 同名技能可能在 ~/.agents 和 ~/.tokenbank 各有一份。只让权威目录那份更新，
+      // 否则扫描会来回改指向，管家每次启动都当成投射坏了再修一遍。
+      if (managedRes && (contentChanged || descMissing)) {
+        const meta = this._parseJson(managedRes.metadata, {});
+        const authority = meta.authorityPath || meta.scannedFrom || '';
+        if (this._skillAuthorityPresent(authority) && !this._groupOwnsSkillAuthority(group, authority)) {
+          continue;
+        }
       }
 
       const entry = rawEntries.find(i => i.scanKey === group.scanKey)

@@ -51,27 +51,35 @@ function codexIsEnvironmentContext(text) {
   return /<environment_context>/i.test(text);
 }
 
+/** 从 Codex 消息 content 抽出纯文本（兼容 input_text / text / Text） */
+function codexContentText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter(x => x && (x.type === 'input_text' || x.type === 'output_text' || String(x.type || '').toLowerCase() === 'text'))
+    .map(x => x.text || '')
+    .join(' ');
+}
+
 function codexUserText(data, forTrace = false) {
   const read = text => clipTraceText(extractContext(text, { forTrace }));
   if (data.type === 'event_msg' && data.payload?.type === 'user_message') {
     const m = data.payload.message;
     if (typeof m === 'string' && !codexIsEnvironmentContext(m)) return read(m);
   }
+  // 新版 rollout：用户话落在 item_completed.UserMessage，不再写 user_message
+  if (data.type === 'event_msg' && data.payload?.type === 'item_completed') {
+    const item = data.payload.item || {};
+    if (item.type === 'UserMessage') {
+      const text = codexContentText(item.content);
+      if (text && !codexIsEnvironmentContext(text)) return read(text);
+    }
+  }
   if (data.type === 'response_item') {
     const p = data.payload || {};
     if (p.type === 'message' && p.role === 'user') {
-      const c = p.content;
-      if (typeof c === 'string') {
-        if (codexIsEnvironmentContext(c)) return '';
-        return read(c);
-      }
-      if (Array.isArray(c)) {
-        const text = c
-          .filter(x => x?.type === 'input_text' || x?.type === 'text')
-          .map(x => x.text || '')
-          .join(' ');
-        if (text && !codexIsEnvironmentContext(text)) return read(text);
-      }
+      const text = typeof p.content === 'string' ? p.content : codexContentText(p.content);
+      if (text && !codexIsEnvironmentContext(text)) return read(text);
     }
   }
   return '';
@@ -117,7 +125,7 @@ function codexAssistantText(data) {
       if (typeof c === 'string') return c.slice(0, 500);
       if (Array.isArray(c)) {
         return c
-          .filter(x => x?.type === 'output_text' || x?.type === 'text')
+          .filter(x => x?.type === 'output_text' || String(x?.type || '').toLowerCase() === 'text')
           .map(x => x.text || '')
           .join(' ')
           .slice(0, 500);
@@ -175,13 +183,14 @@ function parseCodexRolloutFile(filePath, threadNames = {}) {
       }
       if (data.type === 'event_msg') {
         const pt = data.payload?.type;
-        if (pt === 'user_message' && !context) {
-          const t = codexUserText(data);
-          if (t) context = t;
-        }
         if (pt === 'token_count') {
           acc = codexAccumulateUsage(acc, data.payload?.info?.total_token_usage);
         }
+      }
+      // 新版会话没有 user_message，要从 response_item / item_completed 取首条用户话
+      if (!context) {
+        const t = codexUserText(data);
+        if (t) context = t;
       }
     }
   } catch {}
@@ -339,24 +348,26 @@ function traceFile(sessionId, file) {
         }
       } else if (data.type === 'response_item') {
         const p = data.payload || {};
-        if (p.type === 'function_call') {
-          const skillHits = extractSkillsFromToolCall(p.name, p.arguments, { signalPrefix: 'codex' });
+        // 旧版 function_call 与新版 custom_tool_call（apply_patch 等）都记成工具步骤
+        if (p.type === 'function_call' || p.type === 'custom_tool_call') {
+          const toolInput = p.arguments ?? p.input;
+          const skillHits = extractSkillsFromToolCall(p.name, toolInput, { signalPrefix: 'codex' });
           if (skillHits.length) {
             for (const sk of skillHits) {
               steps.push({
                 idx: steps.length, kind: 'tool',
                 label: `Skill · ${sk.raw}`, _line: at,
                 tool: p.name, skill: sk.raw, signal: sk.signal,
-                input: p.arguments,
+                input: toolInput,
               });
             }
           } else {
             steps.push({
               idx: steps.length, kind: 'tool', label: p.name || 'tool', _line: at,
-              tool: p.name, input: p.arguments,
+              tool: p.name, input: toolInput,
             });
           }
-        } else if (p.type === 'function_call_output' || p.type === 'tool_result') {
+        } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output' || p.type === 'tool_result') {
           const out = toolResultText(p.output ?? p.content);
           steps.push({
             idx: steps.length, kind: 'tool_result', label: 'Tool output', _line: at,

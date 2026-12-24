@@ -20,6 +20,9 @@ import volcengine from '@lobehub/icons-static-svg/icons/volcengine-color.svg';
 import opencode from '@lobehub/icons-static-svg/icons/opencode.svg';
 import antigravity from '@lobehub/icons-static-svg/icons/antigravity-color.svg';
 import grok from '@lobehub/icons-static-svg/icons/grok.svg';
+import grokbot from '../assets/brand-icons/grokbot.svg';
+import muse from '../assets/brand-icons/muse.svg';
+import pi from '../assets/brand-icons/pi.svg';
 import hermes from '@lobehub/icons-static-svg/icons/hermesagent.svg';
 import codebuddy from '@lobehub/icons-static-svg/icons/codebuddy-color.svg';
 import trae from '@lobehub/icons-static-svg/icons/trae-color.svg';
@@ -71,7 +74,11 @@ const RULES = [
   [/copilot/i, copilot],
   [/antigravity/i, antigravity],
   [/hermes/i, hermes],
+  [/grok[\s_-]*bot/i, grokbot],
   [/grok/i, grok],
+  [/\bmuse\b/i, muse],
+  // Pi 是完整词，避免误伤 copilot 等名字
+  [/\bpi\b/i, pi],
   [/workbuddy|codebuddy/i, codebuddy],   // WorkBuddy = 腾讯 CodeBuddy
   [/trae/i, trae],
   [/volcengine|火山|volc|doubao|豆包|api-volcengine|volcengine-ark/i, volcengine],

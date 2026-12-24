@@ -153,3 +153,66 @@ test('.agents（agents-hub）skill 纳管后默认投射到已安装 Agent', () 
     fs.rmSync(hubRoot, { recursive: true, force: true });
   }
 });
+
+test('同名技能另有一份不同内容时，同步不得改掉已纳管权威目录', () => {
+  const statsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-dup-skill-db-'));
+  const hubRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-dup-skill-hub-'));
+  const tbRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-dup-skill-tb-'));
+  localStats.close();
+  assert.ok(localStats.init(statsDir, { force: true }), '临时 local-stats DB 应初始化成功');
+
+  writeSkill(hubRoot, 'dup-skill', '# from .agents');
+  writeSkill(tbRoot, 'dup-skill', '# from .tokenbank leftover');
+
+  const item = (root, agentId, label) => {
+    const skillDir = path.join(root, 'dup-skill');
+    const skillPath = path.join(skillDir, 'SKILL.md');
+    const content = fs.readFileSync(skillPath, 'utf8');
+    return {
+      scanKey: `${agentId}::dup-skill`,
+      type: 'skill',
+      name: 'dup-skill',
+      display_name: 'dup-skill',
+      description: 'dup-skill desc',
+      version: '',
+      content,
+      hash: scanner.hashContent(content),
+      agentId,
+      agentLabel: label,
+      skillDir,
+      skillPath,
+      skillRoot: root,
+      metadata: { tags: [], scannedFrom: skillDir },
+      scope: 'global',
+    };
+  };
+
+  const origScanGlobal = scanner.scanGlobalSkills;
+  scanner.scanGlobalSkills = () => [
+    item(hubRoot, 'agents-hub', '.agents'),
+    item(tbRoot, 'tokenbank', '.tokenbank'),
+  ];
+
+  try {
+    const first = resourceManager.syncDiscoveredSkills({});
+    assert.ok(first.imported >= 1);
+    const before = resourceManager.listResources({ type: 'skill' }).find(r => r.name === 'dup-skill');
+    assert.ok(before);
+    const authorityBefore = before.metadata?.authorityPath;
+    const hashBefore = before.hash;
+    assert.ok(authorityBefore);
+
+    // 再扫一遍：另一份副本内容不同，也不能把权威目录改过去
+    const second = resourceManager.syncDiscoveredSkills({});
+    assert.equal(second.updated, 0, '同名另一份副本不应触发更新');
+    const after = resourceManager.listResources({ type: 'skill' }).find(r => r.name === 'dup-skill');
+    assert.equal(after.hash, hashBefore);
+    assert.equal(after.metadata?.authorityPath, authorityBefore);
+  } finally {
+    scanner.scanGlobalSkills = origScanGlobal;
+    localStats.close();
+    fs.rmSync(statsDir, { recursive: true, force: true });
+    fs.rmSync(hubRoot, { recursive: true, force: true });
+    fs.rmSync(tbRoot, { recursive: true, force: true });
+  }
+});

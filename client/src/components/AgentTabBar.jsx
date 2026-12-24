@@ -321,6 +321,14 @@ export default function AgentTabBar({
             }
           `}
         >
+          {/* 和网关路由列表同一套分派图标 */}
+          <span className="relative shrink-0 flex items-center justify-center w-4 h-4">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"
+              className="w-3.5 h-3.5 text-violet-500" aria-hidden>
+              <circle cx="5" cy="12" r="2" /><circle cx="19" cy="5" r="2" /><circle cx="19" cy="12" r="2" /><circle cx="19" cy="19" r="2" />
+              <path d="M7 12h10M7 11l10-5M7 13l10 5" />
+            </svg>
+          </span>
           <span className="min-w-0 flex-1 truncate">{t('debug.tabs.hub')}</span>
           {running.has('__hub__') && <RunningDot label={t('debug.tabs.orchestrating')} />}
         </button>

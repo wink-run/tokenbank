@@ -87,6 +87,15 @@ function initGatewayTelemetry(gateway) {
   gateway.setStatsRecorder(localStats.record);
   gateway.setLocalStats(localStats);
 
+  // 与桌面端同一迁移：Codex 增量重扫 seq 未推进，清导入状态后补录后续回合
+  try {
+    const MIG = '__migrate_codex_seq_rescan_v1__';
+    if (!localStats.getImportState(MIG)) {
+      localStats.resetImportState('%.codex%sessions%');
+      localStats.setImportState(MIG, 1, 0);
+    }
+  } catch (e) { console.error('[session-import] migrate codex seq', e.message); }
+
   const runImport = () => {
     try {
       cursorHooks.importEvents(localStats);

@@ -225,6 +225,9 @@ async function organizeHistory(db, owner, snapshots, currentOwner, progress, gua
     local.deferred = review.deferred.length;
     local.fallback = review.fallback;
   }
+  // 整理前后对比，留下新增和更新的原文，智能管家对话里才能列出具体记忆
+  const beforeRows = api("list");
+  const beforeById = new Map(beforeRows.map((row) => [row.id, row]));
   const added = db.transaction(() => {
     index.finish(result.unchanged, result.counts.failed, review);
     const selected = rules.filter(item => !handled.has(item.review));
@@ -232,11 +235,24 @@ async function organizeHistory(db, owner, snapshots, currentOwner, progress, gua
     local.updated = api(applyCorrections, [...corrections, ...(review?.edits || [])]);
     return saved;
   })();
+  const afterRows = api("list");
+  const addedItems = afterRows
+    .filter((row) => !beforeById.has(row.id))
+    .map((row) => ({ scope: row.scope, content: row.content }));
+  const updatedItems = afterRows
+    .filter((row) => beforeById.has(row.id) && beforeById.get(row.id).content !== row.content)
+    .map((row) => ({
+      scope: row.scope,
+      before: beforeById.get(row.id).content,
+      content: row.content,
+    }));
   return {
     ...local,
     ...result.counts,
     snapshots: extra.length,
     added,
+    addedItems,
+    updatedItems,
   };
 }
 // The gateway owns the work. A renderer only starts a job or reads a snapshot.

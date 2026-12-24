@@ -9,6 +9,8 @@ const { LoopService, normalizeTrigger, nextRun } = require('../loops');
 const drain = () => new Promise(resolve => setImmediate(resolve));
 function setup(t) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tb-loops-')), file=path.join(dir,'test.db');
+  const prevHome=process.env.HOME, prevProfile=process.env.USERPROFILE;
+  process.env.HOME=dir; process.env.USERPROFILE=dir;
   const db=new Database(file), tasks=new Map(), mappings=new Map(), calls=[];
   let clock=Date.now();
   const executor={
@@ -23,7 +25,7 @@ function setup(t) {
   const deps={db,executor,resolveHarness:async target=>({agentId:target,options:{}}),now:()=>clock};
   db.exec('CREATE TABLE agent_tasks(id TEXT PRIMARY KEY, agent_id TEXT, prompt TEXT, context TEXT, status TEXT, result TEXT, error TEXT)');
   const s=new LoopService(deps);
-  t.after(()=>{s.stop();db.close();fs.rmSync(dir,{recursive:true,force:true});});
+  t.after(()=>{s.stop();db.close();fs.rmSync(dir,{recursive:true,force:true});process.env.HOME=prevHome;process.env.USERPROFILE=prevProfile;});
   const create=(extra={})=>s.save({target:'codex',prompt:'Summarize this project',trigger:{kind:'manual'},...extra});
   return {s,db,file,deps,executor,tasks,mappings,calls,create,advance:ms=>clock+=ms};
 }
@@ -88,6 +90,7 @@ test('event key is scoped, duplicate ID replays the original, changed data confl
 test('failed task preserves partial output, pauses future runs and needs attention',async t=>{
   const f=setup(t),row=f.create({trigger:{kind:'interval',minutes:1}});await f.s.run(row.id);await drain();
   f.tasks.set('task-0',{status:'failed',error:'upstream failed',result:{summary:'partial output'}});await f.s.tick();
+  assert.match(require('../guardian').listRecords().find(r=>r.kind==='loop-failed')?.title||'',/失败了，已暂停/);
   const detail=f.s.get(row.id);assert.equal(detail.enabled,false);assert.equal(detail.needs_attention,true);
   assert.equal(detail.lastRun.summary,'partial output');assert.equal(detail.lastRun.error,'upstream failed');assert.equal(detail.next_run,null);
   f.s.acknowledge(row.id);assert.equal(f.s.get(row.id).needs_attention,false);

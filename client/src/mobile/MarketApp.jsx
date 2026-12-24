@@ -709,7 +709,8 @@ function Me() {
 /** 换了智能体就换一个对话页实例，不沿用上一个的状态 */
 function KeyedChat() {
   const { id } = useParams();
-  return <AgentChat key={id} />;
+  const { agents } = usePlaygroundAgents();
+  return <AgentChat key={id} agents={agents} />;
 }
 
 /** 展开后右边还没选智能体 */

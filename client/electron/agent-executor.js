@@ -1467,8 +1467,10 @@ class AgentExecutor extends EventEmitter {
       metadata.mesh_from = glue.selfDeviceId();
     }
     let prevMesh = isMeshTaskId(options.previousTaskId) ? options.previousTaskId : undefined;
-    // 游乐场「接着聊」：同一个会话里上一轮派到其他设备的任务，就接着那台设备上的会话
-    if (!prevMesh && options.continueSession) {
+    // 游乐场「接着聊」，或手机同一段对话（会话号 ios: 开头）：同一个会话里上一轮派到其他设备的任务，就接着那台设备上的会话。
+    // 桌面游乐场的会话号是智能体自己的 id，必须显式 continueSession，避免新开的一轮接到旧会话上。
+    const phoneConv = String(options.sessionKey || '').startsWith('ios:');
+    if (!prevMesh && (options.continueSession || phoneConv)) {
       try {
         const row = this._getDb().prepare(`
           SELECT id FROM agent_tasks
@@ -1593,7 +1595,20 @@ class AgentExecutor extends EventEmitter {
       ? `\n\n产出文件（从 ${result.device || '那台设备'} 拉回本机）：\n${lines.join('\n')}`
       : '';
     let base = String(result.output || '').split('\n\n产出文件（')[0];
-    base = require('./contribute-session').replaceExactPaths(base, replacements);
+    const replacePaths = require('./contribute-session').replaceExactPaths;
+    base = replacePaths(base, replacements);
+    // 步骤里仍是对方机器上的路径。拉回后换成这台电脑上的路径，对话里才能打开
+    if (replacements.length) {
+      try {
+        const db = this._getDb();
+        const rows = db.prepare('SELECT id, content FROM agent_task_steps WHERE task_id = ?').all(taskId);
+        const upd = db.prepare('UPDATE agent_task_steps SET content = ? WHERE id = ?');
+        for (const row of rows) {
+          const next = replacePaths(String(row.content || ''), replacements);
+          if (next !== row.content) upd.run(next, row.id);
+        }
+      } catch { /* 步骤没换成也不挡交付 */ }
+    }
     // 和本机执行的任务同一个形状，手机、网页版按 artifacts 显示
     const taskOutputs = require('./task-outputs');
     const artifacts = out.filter((f) => f.path).map((f) => {
@@ -2571,14 +2586,16 @@ class AgentExecutor extends EventEmitter {
       if (imgInfo.suffix && !claudeMultimodal) userPrompt = `${userPrompt}${imgInfo.suffix}`;
       if (fileInfo.suffix) userPrompt = `${userPrompt}${fileInfo.suffix}`;
 
-      // 成品交付（见 task-outputs.js）：调用方不在这台电脑前才处理，本机窗口里的调用照旧。
+      // 成品交付（见 task-outputs.js）：
+      //   desktop 本机窗口：结果里带本机路径，对话里点文件名就能预览
       //   backend 手机、网页版经管理口：结果里带本机路径，它们走 /api/fs 取
       //   mesh    别的设备派来的：执行完登记进 mesh_files，派活方经设备通道拉
       //   gateway 调网关接口的：结果里带本机路径，返回时按请求的 host 签下载地址（file-links.js）
       //   relay   调接口并要求 cloud：再换成云端下载地址
       //   worker  出租接单：输出目录放在沙箱工作目录里，由 agent-worker 收取、经云端交付
       const taskOutputs = require('./task-outputs');
-      const delivery = confined ? 'worker' : String(options.delivery || '');
+      const desktopLocal = !options.delivery && options.taskOrigin === 'manual' && !options.meshFrom && !options.loopId;
+      const delivery = confined ? 'worker' : String(options.delivery || (desktopLocal ? 'desktop' : ''));
       const outputDir = delivery ? taskOutputs.prepareOutputDir(taskId, confined ? { under: runDir } : {}) : '';
       const outputsStartedAt = Date.now();
       if (outputDir) userPrompt = `${userPrompt}\n\n${taskOutputs.deliveryHint(outputDir, { confined })}`;
@@ -3517,6 +3534,14 @@ class AgentExecutor extends EventEmitter {
    * 取消单个任务（进程已退出时也更新 DB 状态）
    */
   async cancel(taskId) {
+    if (String(taskId).startsWith('multi_')) {
+      if (!this._persistCancelledTask(taskId, null)) return { success: false, error: '任务已结束' };
+      const children = this._getDb().prepare(`SELECT id FROM agent_tasks WHERE status IN ('pending','running')
+        AND json_extract(context,'$.parentTaskId')=?`).all(taskId);
+      const stopped = await Promise.allSettled(children.map(row => this.cancel(row.id)));
+      return stopped.every(r => r.status === 'fulfilled' && r.value.success)
+        ? { success: true } : { success: false, error: '部分智能体尚未确认停止' };
+    }
     if (isMeshTaskId(taskId)) {
       const resp = await require('./mesh/glue').fetchAgentTask(taskId, 'cancel');
       if (resp.httpStatus >= 400 || !TERMINAL.includes(MESH_STATUS[resp.status])) {
@@ -3861,7 +3886,7 @@ class AgentExecutor extends EventEmitter {
 
     const owner = safeJson(task.context, {}).executorPid;
     if (['pending', 'running'].includes(task.status) && Number.isInteger(owner) && owner > 0
-      && !isMeshTaskId(taskId) && (Object.prototype.hasOwnProperty.call(AGENT_CLI, task.agent_id) || String(task.agent_id).startsWith(ASSISTANT_ID_PREFIX))) {
+      && !isMeshTaskId(taskId) && (Object.prototype.hasOwnProperty.call(AGENT_CLI, task.agent_id) || task.agent_id === 'multi-assignment' || String(task.agent_id).startsWith(ASSISTANT_ID_PREFIX))) {
       let dead = false;
       try { process.kill(owner, 0); } catch (e) { dead = e.code === 'ESRCH'; }
       if (dead) {
@@ -3883,6 +3908,15 @@ class AgentExecutor extends EventEmitter {
       WHERE task_id = ?
     `).all(taskId);
 
+    // 子任务：路由派活、@ 多个并行时，用来标出实际在跑的智能体和设备
+    const children = this.listChildTasks(taskId).map((k) => ({
+      id: k.id,
+      agent_id: k.agent_id,
+      status: k.status,
+      context: k.context || {},
+      result: k.result ? { device: k.result.device || null } : null,
+    }));
+
     return {
       ...task,
       meshOffline: this._meshPollers.get(taskId)?.offline?.() || false,
@@ -3890,6 +3924,7 @@ class AgentExecutor extends EventEmitter {
       result: task.result ? JSON.parse(task.result) : null,
       steps,
       files,
+      children,
     };
   }
 

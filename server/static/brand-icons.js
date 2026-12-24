@@ -23,6 +23,7 @@
     [/hermes/i, BASE + 'hermesagent.svg'],
     [/groq/i, BASE + 'groq.svg'],
     [/\bmuse\b/i, BASE + 'muse.svg'],
+    [/\bpi\b/i, BASE + 'pi.svg'],
     [/grok[\s_-]*bot/i, BASE + 'grokbot.svg'],
     [/grok/i, BASE + 'grok.svg'],
     [/workbuddy|codebuddy/i, BASE + 'codebuddy-color.svg'],

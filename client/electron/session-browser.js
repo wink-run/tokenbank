@@ -56,7 +56,8 @@ function mergeActivityWithStats(activity, dbSessions = []) {
       inTok,
       outTok,
       tokens: db.tokens || a.tokens || (inTok + outTok),
-      lastTs: db.lastTs || a.lastTs,
+      // 会话文件 mtime 可能比库里残缺补录更新（Codex 续聊旧文件时）
+      lastTs: Math.max(Number(db.lastTs) || 0, Number(a.lastTs) || 0) || db.lastTs || a.lastTs,
       cost_usd: dbCost > 0 ? dbCost : (Number(a.cost_usd) || 0),
     };
   });
@@ -108,7 +109,8 @@ function enrichRecentDetail(agentId, recent, activity = []) {
     let row = { ...r };
 
     const rid = String(r.request_id || '');
-    const lineIdx = /:(\d+)$/.test(rid) ? +rid.replace(/^.*:/, '') : null;
+    // Codex 的 request_id 末尾是回合 seq，不是 jsonl 行号；拿去当行号会标错时间
+    const lineIdx = (!/^codex:/.test(rid) && /:(\d+)$/.test(rid)) ? +rid.replace(/^.*:/, '') : null;
 
     if (lineIdx != null && r.session_id) {
       if (!lineCache[r.session_id]) {
@@ -127,7 +129,8 @@ function enrichRecentDetail(agentId, recent, activity = []) {
       if (line) {
         try { label = assistantLineLabel(JSON.parse(line)); } catch {}
       }
-      if (st && lines.length > 0) {
+      // 库里已有真实 ts 时不要用文件 birth/mtime 插值覆盖
+      if (st && lines.length > 0 && r.ts == null) {
         const span = Math.max(st.mtimeMs - st.birthtimeMs, lines.length * 500);
         row = { ...row, ts: Math.floor((st.birthtimeMs + (lineIdx / lines.length) * span) / 1000) };
       }
