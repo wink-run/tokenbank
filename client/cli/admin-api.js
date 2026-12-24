@@ -1212,6 +1212,7 @@ function start(port, gatewayInstance, bindHost = '127.0.0.1', opts = {}) {
   });
 
   _server.listen(port, bindHost, () => {
+    require('../shared/pro-relay').register('mobile', handleRequest);
     console.log(`[admin-api] listening on ${bindHost}:${port}`);
     scheduleCatalogSync(null);
   });
@@ -1225,6 +1226,7 @@ function start(port, gatewayInstance, bindHost = '127.0.0.1', opts = {}) {
 function stop() {
   agentControl.stopAgent();
   if (_server) {
+    require('../shared/pro-relay').register('mobile', null);
     _server.close();
     _server = null;
   }

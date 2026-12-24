@@ -63,6 +63,7 @@ function decodeToken(token) {
  * @returns {string} 例如 http://192.168.1.5:11430；拿不到 Host 返回空串
  */
 function requestOrigin(req) {
+  if (req?.relayOrigin) return req.relayOrigin;
   const h = req?.headers || {};
   const first = (v) => String(Array.isArray(v) ? v[0] : (v || '')).split(',')[0].trim();
   const host = first(h['x-forwarded-host']) || first(h.host);

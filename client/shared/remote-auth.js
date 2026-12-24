@@ -128,6 +128,9 @@ function verifyToken(t) {
 async function authorize(req, { boundJwt, serverUrl, urlToken, fetchUid, requireAccount = false } = {}) {
   const ip = remoteAddr(req);
   if (isLoopbackAddr(ip)) return { ok: true };
+  if (req.relayAccount && req.relayAccount !== jwtSub(boundJwt)) {
+    return { ok: false, status: 403, error: 'wrong_account' };
+  }
   if (urlToken && verifyToken(urlToken)) return { ok: true };
   const expectUid = jwtSub(boundJwt);
   if (!expectUid) {

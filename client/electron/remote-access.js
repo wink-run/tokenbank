@@ -216,6 +216,7 @@ function start(ctx, port) {
       resolve(status(ctx));
     });
     s.listen(port, '0.0.0.0', () => {
+      require('../shared/pro-relay').register('mobile', createHandler(ctx));
       server = s;
       // 服务已经在听，防火墙没加上时仍保持运行，设置页提示去放行
       state = { running: true, port, error: allowWindowsFirewall(port) };
@@ -226,6 +227,7 @@ function start(ctx, port) {
 
 function stop() {
   if (!server) return Promise.resolve();
+  require('../shared/pro-relay').register('mobile', null);
   const s = server;
   server = null;
   state = { running: false, port: state.port, error: '' };

@@ -1,3 +1,4 @@
+import AccountPro from '../components/ProMembership';
 // iOS App 的「智能体」和「我的」两栏（底部标签由 NativeShell 统一画）。
 // 智能体：没连后端只有官方市场上出租的；连了后端再加上游乐场里的智能体（本机、自己其他设备、最近用过的社区智能体）。
 // 详情里直接对话：市场上的经云端交给对方设备执行，游乐场里的经自己的后端执行。
@@ -626,6 +627,7 @@ function Me() {
           )}
         </div>
 
+        {user && <AccountPro key={user.id} />}
         {/* 积分、设备都只在登录后显示：没登录时整张卡片不占位 */}
         <div className={`${card} empty:hidden`}>
           {user && (

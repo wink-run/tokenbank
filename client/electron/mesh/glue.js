@@ -924,6 +924,7 @@ function stopCloudSync() {
  * 登录后自动领证书、入网；退出登录时证书来自云端的节点一起停（手写配置的开发节点不动）。
  */
 async function setCloud(ctx) {
+  require('../../shared/pro-relay').setCloud(ctx);
   if (!ctx || !ctx.token || !ctx.serverUrl || !ctx.deviceId) {
     const had = !!cloud;
     cloud = null;

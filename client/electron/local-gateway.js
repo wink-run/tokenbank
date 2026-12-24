@@ -5101,6 +5101,7 @@ function start(port, getConfig, saveConfig, bindHost = '127.0.0.1', onListenErro
   _server.requestTimeout = 600_000;
   _server.headersTimeout = 610_000;
   _server.listen(_port, bindHost, () => {
+    require('../shared/pro-relay').register('agent', handleRequest);
     console.log(`[gateway] listening on ${bindHost}:${_port}`);
     // 内置 MCP 中转挂到网关端口上：应用配置里的中转地址都换成这个端口
     try { require('./mcp-gateway-server').attachToGateway({ port: _port }); } catch (e) { console.warn('[mcp] attach:', e.message); }
@@ -5117,6 +5118,7 @@ function stop() {
   // 与监听无关：重启前先把内存里的路由日志写盘
   try { flushRouteLog(); } catch {}
   if (!_server) return;
+  require('../shared/pro-relay').register('agent', null);
   const s = _server;
   _server = null;
   s.close(() => {

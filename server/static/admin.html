@@ -329,7 +329,21 @@ select.form-input{cursor:pointer}
           <tr v-if="users.length === 0" class="empty-row"><td colspan="8">{{ T.noUsers }}</td></tr>
           <tr v-for="u in users" :key="u.id">
             <td style="color:#7b7b7b">{{ u.id }}</td>
-            <td>{{ u.email }}</td>
+            <td>{{ u.email }}
+              <div v-if="u.pro?.valid_until > Date.now()/1000" class="badge badge-on">
+                Pro · {{ u.pro.apple_until > Date.now()/1000 ? 'Apple' : T.credits }} · {{ new Date(u.pro.valid_until*1000).toLocaleDateString() }}
+              </div>
+              <details v-if="u.pro?.valid_until" @toggle="loadProOrders($event,u)">
+                <summary style="cursor:pointer">Pro · {{u.pro.calls || 0}} {{lang==='zh'?'次':'calls'}} · {{((u.pro.bytes || 0)/1048576).toFixed(1)}} MB</summary>
+                <div v-if="u.pro.apple_until > Date.now()/1000 && u.pro.renew != null">
+                  {{lang==='zh'?'自动续费':'Auto-renew'}} · {{u.pro.renew ? 'On' : 'Off'}}
+                </div>
+                <div v-for="o in u.proOrders" :key="o.order_id" style="font-size:11px" :title="o.order_id">
+                  {{new Date(o.starts*1000).toLocaleDateString()}} · {{o.credits ? '-' + o.credits + ' ' + T.credits : o.product.split('.').pop()}}
+                  {{o.revoked ? (lang==='zh'?'已撤销':'Revoked') : ''}}
+                </div>
+              </details>
+            </td>
             <td>
               <input
                 v-model="u.nickname"
@@ -503,7 +517,10 @@ select.form-input{cursor:pointer}
             <div>{{ T.configLabels[key] || key }}</div>
             <div class="toggle-sub">{{ key }}</div>
           </div>
-          <input v-model="sysConfig[key]" class="form-input form-input-md" :type="(key.includes('reward') || key.includes('cost') || key.includes('limit')) ? 'number' : 'text'" />
+          <select v-if="['pro_relay_enabled','pro_exchange_enabled'].includes(key)" v-model="sysConfig[key]" class="form-input">
+            <option value="1">{{lang==='zh'?'开启':'On'}}</option><option value="0">{{lang==='zh'?'关闭':'Off'}}</option>
+          </select>
+          <input v-else v-model="sysConfig[key]" class="form-input form-input-md" :type="(key.includes('reward') || key.includes('cost') || key.includes('limit')) ? 'number' : 'text'" />
           <button class="btn-xs" :disabled="configSaving[key]" @click="saveConfig(key)">{{ configSaving[key] ? T.saving : T.save }}</button>
         </div>
         <div v-if="Object.keys(sysConfig).length === 0" style="color:#bcbcbc;font-size:13px">{{ T.loading }}</div>
@@ -1292,7 +1309,7 @@ const LANGS = {
     confirmDissolve: (n) => `确认解散圈子「${n}」？成员与帖子将一并删除。`,
     confirmKick: (email) => `确认将 ${email} 移出该圈子？`,
     sysConfig: '系统配置',
-    configLabels: { newcomer_reward:'新人注册礼包积分', referral_reward:'推荐奖励积分', contact_info:'联系方式（付款信息）', circle_invite_reward:'邀请入圈奖励积分', community_skill_install_cost:'社区 Skill 纳管扣减积分', community_skill_recommend_reward:'社区 Skill 推荐奖励积分' },
+    configLabels: { pro_monthly_cost:'Pro 每月兑换积分', pro_relay_enabled:'官方中继', pro_exchange_enabled:'Pro 积分兑换', newcomer_reward:'新人注册礼包积分', referral_reward:'推荐奖励积分', contact_info:'联系方式（付款信息）', circle_invite_reward:'邀请入圈奖励积分', community_skill_install_cost:'社区 Skill 纳管扣减积分', community_skill_recommend_reward:'社区 Skill 推荐奖励积分' },
     loading: '加载中…',
     selectModel: '选择模型', clearChat: '清空对话', noOnlineModels: '暂无在线模型',
     chatPlaceholder: '选择模型后开始对话', chatInputHint: '输入消息… Enter 发送，Shift+Enter 换行',
@@ -1345,7 +1362,7 @@ const LANGS = {
     confirmDissolve: (n) => `Dissolve circle "${n}"? Members and posts will be deleted.`,
     confirmKick: (email) => `Remove ${email} from this circle?`,
     sysConfig: 'System Configuration',
-    configLabels: { newcomer_reward:'Newcomer Reward (credits)', referral_reward:'Referral Reward (credits)', contact_info:'Contact Info (payment details)', circle_invite_reward:'Circle invite reward (credits)', community_skill_install_cost:'Community skill install cost', community_skill_recommend_reward:'Community skill recommend reward' },
+    configLabels: { pro_monthly_cost:'Pro credits per month', pro_relay_enabled:'Official relay', pro_exchange_enabled:'Redeem Pro', newcomer_reward:'Newcomer Reward (credits)', referral_reward:'Referral Reward (credits)', contact_info:'Contact Info (payment details)', circle_invite_reward:'Circle invite reward (credits)', community_skill_install_cost:'Community skill install cost', community_skill_recommend_reward:'Community skill recommend reward' },
     loading: 'Loading…',
     selectModel: 'Select model', clearChat: 'Clear', noOnlineModels: 'No online models',
     chatPlaceholder: 'Select a model to start chatting', chatInputHint: 'Type a message… Enter to send, Shift+Enter for newline',
@@ -1632,10 +1649,18 @@ createApp({
 
     /* ── Config ── */
     const sysConfig = ref({}), configSaving = ref({})
+    async function loadProOrders(event, user) {
+      if (!event.target.open) return
+      const response = await api('/admin/users/' + user.id + '/pro-orders')
+      if (response.ok) user.proOrders = (await response.json()).orders
+    }
     async function fetchConfig() { try { const d = await (await api('/admin/config')).json(); sysConfig.value = d } catch {} }
     async function saveConfig(key) {
       configSaving.value[key]=true
-      try { await api('/admin/config',{method:'PUT',body:JSON.stringify({key,value:String(sysConfig.value[key]??'')})}) } catch {}
+      try {
+        const r = await api('/admin/config',{method:'PUT',body:JSON.stringify({key,value:String(sysConfig.value[key]??'')})})
+        if (!r.ok) throw new Error((await r.json()).detail)
+      } catch (e) { alert(e.message); await fetchConfig() }
       finally { configSaving.value[key]=false }
     }
 
@@ -2052,7 +2077,7 @@ createApp({
       circles, circleMembersOpen, circleMembers, circleMembersLoading, circleEdit, circleEditMsg,
       fetchCircles, toggleCircleMembers, saveCircleField, toggleCirclePublic,
       editCircleMeta, saveCircleEdit, deleteCircle, kickCircleMember,
-      sysConfig, configSaving, saveConfig,
+      sysConfig, configSaving, saveConfig, loadProOrders,
       debugModel, chatMsgs, chatInput, chatLoading, chatArea, allModels, allModelTypes,
       debugMode, debugRatio, debugResolution, debugFilteredModels, lightboxSrc,
       switchDebugMode, clearChat, sendMsg, sendImage, copyImg, saveImg,

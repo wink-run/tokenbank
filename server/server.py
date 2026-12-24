@@ -83,6 +83,7 @@ _bearer = HTTPBearer(auto_error=False)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await db.init_db()
+    await pro.init_pro()
     try:
         from dispatch_agent import refund_orphaned_agent_charges
         refunded = await refund_orphaned_agent_charges()
@@ -223,6 +224,10 @@ async def openai_http_exception_handler(request: Request, exc: HTTPException):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
+import pro, pro_relay, pro_storekit
+app.include_router(pro.router)
+app.include_router(pro_relay.router)
+app.include_router(pro_storekit.router)
 app.include_router(admin_router, prefix="/admin")
 app.include_router(billing_sources_router, prefix="/admin")
 app.include_router(app_catalog_router, prefix="/admin")

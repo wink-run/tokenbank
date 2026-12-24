@@ -1,3 +1,4 @@
+import AccountPro from './ProMembership';
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../store/index';
 import { useLang } from '../store/lang';
@@ -141,6 +142,7 @@ export default function CreditAccount({ user }) {
         </button>
       </div>
 
+      <AccountPro onRefresh={refreshUser} />
       {creditsOpen && (
         <div className="space-y-3 pt-2 border-t border-zinc-100 dark:border-zinc-800">
           <h3 className="text-sm font-medium text-gray-600 dark:text-gray-300">{t('accounts.creditsLedger')}</h3>

@@ -1,3 +1,4 @@
+import { AgentRelay } from './ProMembership';
 // 网关页「智能体」「路由」两个标签里新加的部分：专业智能体、外部智能体、智能体路由，以及智能体接口的钥匙。
 // 宽屏一行一条（像表格），窄屏每条一张卡片，按钮至少 44px 高。
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -222,9 +223,18 @@ function gatewayBase(port) {
 
 export function AgentExamples({ origin, harnessId, kind, hint, t }) {
   const [mode, setMode] = useState(kind === 'external' ? 'async' : ['app', 'pro'].includes(kind) ? 'stream' : 'sync');
-  const steps = agentExamples(origin, harnessId, mode, t('gw2.example.input'), t('gw2.example.followup'));
+  const [relay, setRelay] = useState('');
+  const [viaRelay, setViaRelay] = useState(false);
+  const steps = agentExamples(viaRelay && relay ? relay : origin, harnessId, mode, t('gw2.example.input'), t('gw2.example.followup'));
   return <div className="space-y-2 min-w-0">
     <div className="flex flex-wrap items-center gap-1.5">
+      <AgentRelay onOrigin={setRelay}/>
+      {relay && <>
+        <button type="button" className={BTN} aria-pressed={viaRelay} onClick={() => setViaRelay(!viaRelay)}>
+          {viaRelay ? '✓ ' : ''}Pro · Relay
+        </button>
+        <CopyText text={relay + '/v1/agent'} t={t}/>
+      </>}
       {callModes(kind).map(id => <button type="button" key={id} className={BTN + ' aria-pressed:!text-blue-500 aria-pressed:!border-blue-400'}
         aria-pressed={mode === id} onClick={() => setMode(id)}>{t('gw2.example.' + id)}</button>)}
     </div>

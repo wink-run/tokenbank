@@ -1,10 +1,11 @@
+import { usePurchaseSync } from '../api/pro';
 // iOS App 外壳：底部固定「智能体 / 工作台 / 我的」三栏，配没配后端都一样。
 // 智能体和我的是市场模式的页面；工作台连了后端是完整版，没连就在这一栏引导绑定后端。
 // 各栏只挂载一次，切换时隐藏不卸载，正在跑的对话和填了一半的内容不丢。
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { LangProvider, useLang } from '../store/lang';
 import TabBarView, { TAB_ICONS } from './TabBarView';
-import BackendSettings, { useAccountToken } from './BackendSettings';
+import BackendSettings, { recoverBackend, useAccountToken } from './BackendSettings';
 import { getBackendUrl, probeBackend, reloadApp } from '../platform/native';
 import { PageActivity } from '../hooks/usePageActivity';
 import { initAppLinks } from './appLinks';
@@ -103,6 +104,7 @@ function BackendBanner({ onEdit }) {
   const check = async (reloadIfBack) => {
     setChecking(true);
     const r = await probeBackend(getBackendUrl(), { timeoutMs: 6000 });
+    if (await recoverBackend(r).catch(() => false)) return;
     setChecking(false);
     // 启动时没连上，bridge 没装好：连上了就整页重载，把资产和智能体接口接回来
     if (r.ok && reloadIfBack) { reloadApp(); return; }
@@ -112,7 +114,13 @@ function BackendBanner({ onEdit }) {
     check(false);
     const onVis = () => { if (document.visibilityState === 'visible') check(false); };
     document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
+    window.addEventListener('online', onVis);
+    const timer = setInterval(onVis, 60000);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('online', onVis);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (!down) return null;
   let host = getBackendUrl();
@@ -134,6 +142,7 @@ function BackendBanner({ onEdit }) {
 }
 
 export default function NativeShell({ App = null }) {
+  usePurchaseSync(useAccountToken());
   const [tab, setTab] = useState(startTab);
   // 智能体栏进了下一级（对话、登录、后端设置）：和系统 App 一样不显示底部栏
   const [pushed, setPushed] = useState(false);

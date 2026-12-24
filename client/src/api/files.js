@@ -25,7 +25,7 @@ export async function urlToken() {
       const j = r.ok ? await r.json().catch(() => null) : null;
       const token = String(j?.token || '');
       if (!token) return '';
-      const exp = parseInt(token.split('.')[0], 36);
+      const exp = token.split('.').length === 2 ? parseInt(token.split('.')[0], 36) : NaN;
       cached = { token, until: Number.isFinite(exp) ? exp * 1000 : Date.now() + 30 * 60 * 1000 };
       return token;
     } catch {

@@ -3170,6 +3170,7 @@ async def upsert_device(device_id: str, user_id: int, type_: str, name: str,
             """INSERT INTO devices (id, user_id, type, name, platform, version, gateway_port, online, last_seen)
                VALUES (?,?,?,?,?,?,?,1,datetime('now'))
                ON CONFLICT(id) DO UPDATE SET
+                 pro_endpoint=CASE WHEN devices.user_id=excluded.user_id THEN devices.pro_endpoint END,
                  user_id=excluded.user_id,
                  type=excluded.type,
                  name=excluded.name,

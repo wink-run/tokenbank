@@ -140,7 +140,19 @@ async def delete_model(name: str):
 
 @router.get("/users", dependencies=[Depends(auth_admin)])
 async def list_users():
-    return {"users": await db.list_users()}
+    from db_pool import get_pool
+    accounts = await get_pool().fetch("""SELECT uid,valid_until,apple_until,renew,calls,bytes
+        FROM pro_accounts LEFT JOIN pro_usage USING(uid)""")
+    by_id = {a["uid"]: dict(a) for a in accounts}
+    return {"users": [dict(u, pro=by_id.get(u["id"])) for u in await db.list_users()]}
+
+
+@router.get("/users/{user_id}/pro-orders", dependencies=[Depends(auth_admin)])
+async def pro_orders(user_id: int):
+    from db_pool import get_pool
+    rows = await get_pool().fetch("""SELECT order_id,product,starts,ends,credits,revoked
+        FROM pro_orders WHERE uid=$1 ORDER BY starts DESC LIMIT 100""", user_id)
+    return {"orders": [dict(r) for r in rows]}
 
 
 class UpdateUserRequest(BaseModel):
@@ -291,6 +303,12 @@ class ConfigRequest(BaseModel):
 
 @router.put("/config", dependencies=[Depends(auth_admin)])
 async def set_config(req: ConfigRequest):
+    if req.key == "pro_monthly_cost" and not (
+        req.value.isascii() and req.value.isdigit() and len(req.value) <= 8 and 1 <= int(req.value) <= 10000000
+    ):
+        raise HTTPException(400, "Pro 月费应为 1 到 10000000 的整数")
+    if req.key in ("pro_exchange_enabled", "pro_relay_enabled") and req.value not in ("0", "1"):
+        raise HTTPException(400, "invalid switch")
     await db.set_config(req.key, req.value)
     return {"ok": True}
 
