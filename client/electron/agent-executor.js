@@ -409,7 +409,8 @@ const AGENT_CLI = {
         if (sid) base.push(sid);
         else base.push('--last');
       }
-      base.push(prompt);
+      // 提示词走 stdin（`-`），避免超长 argv 触发 spawn E2BIG
+      base.push('-');
       return base;
     },
     capabilities: ['code', 'chat', 'edit'],
@@ -523,8 +524,9 @@ function buildClaudeCodeArgs(prompt, { continueSession, cliSessionId, multimodal
     ...buildClaudeContinueArgs({ continueSession, cliSessionId }),
     ...buildClaudeStreamFlags({ multimodalInput: !!multimodalInput }),
   ];
-  // 多模态：prompt 走 stdin，不再作为 argv 尾参
-  if (!multimodalInput) args.push(prompt);
+  // 提示词一律走 stdin：文本模式读纯文本，多模态读 stream-json。
+  // 不再把 prompt 放进 argv，避免 Linux 单参 128KB / macOS ARG_MAX 触发 spawn E2BIG。
+  void prompt;
   return args;
 }
 
@@ -2654,14 +2656,16 @@ class AgentExecutor extends EventEmitter {
             args = ensureClaudeMultimodalArgs(args);
             stdinPayload = buildClaudeMultimodalStdin(execPrompt, imgInfo.mediaParts);
           } else {
-            args.push(execPrompt);
+            // 编排模式同样把长提示词放到 stdin，不进 argv
+            stdinPayload = execPrompt;
           }
         } else if (effectiveAgentId === 'codex') {
           args = [
             ...launch.argPrefix,
             ...injectCodexResumeArgs(orch.extraArgs, { continueSession, cliSessionId }),
-            execPrompt,
+            '-',
           ];
+          stdinPayload = execPrompt;
         } else if (effectiveAgentId === 'cursor') {
           // 与直调同一套参数（含 --approve-mcps），编排说明已在 execPrompt 前缀里
           args = [...launch.argPrefix, ...cfg.buildArgs(execPrompt, {
@@ -2692,7 +2696,7 @@ class AgentExecutor extends EventEmitter {
             args = ensureClaudeMultimodalArgs(args);
             stdinPayload = buildClaudeMultimodalStdin(userPrompt, imgInfo.mediaParts);
           } else {
-            args.push(userPrompt);
+            stdinPayload = userPrompt;
           }
         } else {
           // Codex / Cursor：soul 作前缀；续聊与模型经 buildArgs
@@ -2704,6 +2708,7 @@ class AgentExecutor extends EventEmitter {
             // 游乐场当场选的模型优先于智能体正文里保存的
             model: String(options.model || '').trim() || asstLaunch.model || assistant.config?.model,
           })];
+          if (effectiveAgentId === 'codex') stdinPayload = execPrompt;
         }
       } else if (effectiveAgentId === 'claude-code' && claudeMultimodal) {
         args = [...launch.argPrefix, ...cfg.buildArgs(userPrompt, {
@@ -2720,6 +2725,10 @@ class AgentExecutor extends EventEmitter {
             ? String(options.model || '').trim()
             : '',
         })];
+        // Claude 文本、Codex：提示词经 stdin 交给 CLI
+        if (effectiveAgentId === 'claude-code' || effectiveAgentId === 'codex') {
+          stdinPayload = userPrompt;
+        }
       }
 
       // 允许 Claude 读上传目录（图在 stdin 时的兜底，以及普通文件）
@@ -2739,7 +2748,17 @@ class AgentExecutor extends EventEmitter {
 
       // 出租接单：系统定义里说明自己是在给雇佣方干活，不能报本机路径。主人从云端调自己的不算出租
       if (confined && options.callContext !== 'owner') {
-        args = applyRentalDefinition(args);
+        if (args.includes('--append-system-prompt')) {
+          args = applyRentalDefinition(args);
+        } else if (stdinPayload != null && !claudeMultimodal) {
+          // 提示词已改走 stdin，出租说明也写进 stdin，避免误改 flag 值
+          stdinPayload = applyRentalDefinition([String(stdinPayload)])[0];
+        } else if (claudeMultimodal) {
+          const rented = applyRentalDefinition([String(execPrompt || userPrompt)])[0];
+          stdinPayload = buildClaudeMultimodalStdin(rented, imgInfo.mediaParts);
+        } else {
+          args = applyRentalDefinition(args);
+        }
       }
 
       // 智能管家跑在任何一个已纳管的执行应用上，都带上 Token Bank 的接口。不改用户自己的配置。
@@ -2784,6 +2803,7 @@ class AgentExecutor extends EventEmitter {
 
             const retryText = gate.retryPrompt();
             let retryArgs;
+            let retryStdin = null;
             if (assistant) {
               const { launch: asstLaunch } = assistant;
               if (asstLaunch.claudeExtraArgs) {
@@ -2791,15 +2811,17 @@ class AgentExecutor extends EventEmitter {
                   ...launch.argPrefix,
                   ...buildClaudeContinueArgs({ continueSession: true, cliSessionId: result.cliSessionId }),
                   ...asstLaunch.claudeExtraArgs,
-                  retryText,
                 ];
+                retryStdin = retryText;
               } else {
-                retryArgs = [...launch.argPrefix, ...cfg.buildArgs((asstLaunch.promptPrefix || '') + retryText, {
+                const retryPrompt = (asstLaunch.promptPrefix || '') + retryText;
+                retryArgs = [...launch.argPrefix, ...cfg.buildArgs(retryPrompt, {
                   workingDir: runDir,
                   continueSession: true,
                   cliSessionId: result.cliSessionId,
                   model: String(options.model || '').trim() || asstLaunch.model || assistant.config?.model,
                 })];
+                if (effectiveAgentId === 'codex') retryStdin = retryPrompt;
               }
             } else {
               retryArgs = [...launch.argPrefix, ...cfg.buildArgs(retryText, {
@@ -2810,6 +2832,9 @@ class AgentExecutor extends EventEmitter {
                   ? String(options.model || '').trim()
                   : '',
               })];
+              if (effectiveAgentId === 'claude-code' || effectiveAgentId === 'codex') {
+                retryStdin = retryText;
+              }
             }
             if (require('./guardian/chat').isGuardianAgent(agentId)) {
               try {
@@ -2823,7 +2848,7 @@ class AgentExecutor extends EventEmitter {
             const retried = await this._runAgentProcess(taskId, effectiveAgentId, launch.executable, retryArgs, {
               ...options,
               workingDir: runDir,
-              stdinPayload: null,
+              stdinPayload: retryStdin,
               virtualAgentId: agentId,
               gatewayAgentId: effectiveAgentId,
               sessionKey: options.sessionKey || null,
@@ -3141,14 +3166,14 @@ class AgentExecutor extends EventEmitter {
         shell: process.platform === 'win32',
         // Unix：独立进程组，停止时可一并杀掉 MCP 子进程
         detached: process.platform !== 'win32',
-        // 多模态附图：stdin 写入 stream-json user message
-        stdio: [stdinPayload ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        // 提示词 / 多模态输入走 stdin，避免超长 argv
+        stdio: [stdinPayload != null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       });
       if (process.platform !== 'win32' && proc.pid) {
         try { proc.unref(); } catch {}
       }
 
-      if (stdinPayload && proc.stdin) {
+      if (stdinPayload != null && proc.stdin) {
         try {
           proc.stdin.write(stdinPayload);
           proc.stdin.end();

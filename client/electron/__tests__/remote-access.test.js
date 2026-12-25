@@ -132,4 +132,11 @@ test('读文件：令牌换取、只限允许的目录', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.text, 'hello');
   assert.equal((await request(`/api/fs/${tok}/etc/hosts`)).status, 403);
+  // 系统浏览器打开的 HTML 要能跑脚本，但不能拿到管理口同源身份
+  const html = path.join(HOME, 'page.html');
+  fs.writeFileSync(html, '<button onclick="this.textContent=1">x</button>');
+  const page = await request(`/api/fs/${tok}${encodeURI(html)}`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers['content-security-policy'], /allow-scripts/);
+  assert.doesNotMatch(page.headers['content-security-policy'], /allow-same-origin/);
 });

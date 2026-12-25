@@ -32,6 +32,19 @@ function htmlSrcDoc(html) {
   return `<!DOCTYPE html><html><head>${tag}<meta charset="utf-8"></head><body>${src}</body></html>`;
 }
 
+/** 任务成品目录：.../outputs/task_xxx 。预览只能停在这一层，不能再往上走 */
+function taskOutputRoot(filePath) {
+  const s = String(filePath || '').replace(/\\/g, '/');
+  const m = /^(.*?\/outputs\/task_[^/]+)/i.exec(s);
+  return m ? m[1] : '';
+}
+
+function outsideTaskRoot(root, filePath) {
+  if (!root) return false;
+  const s = String(filePath || '').replace(/\\/g, '/');
+  return s !== root && !s.startsWith(`${root}/`);
+}
+
 function fmtSize(n) {
   const v = Number(n) || 0;
   if (v < 1024) return `${v} B`;
@@ -72,11 +85,14 @@ export default function LocalFilePreviewHost() {
   const [state, setState] = useState(null);
   // HTML / Markdown：渲染 / 源码 切换（默认渲染）
   const [htmlView, setHtmlView] = useState('render');
+  // 默认只显示文件名；点名字再展开完整路径
+  const [pathOpen, setPathOpen] = useState(false);
   // 相对「对话 + 预览」这一列的宽度比例，上限一半
   const [ratio, setRatio] = useState(readStoredRatio);
   const [dragging, setDragging] = useState(false);
   const ratioRef = useRef(ratio);
   const hostRef = useRef(null);
+  const confineRootRef = useRef(''); // 当前预览所属的 task 目录，空表示不限制
   ratioRef.current = ratio;
 
   // 拖拽左边缘：向左拉变宽（最多一半），向右拉变窄
@@ -109,11 +125,18 @@ export default function LocalFilePreviewHost() {
     window.addEventListener('mouseup', onUp);
   }, []);
 
-  const close = useCallback(() => setState(null), []);
+  const close = useCallback(() => {
+    confineRootRef.current = '';
+    setState(null);
+  }, []);
 
   const loadPath = useCallback(async (filePath, { pushHistory = true, resetHistory = false, historyOverride } = {}) => {
     const api = window.electronAPI?.resource?.previewFile;
     if (!api) return false;
+    // 打开新预览时按路径记下 task 目录；之后不允许跳出这一层
+    if (resetHistory) confineRootRef.current = taskOutputRoot(filePath);
+    else if (!confineRootRef.current) confineRootRef.current = taskOutputRoot(filePath);
+    if (outsideTaskRoot(confineRootRef.current, filePath)) return false;
 
     setState((prev) => {
       let nextHistory = [];
@@ -128,6 +151,7 @@ export default function LocalFilePreviewHost() {
         error: null,
         data: resetHistory ? null : (prev?.data || null),
         history: nextHistory,
+        confineRoot: confineRootRef.current,
       };
     });
 
@@ -152,6 +176,7 @@ export default function LocalFilePreviewHost() {
                 error: null,
                 data: prev.data,
                 history: hist.length ? hist.slice(0, -1) : hist,
+                confineRoot: prev.confineRoot || '',
               };
             }
             return null;
@@ -163,9 +188,10 @@ export default function LocalFilePreviewHost() {
           path: filePath,
           error: res?.error === 'not_found'
             ? t('debug.preview.notFound')
-            : (res?.error || t('debug.preview.failed')),
+            : (res?.error === 'forbidden' ? t('debug.preview.forbidden') : (res?.error || t('debug.preview.failed'))),
           data: null,
           history: prev?.history || [],
+          confineRoot: prev?.confineRoot || '',
         }));
         return true;
       }
@@ -175,6 +201,7 @@ export default function LocalFilePreviewHost() {
         error: null,
         data: res,
         history: prev?.history || [],
+        confineRoot: prev?.confineRoot || '',
       }));
       return true;
     } catch (err) {
@@ -184,6 +211,7 @@ export default function LocalFilePreviewHost() {
         error: err?.message || t('debug.preview.failed'),
         data: null,
         history: prev?.history || [],
+        confineRoot: prev?.confineRoot || '',
       }));
       return true;
     }
@@ -244,6 +272,8 @@ export default function LocalFilePreviewHost() {
   useEffect(() => {
     if (state?.data?.kind === 'html' || state?.data?.kind === 'markdown') setHtmlView('render');
   }, [state?.data?.path, state?.data?.kind]);
+  // 换文件后收起路径，避免上一次展开带到下一份预览
+  useEffect(() => { setPathOpen(false); }, [state?.path]);
 
   useEffect(() => {
     if (!state) return undefined;
@@ -285,6 +315,8 @@ export default function LocalFilePreviewHost() {
   const goParent = () => {
     const parent = data?.parent;
     if (!parent || parent === data?.path) return;
+    // 任务目录到顶后不再进入上级
+    if (outsideTaskRoot(state.confineRoot || confineRootRef.current, parent)) return;
     loadPath(parent);
   };
 
@@ -328,9 +360,9 @@ export default function LocalFilePreviewHost() {
         role="complementary"
         aria-label={t('debug.preview.title')}
       >
-      {/* 顶栏 */}
-      <div className="flex items-start gap-1.5 px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
-        <div className="flex items-center gap-0.5 shrink-0 pt-0.5">
+      {/* 顶栏：文件名与关闭同一行；完整路径点名字再展开 */}
+      <div className="flex items-center gap-1.5 px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           {(state.history || []).length > 0 && (
             <button
               type="button"
@@ -341,7 +373,8 @@ export default function LocalFilePreviewHost() {
               ←
             </button>
           )}
-          {data?.parent && data.parent !== data.path && (
+          {data?.parent && data.parent !== data.path
+            && !outsideTaskRoot(state.confineRoot || '', data.parent) && (
             <button
               type="button"
               onClick={goParent}
@@ -353,17 +386,24 @@ export default function LocalFilePreviewHost() {
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium text-zinc-800 dark:text-zinc-100 truncate">
+          <button
+            type="button"
+            onClick={() => setPathOpen((v) => !v)}
+            aria-expanded={pathOpen}
+            title={pathOpen ? t('debug.preview.hidePath') : t('debug.preview.showPath')}
+            className="max-w-full text-left text-sm font-medium text-zinc-800 dark:text-zinc-100 truncate"
+          >
             {data?.kind === 'directory' ? `📁 ${title}` : title}
-          </div>
-          {/* 完整路径换行显示，窄栏里也不会被截成省略号 */}
-          <div className="text-[11px] text-zinc-400 dark:text-zinc-500 break-all font-mono" title={state.path}>
-            {state.path}
-            {data?.size != null ? ` · ${fmtSize(data.size)}` : ''}
-            {data?.kind === 'directory' && data.entries
-              ? ` · ${t('debug.preview.entryCount', { n: data.entries.length })}`
-              : ''}
-          </div>
+          </button>
+          {pathOpen && (
+            <div className="text-[11px] text-zinc-400 dark:text-zinc-500 break-all font-mono" title={state.path}>
+              {state.path}
+              {data?.size != null ? ` · ${fmtSize(data.size)}` : ''}
+              {data?.kind === 'directory' && data.entries
+                ? ` · ${t('debug.preview.entryCount', { n: data.entries.length })}`
+                : ''}
+            </div>
+          )}
         </div>
         <button
           type="button"

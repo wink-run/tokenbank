@@ -128,6 +128,13 @@ test('管理口：读文件、分段读、别的网站来的请求挡掉', async
   assert.equal(r.status, 200);
   assert.equal(r.body, 'hello world');
   assert.match(r.headers['content-type'], /text\/plain/);
+  assert.match(r.headers['content-security-policy'], /sandbox allow-same-origin/);
+  const html = path.join(HOME, 'page.html');
+  fs.writeFileSync(html, '<p>ok</p>');
+  const page = await request(`/api/fs/${tok}${encodeURI(html)}`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers['content-security-policy'], /allow-scripts/);
+  assert.doesNotMatch(page.headers['content-security-policy'], /allow-same-origin/);
   const part = await request(`/api/fs/${tok}${encodeURI(file)}`, { headers: { Range: 'bytes=6-' } });
   assert.equal(part.status, 206);
   assert.equal(part.body, 'world');

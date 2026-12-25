@@ -338,7 +338,7 @@ export function sendMessage(key, agent, text, ctx = {}) {
     lastUsedAt: Date.now(),
   }));
   const sessionId = state.convs[key].sessionId;
-  if (agent.playground) runOwn(key, reply.id, executor, assigned ? said : buildPrompt(history, said), sessionId, { ...payload, agents: ctx.agents });
+  if (agent.playground) runOwn(key, reply.id, executor, assigned ? said : buildPrompt(history, said), sessionId, { ...payload, agents: ctx.agents, author: ctx.author, turnText: body });
   else runCloud(key, reply.id, agent, ctx.loggedIn || conv?.shareId ? buildPrompt(history, said) : said, payload, { ...ctx, turnText: body });
   return true;
 }
@@ -534,7 +534,7 @@ function rebuildFromSteps(steps) {
 
 function runOwn(key, msgId, agent, prompt, sessionId, payload = {}) {
   const api = window.electronAPI?.agent;
-  const ctl = { stopped: false, taskId: null, off: null, timer: null, agents: payload.agents || [] };
+  const ctl = { stopped: false, taskId: null, off: null, timer: null, share: null, agents: payload.agents || [] };
   const cleanup = () => { ctl.off?.(); clearTimeout(ctl.timer); };
   ctl.stop = () => {
     ctl.stopped = true;
@@ -548,6 +548,10 @@ function runOwn(key, msgId, agent, prompt, sessionId, payload = {}) {
   (async () => {
     try {
       if (!api?.execute) throw Object.assign(new Error('bridge'), { kind: 'bridge' });
+      // 分享出去的对话：先抢这一轮，别人正在说就停
+      const claimed = await claimShareTurn(key, payload, ctl);
+      if (claimed === 'stop') return;
+      if (claimed === 'busy') return;
       const raw = agent.raw || agent;
       let workingDir = '';
       try { workingDir = localStorage.getItem('tokenbank.agentWorkingDir') || ''; } catch { /* 用默认 */ }
@@ -592,6 +596,12 @@ function runOwn(key, msgId, agent, prompt, sessionId, payload = {}) {
       if (!r?.success) throw new Error(r?.error || 'failed');
       ctl.taskId = r.taskId;
       patchMessage(key, msgId, { taskId: r.taskId });
+      // 分享里的这一轮：让打开链接的人也能接上正在写的回复
+      if (ctl.share) {
+        cloudJson(`/api/agent-chats/shares/${encodeURIComponent(ctl.share.id)}/turn/task`, {
+          method: 'POST', body: { token: ctl.share.token, task_id: ctl.taskId },
+        }).catch(() => {});
+      }
       followOwn(key, msgId, ctl);
     } catch (e) {
       cleanup();
@@ -806,22 +816,8 @@ function runCloud(key, msgId, agent, prompt, payload = {}, ctx = {}) {
     ctl.ctrl = new AbortController();
     try {
       // 分享出去的对话：先抢这一轮的发言权，别人正在说就等他说完（和网页同一套）
-      const shareId = state.convs[key]?.shareId;
-      if (shareId) {
-        const token = newId('t');
-        const { res: tr, data: td } = await cloudJson(`/api/agent-chats/shares/${encodeURIComponent(shareId)}/turn`, {
-          method: 'POST', body: { token, author: ctx.author || '', text: ctx.turnText || '' },
-        });
-        if (ctl.stopped) return;
-        if (tr.status === 409) {
-          const who = td?.turn?.author || td?.detail?.turn?.author || '';
-          finishMessage(key, msgId, { error: who, errorKind: 'turnBusy' });
-          return;
-        }
-        if (!state.convs[key]) return;
-        if (tr.status === 404) setConv(key, () => NO_SHARE); // 分享被删了，接着当普通对话聊
-        else if (tr.ok) ctl.share = { id: shareId, token };
-      }
+      const claimed = await claimShareTurn(key, ctx, ctl);
+      if (claimed === 'stop' || claimed === 'busy') return;
       const res = await fetch(`${cloudBase()}/api/agent-tasks`, {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
@@ -926,6 +922,11 @@ function toShareMessages(messages) {
         o.finishedAt = m.endedAt;
         if (m.startedAt) o.durationMs = m.endedAt - m.startedAt;
       }
+      // 对方能打开的成品只留中转地址
+      const arts = (m.artifacts || []).filter((f) => f?.url).map((f) => ({
+        name: f.name || 'file', mime: f.mime || '', kind: f.kind === 'image' ? 'image' : 'file', url: f.url,
+      }));
+      if (arts.length) o.artifacts = arts;
     }
     return o;
   });
@@ -943,6 +944,7 @@ function fromShareMessages(list) {
       ...(m.role === 'user' && m.quote ? { quote: String(m.quote) } : {}),
       ...(Array.isArray(m.files) && m.files.length ? { files: m.files } : {}),
       ...(Array.isArray(m.images) && m.images.length ? { images: m.images } : {}),
+      ...(Array.isArray(m.artifacts) && m.artifacts.length ? { artifacts: m.artifacts } : {}),
       ...(m.startedAt ? { startedAt: Number(m.startedAt) } : {}),
       ...(m.finishedAt ? { endedAt: Number(m.finishedAt) } : {}),
     }));
@@ -999,6 +1001,30 @@ export async function syncShare(key) {
     const prev = state.convs[key]?.foreignTurn || null;
     if (JSON.stringify(prev) !== JSON.stringify(turn)) setConv(key, () => ({ foreignTurn: turn }));
   } catch { /* 网络不好下次再拉 */ }
+}
+
+/**
+ * 分享对话里抢这一轮发言权。
+ * 返回 'stop'（已取消）、'busy'（别人正在说）或 null（没分享 / 已抢到 / 分享已删）。
+ */
+async function claimShareTurn(key, ctx, ctl) {
+  const shareId = state.convs[key]?.shareId;
+  if (!shareId) return null;
+  const token = newId('t');
+  const { res: tr, data: td } = await cloudJson(`/api/agent-chats/shares/${encodeURIComponent(shareId)}/turn`, {
+    method: 'POST', body: { token, author: ctx.author || '', text: ctx.turnText || '' },
+  });
+  if (ctl.stopped) return 'stop';
+  const msgId = (state.convs[key]?.messages || []).filter((m) => m.pending).slice(-1)[0]?.id;
+  if (tr.status === 409) {
+    const who = td?.turn?.author || td?.detail?.turn?.author || '';
+    if (msgId) finishMessage(key, msgId, { error: who, errorKind: 'turnBusy' });
+    return 'busy';
+  }
+  if (!state.convs[key]) return 'stop';
+  if (tr.status === 404) setConv(key, () => NO_SHARE); // 分享被删了，接着当普通对话聊
+  else if (tr.ok) ctl.share = { id: shareId, token };
+  return null;
 }
 
 /** 这一轮结束：成功就把这一问一答写回记录，交出发言权 */

@@ -16,18 +16,20 @@ function buildCodexArgs(prompt, { workingDir, continueSession, cliSessionId } = 
     if (cliSessionId) base.push(String(cliSessionId));
     else base.push('--last');
   }
-  base.push(prompt);
+  // 提示词走 stdin，argv 只留 `-`
+  void prompt;
+  base.push('-');
   return base;
 }
 
 assert.deepStrictEqual(
   buildCodexArgs('hello', { workingDir: '/tmp/proj' }),
-  ['exec', '--cd', '/tmp/proj', '--dangerously-bypass-approvals-and-sandbox', '--json', '--skip-git-repo-check', 'hello'],
+  ['exec', '--cd', '/tmp/proj', '--dangerously-bypass-approvals-and-sandbox', '--json', '--skip-git-repo-check', '-'],
 );
 
 assert.deepStrictEqual(
   buildCodexArgs('continue task', { workingDir: '/tmp/proj', continueSession: true }),
-  ['exec', '--cd', '/tmp/proj', '--dangerously-bypass-approvals-and-sandbox', '--json', '--skip-git-repo-check', 'resume', '--last', 'continue task'],
+  ['exec', '--cd', '/tmp/proj', '--dangerously-bypass-approvals-and-sandbox', '--json', '--skip-git-repo-check', 'resume', '--last', '-'],
 );
 
 assert.deepStrictEqual(
@@ -36,7 +38,7 @@ assert.deepStrictEqual(
     continueSession: true,
     cliSessionId: 'thr_abc123',
   }),
-  ['exec', '--cd', '/tmp/proj', '--dangerously-bypass-approvals-and-sandbox', '--json', '--skip-git-repo-check', 'resume', 'thr_abc123', 'fix tests'],
+  ['exec', '--cd', '/tmp/proj', '--dangerously-bypass-approvals-and-sandbox', '--json', '--skip-git-repo-check', 'resume', 'thr_abc123', '-'],
 );
 
 console.log('codex-build-args.test.js OK');
@@ -56,12 +58,13 @@ function buildCodexOrchArgs(prompt, { workingDir, profileName, continueSession, 
     '--dangerously-bypass-approvals-and-sandbox',
     '--json', '--skip-git-repo-check', '-p', profileName,
   );
-  return [...injectCodexResumeArgs(extra, { continueSession, cliSessionId }), prompt];
+  void prompt;
+  return [...injectCodexResumeArgs(extra, { continueSession, cliSessionId }), '-'];
 }
 
 assert.deepStrictEqual(
   buildCodexOrchArgs('hello', { workingDir: '/tmp/proj', profileName: 'tokenbank-orch-task_1' }),
-  ['exec', '--cd', '/tmp/proj', '--dangerously-bypass-approvals-and-sandbox', '--json', '--skip-git-repo-check', '-p', 'tokenbank-orch-task_1', 'hello'],
+  ['exec', '--cd', '/tmp/proj', '--dangerously-bypass-approvals-and-sandbox', '--json', '--skip-git-repo-check', '-p', 'tokenbank-orch-task_1', '-'],
 );
 
 assert.deepStrictEqual(
@@ -71,7 +74,7 @@ assert.deepStrictEqual(
     continueSession: true,
     cliSessionId: 'thr_abc',
   }),
-  ['exec', '--cd', '/tmp/proj', '--dangerously-bypass-approvals-and-sandbox', '--json', '--skip-git-repo-check', '-p', 'tokenbank-orch-task_1', 'resume', 'thr_abc', 'continue'],
+  ['exec', '--cd', '/tmp/proj', '--dangerously-bypass-approvals-and-sandbox', '--json', '--skip-git-repo-check', '-p', 'tokenbank-orch-task_1', 'resume', 'thr_abc', '-'],
 );
 
 console.log('codex-orchestrator-args-order.test OK');

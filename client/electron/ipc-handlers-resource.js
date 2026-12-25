@@ -16,6 +16,23 @@ function expandHome(p) {
   return s;
 }
 
+/** 任务成品目录 .../outputs/task_xxx；没有则返回空 */
+function taskOutputRoot(resolved) {
+  const s = String(resolved || '').replace(/\\/g, '/');
+  const m = /^(.*?\/outputs\/task_[^/]+)/i.exec(s);
+  return m ? m[1] : '';
+}
+
+/** Token Bank 成品根目录 .tokenbank/outputs 本身，以及其中不属于某个 task 的路径，不允许预览浏览 */
+function isOutsideTaskOutputs(resolved) {
+  const s = String(resolved || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const m = /^(.*?\/\.tokenbank\/outputs)(?:\/(.*))?$/i.exec(s);
+  if (!m) return false;
+  const rest = m[2] || '';
+  if (!rest) return true;
+  return !/^task_[^/]+/i.test(rest);
+}
+
 // 游乐场应用内预览：目录列表 / 文本 / Markdown / HTML / 图片
 const PREVIEW_TEXT_MAX = 1.5 * 1024 * 1024;   // 1.5MB
 const PREVIEW_IMAGE_MAX = 12 * 1024 * 1024;   // 12MB
@@ -582,9 +599,15 @@ function registerResourceHandlers() {
     try {
       const resolved = path.resolve(expandHome(String(targetPath).replace(/^file:\/\//i, '')));
       if (!fs.existsSync(resolved)) return { success: false, error: 'not_found' };
+      // 不允许预览当前 task 的上级目录（outputs 根等）
+      if (isOutsideTaskOutputs(resolved)) return { success: false, error: 'forbidden' };
       const st = fs.statSync(resolved);
       const name = path.basename(resolved);
-      const parent = path.dirname(resolved);
+      const taskRoot = taskOutputRoot(resolved);
+      // 已经在 task 根目录时，上级不再暴露出去
+      const parent = taskRoot && path.resolve(resolved) === path.resolve(taskRoot)
+        ? resolved
+        : path.dirname(resolved);
 
       // 文件夹：列出子项
       if (st.isDirectory()) {

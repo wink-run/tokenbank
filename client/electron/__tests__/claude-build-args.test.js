@@ -51,7 +51,8 @@ test('buildClaudeCodeArgs streams instead of sync json', () => {
   assert.ok(args.includes('--output-format'));
   assert.ok(args.includes('stream-json'));
   assert.ok(!args.includes('--append-system-prompt'));
-  assert.equal(args[args.length - 1], 'hello');
+  // 文本提示词改走 stdin，不再作为 argv 尾参
+  assert.ok(!args.includes('hello'));
   assert.ok(!args.join('\n').includes('产物交付'));
 });
 
@@ -61,11 +62,18 @@ test('buildClaudeCodeArgs multimodal omits argv prompt (stdin carries images)', 
   assert.ok(!args.includes('hello'));
 });
 
+test('buildClaudeCodeArgs keeps a long prompt out of argv', () => {
+  const prompt = '技'.repeat(80_000);
+  const args = buildClaudeCodeArgs(prompt, { continueSession: false });
+  assert.ok(!args.includes(prompt));
+  assert.ok(args.every((a) => String(a).length < 1000));
+});
+
 test('buildClaudeCodeArgs includes resume before print flags', () => {
   const args = buildClaudeCodeArgs('hello', { continueSession: true, cliSessionId: VALID_SID });
   assert.deepEqual(args.slice(0, 2), ['--resume', VALID_SID]);
   assert.ok(!args.includes('--append-system-prompt'));
-  assert.equal(args[args.length - 1], 'hello');
+  assert.ok(!args.includes('hello'));
 });
 
 test('buildClaudeMultimodalStdin embeds image blocks', () => {

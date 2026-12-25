@@ -42,7 +42,7 @@ test('withClaudeDeliverySystemArgs appends system prompt', () => {
 
 test('本地 Claude 启动不附产物交付规则', () => {
   const args = buildClaudeCodeArgs('写首诗');
-  assert.equal(args[args.length - 1], '写首诗');
+  assert.ok(!args.includes('写首诗'));
   assert.ok(!args.includes('--append-system-prompt'));
   assert.ok(!args.join('\n').includes('产物交付'));
   assert.ok(!args.join('\n').includes('【Token Bank 出租】'));

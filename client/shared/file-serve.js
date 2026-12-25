@@ -71,6 +71,30 @@ function parseRange(header, size) {
   return { start, end };
 }
 
+/** 图片、文本等：禁止脚本，避免借管理口同源去调接口 */
+const CSP_EMBED = "sandbox allow-same-origin; default-src 'self' data: blob:; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:";
+/**
+ * 系统浏览器打开的 HTML / SVG：允许脚本和常见网页资源。
+ * 不给 allow-same-origin，页面拿不到管理口的源，也就调不了本机接口。
+ */
+const CSP_PAGE = [
+  'sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads',
+  "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'",
+  "script-src * 'unsafe-inline' 'unsafe-eval' blob: data:",
+  "style-src * 'unsafe-inline' data:",
+  'img-src * data: blob:',
+  'media-src * data: blob:',
+  'font-src * data:',
+  'connect-src *',
+  'frame-src *',
+  'worker-src * blob:',
+].join('; ');
+
+function isBrowsablePage(file) {
+  const ext = path.extname(file).toLowerCase();
+  return ext === '.html' || ext === '.htm' || ext === '.svg';
+}
+
 /**
  * 发送文件。filePath 已经过 resolveReadable 校验。
  * @param {{ download?: boolean }} [opts]
@@ -82,8 +106,8 @@ function sendFile(req, res, file, stat, { download = false } = {}) {
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'private, max-age=60',
     'Last-Modified': stat.mtime.toUTCString(),
-    // 防止 HTML / SVG 里的脚本借管理口的源去调接口
-    'Content-Security-Policy': "sandbox allow-same-origin; default-src 'self' data: blob:; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:",
+    // 下载当附件；浏览器里打开的网页要能跑脚本
+    'Content-Security-Policy': (!download && isBrowsablePage(file)) ? CSP_PAGE : CSP_EMBED,
     'X-Content-Type-Options': 'nosniff',
   };
   if (download) {

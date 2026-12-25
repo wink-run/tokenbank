@@ -7,6 +7,7 @@ import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import { useLang } from '../store/lang';
 import { useAuth } from '../store/index';
 import { getPublicCommunityAgent } from '../api/client';
+import { isNativeApp } from '../platform/native';
 import { StreamMarkdownContent, ZoomImage, LinkifiedText } from '../components/RichMediaContent';
 import { TaskArtifacts } from '../components/ExecutionResult';
 import LocalFilePreviewHost from '../components/LocalFilePreview';
@@ -235,10 +236,45 @@ function msgTime(t, ts) {
   return `${d.getFullYear() === now.getFullYear() ? md : `${d.getFullYear()}-${md}`} ${hm}`;
 }
 
-/** 右上角「历史」打开：这个智能体以前的对话，点一段接着聊 */
-function HistoryList({ chatKey, agentId, shares, onPick }) {
+/** 执行中点开历史：只读看那段对话，不换掉正在跑的会话 */
+function HistoryPreview({ title, messages, onBack }) {
+  const { t } = useLang();
+  return (
+    <div className="w-full pb-2 flex flex-col gap-3">
+      <button type="button" onClick={onBack}
+        className="self-start px-1 text-[15px] text-blue-600 dark:text-blue-400">
+        ‹ {t('mobile.chat.historyBack')}
+      </button>
+      {title && <div className="px-1 text-[13px] text-zinc-500 dark:text-zinc-400 truncate">{title}</div>}
+      {(messages || []).map((m, i) => (
+        m.role === 'user' ? (
+          <div key={m.id || i} className="self-end max-w-[85%]">
+            <div className="rounded-2xl px-3 py-2 text-[15px] whitespace-pre-wrap break-words bg-blue-600 text-white">
+              <LinkifiedText text={m.content} />
+            </div>
+          </div>
+        ) : (
+          <div key={m.id || i} className="self-start max-w-[92%]">
+            <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 px-3 py-2 text-[15px] text-zinc-800 dark:text-zinc-100">
+              {m.content
+                ? <StreamMarkdownContent content={m.content} density="reading" className="text-[15px]" />
+                : <span className="text-zinc-400">…</span>}
+            </div>
+          </div>
+        )
+      ))}
+    </div>
+  );
+}
+
+/** 右上角「历史」打开：这个智能体以前的对话。空闲时点一段接着聊；执行中只查看 */
+function HistoryList({ chatKey, agentId, shares, onPick, running }) {
   const { t } = useLang();
   const list = useHistory(chatKey);
+  const [preview, setPreview] = useState(null); // { title, messages }，执行中查看用
+  if (preview) {
+    return <HistoryPreview title={preview.title} messages={preview.messages} onBack={() => setPreview(null)} />;
+  }
   return (
     <div className="w-full pb-2 flex flex-col gap-4">
       {shares?.length > 0 && (
@@ -246,7 +282,12 @@ function HistoryList({ chatKey, agentId, shares, onPick }) {
           <div className="px-4 pb-1.5 text-[13px] text-zinc-500 dark:text-zinc-400">{t('mobile.chat.shared', { n: shares.length })}</div>
           <div className="rounded-2xl bg-white dark:bg-zinc-900 overflow-hidden">
             {shares.map((x, i) => (
-              <button key={x.id} type="button" onClick={() => { openShare(chatKey, agentId, x); haptic('tap'); onPick?.(); }}
+              <button key={x.id} type="button" onClick={() => {
+                haptic('tap');
+                // 执行中只看分享内容，不把当前会话换掉
+                if (running) { setPreview({ title: x.preview || '…', messages: x.messages }); return; }
+                openShare(chatKey, agentId, x); onPick?.();
+              }}
                 className={`tb-press w-full text-left px-4 py-2.5 ${i ? 'border-t border-zinc-900/[0.06] dark:border-white/10' : ''}`}>
                 <div className="text-[15px] text-zinc-900 dark:text-zinc-100 truncate">{x.preview || '…'}</div>
                 <div className="text-[12px] text-zinc-400 truncate">
@@ -263,7 +304,12 @@ function HistoryList({ chatKey, agentId, shares, onPick }) {
       <div className="rounded-2xl bg-white dark:bg-zinc-900 overflow-hidden">
         {list.map((h, i) => (
           <div key={h.sessionId} className="flex items-center">
-            <button type="button" onClick={() => { openHistory(chatKey, h.sessionId); haptic('tap'); onPick?.(); }}
+            <button type="button" onClick={() => {
+              haptic('tap');
+              // 执行中只读打开，避免换会话打断当前任务
+              if (running) { setPreview({ title: historyTitle(h), messages: h.messages }); return; }
+              openHistory(chatKey, h.sessionId); onPick?.();
+            }}
               className={`tb-press min-w-0 flex-1 text-left pl-4 py-2.5 ${i ? 'border-t border-zinc-900/[0.06] dark:border-white/10' : ''}`}>
               <div className="text-[15px] text-zinc-900 dark:text-zinc-100 truncate">{historyTitle(h)}</div>
               <div className="text-[12px] text-zinc-400">{msgTime(t, h.updatedAt)} · {t('mobile.chat.historyCount', { n: h.messages.length })}</div>
@@ -313,8 +359,11 @@ export default function AgentChat({ agents = [] }) {
   }, [key]);
   useEffect(() => {
     if (agent || location.state?.playground) return;
+    // 分享链接用的是 assistantId 或本机 id，先在自己的智能体里对上
+    const local = agents.find((a) => a.id === id || a.assistantId === id);
+    if (local) { setAgent(local); return; }
     getPublicCommunityAgent(id).then((r) => setAgent(r.data?.agent || r.data || null)).catch(() => {});
-  }, [id, agent]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, agent, agents]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 草稿：打开时读一次，打字时存回去；之后只有本页自己改输入框，避免和打字抢
   useEffect(() => {
@@ -382,8 +431,9 @@ export default function AgentChat({ agents = [] }) {
   // 访客只能试一轮：已经有一轮完成的回答就要求登录
   const guestUsed = !own && !user && messages.some((m) => m.role === 'assistant' && !m.pending && !m.error);
   const offline = target && target.kind !== 'route' && target.online === false;
-  // 市场上的（经云端执行的）才能分享和续聊：分享记录挂在云端名片上
+  // 市场上的经云端执行；自己的会话也可以分享出去给别人看
   const cloud = !!agent && !own && agent.kind !== 'route';
+  const shareAgentId = agent?.assistantId || agent?.id || id;
   const me = authorLabel(user);
   const ctx = {
     loggedIn: !!user,
@@ -401,7 +451,9 @@ export default function AgentChat({ agents = [] }) {
     if (!linkShare || conv?.shareId === linkShare) return undefined;
     let alive = true;
     fetchShare(linkShare).then((share) => {
-      if (alive && share && (!share.assistant_id || share.assistant_id === id)) openShare(key, id, share);
+      if (alive && share && (!share.assistant_id || share.assistant_id === id || share.assistant_id === shareAgentId)) {
+        openShare(key, shareAgentId, share);
+      }
     });
     return () => { alive = false; };
   }, [linkShare]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -416,11 +468,11 @@ export default function AgentChat({ agents = [] }) {
 
   // 打开历史时顺带拉一下云端分享过的对话
   useEffect(() => {
-    if (!showHistory || !cloud || !user) return;
+    if (!showHistory || !user || !shareAgentId) return;
     let alive = true;
-    listShares(agent.id).then((list) => { if (alive) setShares(list); });
+    listShares(shareAgentId).then((list) => { if (alive) setShares(list); });
     return () => { alive = false; };
-  }, [showHistory, cloud, user, agent?.id]);
+  }, [showHistory, user, shareAgentId]);
 
   async function addFiles(fileList) {
     setAttErr('');
@@ -464,17 +516,23 @@ export default function AgentChat({ agents = [] }) {
   async function share() {
     if (!user) { signIn(); return; }
     setShareNote('');
-    const r = await shareConv(key, agent.id, me);
+    const r = await shareConv(key, shareAgentId, me);
     if (r.error === 'auth') { signIn(); return; }
     if (!r.url) { setShareNote(t('mobile.chat.shareFail')); return; }
     haptic('tap');
+    // 发出去的是一段引导语加链接，对方先知道这是谁的对话
+    const intro = me
+      ? t('mobile.chat.shareIntro', { who: me })
+      : t('mobile.chat.shareIntroPlain');
+    const text = `${intro}\n${r.url}`;
     try {
-      if (navigator.share) { await navigator.share({ title: name, url: r.url }); return; }
+      // App 里系统分享面板经常不弹，和邀请好友一样直接复制
+      if (!isNativeApp() && navigator.share) { await navigator.share({ title: name, text: intro, url: r.url }); return; }
     } catch (e) {
       if (e?.name === 'AbortError') return; // 用户关掉了分享面板
     }
-    const ok = await navigator.clipboard?.writeText(r.url).then(() => true, () => false);
-    setShareNote(ok ? t('mobile.chat.shareCopied') : r.url);
+    const ok = await navigator.clipboard?.writeText(text).then(() => true, () => false);
+    setShareNote(ok ? t('mobile.chat.shareCopied') : text);
     setTimeout(() => setShareNote(''), 2500);
   }
   function stop() {
@@ -513,14 +571,14 @@ export default function AgentChat({ agents = [] }) {
               </div>
             )}
           </div>
-          {cloud && (
+          {!!agent && (
             <button type="button" onClick={share} disabled={running || !messages.length}
               aria-label={t('mobile.chat.share')}
               className={`w-9 h-9 flex items-center justify-center disabled:opacity-30 ${conv?.shareId ? 'text-green-600 dark:text-green-400' : 'text-blue-600 dark:text-blue-400'}`}>
               <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 15V3" /><path d="m7 8 5-5 5 5" /><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" /></svg>
             </button>
           )}
-          <button type="button" onClick={() => setShowHistory((v) => !v)} disabled={running || (!history.length && !(cloud && user))}
+          <button type="button" onClick={() => setShowHistory((v) => !v)} disabled={!history.length && !user}
             aria-label={t('mobile.chat.historyOpen')} aria-pressed={showHistory}
             className={`w-9 h-9 flex items-center justify-center rounded-full disabled:opacity-30 ${showHistory ? 'bg-blue-600 text-white' : 'text-blue-600 dark:text-blue-400'}`}>
             <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" /></svg>
@@ -545,7 +603,7 @@ export default function AgentChat({ agents = [] }) {
       <div className="relative flex-1 min-h-0">
         {showHistory && (
           <div className="absolute inset-0 z-20 overflow-y-auto bg-zinc-100 dark:bg-zinc-950 px-3 py-3">
-            <HistoryList chatKey={key} agentId={agent?.id} shares={shares} onPick={() => setShowHistory(false)} />
+            <HistoryList chatKey={key} agentId={shareAgentId} shares={shares} running={running} onPick={() => setShowHistory(false)} />
             {!history.length && !shares.length && (
               <div className="pt-10 text-center text-[13px] text-zinc-500">{t('mobile.chat.historyEmpty')}</div>
             )}

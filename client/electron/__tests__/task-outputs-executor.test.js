@@ -38,7 +38,8 @@ async function runOnce({ delivery, confined = false, link, outcome = 'ok', taskO
   executor._resolveLaunchSpec = () => ({ executable: 'fake-agent', argPrefix: [] });
   executor._recordCost = async () => {};
   executor._runAgentProcess = async (_taskId, _agentId, _exe, args, opts) => {
-    seen.prompt = args[args.length - 1];
+    // Codex 提示词已改走 stdin；没有 stdin 时再回退到 argv 尾参
+    seen.prompt = opts.stdinPayload != null ? String(opts.stdinPayload) : args[args.length - 1];
     seen.outputDir = opts.outputDir;
     const png = path.join(paintDir, 'painting.png');
     fs.writeFileSync(png, Buffer.from('png'));
