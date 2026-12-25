@@ -1474,10 +1474,11 @@ class AgentExecutor extends EventEmitter {
     const phoneConv = String(options.sessionKey || '').startsWith('ios:');
     if (!prevMesh && (options.continueSession || phoneConv)) {
       try {
+        // created_at 同毫秒时，用 rowid 保证取到后插入的那一轮（否则会接到更早的任务上）
         const row = this._getDb().prepare(`
           SELECT id FROM agent_tasks
           WHERE id LIKE 'mesh:%' AND agent_id = ? AND json_extract(context, '$.sessionKey') = ?
-          ORDER BY created_at DESC LIMIT 1
+          ORDER BY created_at DESC, rowid DESC LIMIT 1
         `).get(String(agentId).trim(), options.sessionKey || String(agentId).trim());
         if (row?.id) prevMesh = row.id;
       } catch { /* 找不到就开新会话 */ }
