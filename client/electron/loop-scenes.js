@@ -31,13 +31,53 @@ function field(value, max) {
   return value.trim();
 }
 
+// Keep raw executor errors, paths and credentials out of the workspace and chat.
+function failureKind(error) {
+  const msg = String(error || '');
+  if (/\b(?:401|403)\b|鉴权|授权|认证|unauthori[sz]ed|forbidden/i.test(msg)) return 'auth';
+  if (/\b429\b|限流|rate limit/i.test(msg)) return 'limit';
+  if (/超时|timed? ?out/i.test(msg)) return 'timeout';
+  if (/离线|offline|unreachable|无法连接|ECONNREFUSED/i.test(msg)) return 'offlineIssue';
+  if (/未安装|not found|ENOENT|没有这条智能体路由/i.test(msg)) return 'missing';
+  return 'inspect';
+}
+
+// Explicit selection only. All members must still be independent at commit time.
+// Reuse the first loop's stable scene ID. No scheduling or credential changes.
+function group(service,{loopIds,name,goal}) {
+  if (!Array.isArray(loopIds) || !loopIds.length || loopIds.length>100 ||
+      new Set(loopIds).size!==loopIds.length || loopIds.some(id=>typeof id!=='string' || !id))
+    fail('请检查所选例程',400);
+  const {db}=service, [id,...rest]=loopIds;
+  return db.transaction(()=>{
+    const occupied=db.prepare(`SELECT 1 FROM loop_scene_members WHERE loop_id=? OR scene_id=?
+      UNION ALL SELECT 1 FROM loop_scene_goals WHERE scene_id=? LIMIT 1`);
+    for (const loopId of loopIds) {
+      if (service.row(loopId).archived || occupied.get(loopId,loopId,loopId)) fail('所选例程已归档或已分组，请刷新');
+    }
+    writeGoal(service,id,0,field(name,60),field(goal,300));
+    for (const loopId of rest) attach(service,{id,version:1},loopId);
+    return {id};
+  }).immediate();
+}
+
+function results(db,{before}={}) {
+  const cursor=before ? db.prepare('SELECT rowid n FROM loop_runs WHERE id=?').get(before)?.n : null;
+  if (before && !cursor) fail('记录已清理，请重新打开');
+  const rows=db.prepare(`SELECT r.id,r.loop_id,l.name,r.finished_at,substr(r.summary,1,500) AS summary
+    FROM loop_runs r JOIN loops l ON l.id=r.loop_id
+    WHERE l.archived=0 AND r.history_epoch=l.history_epoch AND r.status='completed'
+      AND r.rowid<? ORDER BY r.rowid DESC LIMIT 21`).all(cursor ?? Number.MAX_SAFE_INTEGER);
+  return {items:rows.slice(0,20),more:rows.length>20};
+}
+
 function board(db) {
   // One consistent read. Do not expose prompts, event payloads, keys or raw errors.
   const rows = db.prepare(`
     SELECT l.id,l.name,l.enabled,l.target,l.collaboration,l.next_run,l.needs_attention,l.trigger_json,
       coalesce(m.scene_id,l.id) AS scene_id,g.name AS scene_name,g.goal,g.version,
       v.revision,v.confirmed,v.reviewed_at,
-      r.id AS run_id,r.goal_version,r.scene_id AS run_scene,r.status,r.created_at,r.waiting,substr(r.summary,1,160) AS summary,
+      r.id AS run_id,r.goal_version,r.scene_id AS run_scene,r.status,r.created_at,r.waiting,r.error,substr(r.summary,1,160) AS summary,
       (SELECT count(*) FROM loop_inbox WHERE loop_id=l.id) AS queued
     FROM loops l
     LEFT JOIN loop_scene_members m ON m.loop_id=l.id
@@ -51,13 +91,13 @@ function board(db) {
   `).all();
   const scenes = new Map();
   for (const row of rows) {
-    const { scene_id:id, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, waiting, summary, ...loop } = row;
+    const { scene_id:id, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, waiting, error, summary, ...loop } = row;
     if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || loop.name, goal:goal || '', version:version || 0,
       review:{ revision:revision || 0, confirmed:!!confirmed, at:reviewed_at }, loops:[] });
     scenes.get(id).loops.push({
       ...loop, enabled:!!loop.enabled, needs_attention:!!loop.needs_attention,
       trigger:JSON.parse(trigger_json), lastRun:status ? { id:run_id, status, created_at, waiting, summary,
-        forGoal:!!goal && run_scene===id && goal_version===version } : null,
+        issue:status==='failed' ? failureKind(error) : null, forGoal:!!goal && run_scene===id && goal_version===version } : null,
     });
   }
   return { scenes:[...scenes.values()] };
@@ -199,4 +239,4 @@ function resources(db, agents, now) {
   };
 }
 
-module.exports = { review, resources, install, board, create, join, edit, beforeArchive, remove };
+module.exports = { group, results, review, resources, install, board, create, join, edit, beforeArchive, remove };

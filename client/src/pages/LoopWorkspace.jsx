@@ -1,14 +1,14 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { loopApi } from '../api/loops';
 import GuardianChat from '../components/GuardianChat';
 import { useDisplayPolling, usePageActive } from '../hooks/usePageActivity';
-import { draftFor, sceneHealth } from '../lib/loop-board.mjs';
+import { draftFor, sceneHealth, partitionScenes, shouldDraft } from '../lib/loop-board.mjs';
 import WorkHome from '../mobile/WorkHome';
 import { isNativeApp } from '../platform/native';
 import { useLang } from '../store/lang';
-import { LoopForm } from './Loops';
+import { LoopForm, TriggerText, WebhookPanel } from './Loops';
 
 const panel = 'rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900';
 const action = 'tb-press min-h-10 px-2 rounded-xl text-sm font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 disabled:opacity-50';
@@ -17,28 +17,24 @@ const field = 'block w-full min-h-11 mt-1 p-2 border border-zinc-200 dark:border
 const subtle = 'text-xs leading-5 text-zinc-500 dark:text-zinc-400';
 
 function FactorySummary({scenes,t}) {
-  const [open,setOpen] = useState(false);
   const [data,setData] = useState(null);
   useDisplayPolling(async()=>{
     try { setData(await loopApi('factoryResources')); }
     catch { setData({}); }
-  },120000,open);
+  },120000);
   const goals = scenes.filter(s=>s.goal);
   const metric = n => !data ? '…' : n==null ? t('board.unknown') : n.toLocaleString();
   const items = [
     ['loopCount',scenes.reduce((n,s)=>n+s.loops.length,0)],
-    ['goals',goals.length ? goals.filter(s=>s.review?.confirmed).length+' / '+goals.length : '—'],
+    ['goals',goals.length ? goals.filter(s=>s.review?.confirmed).length+' / '+goals.length : t('board.noGoals')],
     ['agents',metric(data?.agents)],['usage',metric(data?.tokens)],
   ];
-  return <details className="mb-4" onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary className="cursor-pointer text-sm text-zinc-600 dark:text-zinc-300 py-2">{t('board.factory')}</summary>
-    <dl className={panel+' grid grid-cols-2 sm:grid-cols-4 gap-3 px-4 py-3'}>
+  return <dl className="grid grid-cols-2 gap-4 py-2">
       {items.map(([name,n])=><div key={name}><dt className={subtle}>{t('board.'+name)}</dt><dd className="font-semibold tabular-nums break-words">{n}</dd></div>)}
       <div className={subtle+' col-span-full'}><dt className="sr-only">{t('board.factory')}</dt><dd>{t('board.scope')}
         {!!data?.unmetered && <span className="text-amber-700 dark:text-amber-300"> {t('board.unmetered',{n:data.unmetered})}</span>}
       </dd></div>
-    </dl>
-  </details>;
+  </dl>;
 }
 
 function GoalReview({scene,edit,busy,t}) {
@@ -87,78 +83,250 @@ function SceneEditor({ scene, candidates, onSubmit, onClose, busy, error, t }) {
   </div>;
 }
 
-function SceneCard({scene, scenes, openLoop, begin, ask, edit, busy, t, timezone}) {
-  const [open,setOpen] = useState(false);
-  const [editing,setEditing] = useState(null);
-  const [error,setError] = useState('');
-  const {latest,next,enabled,attention,running} = sceneHealth(scene.loops);
-  const run = latest?.lastRun;
-  const date = ms => new Date(ms).toLocaleString(undefined,{timeZone:timezone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-  const trigger = row => row.next_run != null && row.enabled ? date(row.next_run) : t('loops.'+row.trigger.kind);
-  const state = attention ? 'loops.attention' : running ? 'loops.running' : enabled ? 'loops.enabled' : 'loops.paused';
-  const pending = scene.loops.find(l=>l.needs_attention || l.lastRun?.waiting);
-  const close = () => { setEditing(null); setError(''); };
-  return <article className={panel+' min-w-0 p-4 sm:p-5 self-start'}>
-    <button type="button" className="flex w-full items-start gap-3 text-left" aria-expanded={open}
-      onClick={()=>{setOpen(!open);close();}} disabled={busy}>
-      <span className="min-w-0 flex-1">
-        <strong className="block break-words">{scene.name}</strong>
-        <span className={subtle}>{t('board.count',{n:scene.loops.length,enabled})}{scene.version>0 && ' · v'+scene.version}</span>
-      </span>
-      <span className={attention?'text-xs text-amber-600':enabled?'text-xs text-emerald-600':subtle}>{t(state)}{attention?' · '+attention:''}</span>
-    </button>
-    {scene.goal && <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300 whitespace-pre-wrap break-words">{scene.goal}</p>}
-    <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 my-4 text-sm">
-      <span className={subtle}>{t('board.recent')}</span>
-      {run ? <button className="text-left break-words hover:underline" onClick={()=>openLoop(latest.id)}>
-        {latest.name} · {t('loops.'+run.status)}
-        {run.summary && <span className={subtle+' block line-clamp-2'}>{run.summary}</span>}
-      </button> : <span>{t('loops.noRuns')}</span>}
-      <span className={subtle}>{t('loops.next')}</span>
-      <span className="break-words">{next ? trigger(next)+' · '+next.name : !enabled ? t('loops.paused') : t('board.onDemand')}</span>
+const paths = {
+  group:'M3 4h18v16H3z M7 8h4v4H7z M14 8h3 M14 12h3 M7 16h10',
+  branch:'M4 7a2 2 0 1 1 4 0 2 2 0 1 1-4 0 M16 7a2 2 0 1 1 4 0 2 2 0 1 1-4 0 M6 9v10m12-10v2q0 4-4 4H6',
+  ask:'M4 5h15v11H9l-5 4z M8 9h7 M8 12h4',
+  runtime:'M12 17H3V5h16v4 M7 20h5 M9 17v3 M15 11h6v10h-6z',
+  api:'m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+  results:'M3 12a9 9 0 1 0 2-6L3 8m0-5v5h5m4 0v5l3 2',
+  schedule:'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0 M12 7v6h4',
+  filter:'M3 6h18M6 12h12m-9 6h6',
+  task:'M3 13l4-8h10l4 8v6H3z M3 13h5l2 3h4l2-3h5',
+  plus:'M12 5v14M5 12h14', arrow:'M12 20V4m-7 7 7-7 7 7',
+  spark:'M2 12c0-8 7-7 10 0s10 8 10 0-7-7-10 0-10 8-10 0z',
+};
+function Icon({name,size=16}) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" className="shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={paths[name]}/></svg>;
+}
+const link='inline-flex items-center justify-center gap-1.5 min-h-9 text-[13px] text-slate-600 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-50';
+const muted='text-[13px] leading-5 text-slate-500 dark:text-zinc-400';
+const mark='inline-flex items-center gap-1.5 text-xs whitespace-nowrap';
+const dot='inline-block rounded-full w-1.5 h-1.5 bg-current';
+const split='divide-y divide-zinc-200/80 dark:divide-zinc-700';
+function Sheet({title,children,onClose,busy,t}) {
+  const ref=useRef(null);
+  useEffect(()=>{
+    const dialog=ref.current;
+    dialog.showModal();
+    return ()=>dialog.close();
+  },[]);
+  return createPortal(<dialog ref={ref} aria-labelledby="workspace-sheet" onCancel={e=>{e.preventDefault();if(!busy)onClose();}}
+    onClick={e=>{if(!busy && e.target===ref.current)onClose();}}
+    className={panel+' w-[min(94vw,36rem)] p-0 max-h-[82dvh] text-zinc-900 dark:text-zinc-100 backdrop:bg-slate-950/25 shadow-xl'}>
+    <div className="px-4 sm:px-6 pb-5">
+      <div className="sticky top-0 z-10 bg-white dark:bg-zinc-900 flex items-center gap-3 py-3">
+        <h2 className="text-base font-semibold break-words min-w-0 flex-1" id="workspace-sheet">{title}</h2>
+        <button type="button" className={action} disabled={busy} onClick={onClose}>{t('loops.close')} ×</button>
+      </div>
+      {children}
     </div>
-    {pending && <button className="w-full px-3 py-2 rounded-xl text-sm bg-amber-500/10 text-amber-700 dark:text-amber-300 text-left break-words"
-      onClick={()=>openLoop(pending.id)}>{t('loops.attention')} · {pending.name} ›</button>}
-    {open && <div className="mt-3 border-t border-zinc-200 dark:border-zinc-700">
-      {scene.goal && scene.review && !editing && <GoalReview key={scene.version} {...{scene,edit,busy,t}}/>}
-      {scene.loops.map(row=><button key={row.id} className="w-full flex items-center text-left py-3 gap-2 hover:text-blue-600" onClick={()=>openLoop(row.id)}>
-        <span className="min-w-0 flex-1 break-words"><b className="block text-sm font-medium">{row.name}</b>
-          <span className={subtle}>{trigger(row)} · {row.target}{row.collaboration && ' · '+t('board.'+row.collaboration)}{row.queued ? ' · '+t('loops.queued',{count:row.queued}) : ''}</span>
-        </span>
-        <span className={subtle}>{t(row.needs_attention?'loops.attention':row.enabled?'loops.enabled':'loops.paused')} ›</span>
-      </button>)}
-      {!editing && <button className={action} onClick={()=>setEditing(scene)}>{t('board.manage')}</button>}
-      {editing && <SceneEditor scene={editing} t={t} busy={busy} error={error} onClose={close}
-        candidates={scenes.filter(s=>s.id!==scene.id && !s.version && s.loops.length===1).map(s=>s.loops[0])}
-        onSubmit={async (op,input)=>{setError('');try{await edit(op,input);close();}catch(e){setError(e.message);}}} />}
-    </div>}
-    <div className="flex flex-wrap justify-between gap-1 mt-2 -mx-1">
-      <button className={action} onClick={()=>ask(scene)}>{t('board.ask')}</button>
-      <button className={action} disabled={busy} onClick={()=>begin(scene)}>＋ {t('board.add')}</button>
-      <button className={action} disabled={busy} aria-expanded={open} onClick={()=>{setOpen(!open);close();}}>{t(open?'board.less':'board.more')}</button>
+  </dialog>,document.body);
+}
+function GroupForm({singles,edit,busy,t}) {
+  const [ids,setIds]=useState([]);
+  const [name,setName]=useState(''), [goal,setGoal]=useState('');
+  const [error,setError]=useState('');
+  return <form className="space-y-3 text-sm" onSubmit={async e=>{
+    e.preventDefault(); setError('');
+    try { await edit('sceneGroup',{loopIds:ids,name,goal}); } catch(e){ setError(e.message); }
+  }}>
+    <p className={muted}>{t('board.linkHintShort')}</p>
+    <fieldset className={split}>{singles.map(({loops:[row]})=><label key={row.id} className="flex items-center gap-3 min-h-11 cursor-pointer">
+      <input type="checkbox" checked={ids.includes(row.id)} onChange={e=>setIds(e.target.checked?[...ids,row.id]:ids.filter(id=>id!==row.id))}/>
+      <span className="break-words min-w-0">{row.name} <span className={muted}>· {row.target} · {row.id.slice(-6)}</span></span>
+    </label>)}</fieldset>
+    <label className="block">{t('board.name')}<input className={field} required maxLength={60} value={name} onChange={e=>setName(e.target.value)}/></label>
+    <label className="block">{t('board.goal')}<textarea className={field} required maxLength={300} value={goal} onChange={e=>setGoal(e.target.value)}/></label>
+    {error && <p role="alert" className="text-red-600">{error}</p>}
+    <button className={primary} disabled={busy||!ids.length||!name.trim()||!goal.trim()}>{t('board.groupCreate')}</button>
+  </form>;
+}
+
+function Results({t,openLoop,date}) {
+  const [items,setItems]=useState([]), [more,setMore]=useState(true);
+  const [loading,setLoading]=useState(false), [error,setError]=useState('');
+  async function load(before) {
+    setLoading(true);setError('');
+    try {
+      const data=await loopApi('boardResults',{before});
+      setItems(prev=>before?[...prev,...data.items]:data.items);setMore(data.more);
+    } catch(e) {setError(e.message);} finally {setLoading(false);}
+  }
+  useEffect(()=>{load();},[]);
+  return <div className={split}>
+    <p className={muted+' pb-2'}>{t('board.historyScope')}</p>
+    {items.map(r=><div key={r.id} className="py-3 text-sm break-words">
+      <button onClick={()=>openLoop(r.loop_id)} className="text-left font-medium hover:text-blue-600">{r.name} ›</button>
+      <span className={muted+' ml-2'}>{date(r.finished_at)}</span>
+      <p className="whitespace-pre-wrap mt-1">{r.summary || t('loops.completed')}</p>
+    </div>)}
+    {error && <p role="alert" className="text-red-600">{error}</p>}
+    {!items.length && !more && <p className="py-3 text-sm">{t('board.none')}</p>}
+    {more && <button className={action} disabled={loading} onClick={()=>load(items.at(-1)?.id)}>{t(loading?'loops.working':error?'board.refresh':'loops.moreHistory')}</button>}
+  </div>;
+}
+
+function Execution({scene,t,openLoop}) {
+  const [targets,setTargets]=useState(null);
+  useEffect(()=>{
+    let live=true;
+    loopApi('targets').then(data=>{if(live)setTargets(data);}).catch(()=>{if(live)setTargets({});});
+    return ()=>{live=false;};
+  },[]);
+  return <div className={split}>
+    <p className={muted+' pb-3'}>{t('board.configured')}</p>
+    {scene.loops.map(l=>{
+      const route=targets?.routes?.find(r=>r.id===l.target);
+      const agent=targets?.agents?.find(a=>a.id===l.target);
+      return <button key={l.id} className="w-full text-left py-3 text-sm break-words" onClick={()=>openLoop(l.id)}>
+        <b className="font-medium">{l.name} ›</b>
+        <span className={muted+' block'}>{route ? [t('loops.routes'),route.name,t('board.'+(l.collaboration||'defaultMode'))].join(' · ')
+          : agent ? [agent.name,agent.device,agent.offline && t('loops.offline')].filter(Boolean).join(' · ')
+          : l.target+' · '+t(targets?'board.unknown':'loops.working')}</span>
+      </button>;
+    })}
+  </div>;
+}
+function GroupApi({scene,t,begin,busy}) {
+  const [selected,setSelected]=useState('');
+  const events=scene.loops.filter(l=>l.trigger.kind==='event');
+  return <>
+    <p className={muted}>{t('board.apiScope')}</p>
+    {events.map(l=><div key={l.id}>
+      <button className={action+' text-left'} aria-expanded={selected===l.id} onClick={()=>setSelected(selected===l.id?'':l.id)}>{l.name} · {t('loops.eventSetup')} ›</button>
+      {selected===l.id && <WebhookPanel row={l} t={t}/>}
+    </div>)}
+    {!events.length && <p className="text-sm mt-4">{t('board.noEvent')}</p>}
+    <button className={action+' mt-2'} disabled={busy} onClick={()=>begin(scene,'event')}>＋ {t('board.addEvent')}</button>
+  </>;
+}
+
+function Status({loops,t}) {
+  const {running,enabled,attention}=sceneHealth(loops);
+  const color=attention?'text-amber-700 dark:text-amber-400':running?'text-blue-600':enabled?'text-emerald-600':'text-zinc-500';
+  return <span className={mark+' '+color}><span className={dot}/>{t(attention?'loops.attention':running?'loops.running':enabled?'loops.enabled':'loops.paused')}</span>;
+}
+function resultText(row,t) {
+  const run=row.lastRun;
+  if (!run) return t('loops.noRuns');
+  if (run.waiting) return t('loops.wait.'+run.waiting);
+  if (run.status==='failed') return t('loops.failed')+' · '+t('board.'+(run.issue||'inspect'));
+  return run.status==='completed' && run.summary ? run.summary : t('loops.'+run.status);
+}
+function LoopLine({row,rows,t,date,edit,busy,openLoop,schedule=false}) {
+  const [error,setError]=useState('');
+  const run=row.lastRun;
+  const failed=run?.status==='failed';
+  const running=['starting','running'].includes(run?.status);
+  async function act(retry) {
+    if (retry && !window.confirm(t('loops.retryConfirm'))) return;
+    if (!retry && !row.enabled && !window.confirm(t('loops.resumeConfirm'))) return;
+    setError('');
+    try { await edit(retry?'retry':'pause',retry?{id:row.id,runId:run.id}:{id:row.id,enabled:!row.enabled}); }
+    catch(e){setError(e.message);}
+  }
+  return <div className="flex gap-x-4 items-center py-3 flex-wrap">
+    <button className="flex-1 min-w-[min(100%,12rem)] text-left break-words" onClick={()=>openLoop(row.id)}>
+      <span className="flex items-center flex-wrap gap-2 text-sm"><b className="font-medium break-all">{row.name} ›</b><Status loops={[row]} t={t}/></span>
+      <span className={muted+' block mt-1'}><TriggerText rows={rows} targets={{agents:[]}} trigger={row.trigger} t={t}/>
+        {row.enabled && row.next_run!=null && ' · '+t('board.next')+' '+date(row.next_run)}
+        {!!row.queued && ' · '+t('loops.queued',{count:row.queued})}
+      </span>
+      {!schedule && <span className={(failed?'text-amber-700 dark:text-amber-400':muted)+' line-clamp-2 mt-1 text-[13px]'}>{resultText(row,t)}</span>}
+    </button>
+    <div className="flex items-center flex-wrap gap-3">
+      {failed && !schedule && <button className={link+' !text-blue-600'} disabled={busy} onClick={()=>act(true)}>{t('board.retry')}</button>}
+      {row.trigger.kind!=='manual' && <button className={link} disabled={busy||running} onClick={()=>act(false)}>{t(row.enabled?'board.pause':'board.resume')}</button>}
+      <button className={link} onClick={()=>openLoop(row.id)}>{t('board.detail')} ›</button>
+    </div>
+    {error && <p role="alert" className="basis-full text-red-600 text-sm">{error}</p>}
+  </div>;
+}
+
+function SceneCard({scene,index,t,date,show,select,openLoop}) {
+  const {loops}=scene;
+  const {latest,next,enabled}=sceneHealth(loops);
+  const issue=loops.find(l=>l.needs_attention || l.lastRun?.waiting);
+  const color=index%2?'bg-violet-500/10 text-violet-700 dark:text-violet-300':'bg-emerald-500/10 text-teal-700 dark:text-teal-300';
+  return <article className={panel+' min-w-0 px-4 sm:px-5 pt-5 pb-2 flex flex-col shadow-sm'}>
+    <button className="flex items-center gap-3 w-full text-left" onClick={()=>show('more',scene)}>
+      <span className={'w-11 h-11 shrink-0 grid place-items-center rounded-xl '+color}><Icon name={loops.length>1?'branch':'group'} size={22}/></span>
+      <span className="min-w-0 flex-1">
+        <strong className="block break-words text-[17px] leading-6">{scene.name}</strong>
+        <span className={muted}>{t('board.count',{n:loops.length,enabled})}</span>
+      </span>
+      <Status loops={loops} t={t}/>
+    </button>
+    <p className="mt-4 text-[13px] leading-5 text-slate-600 dark:text-zinc-300 line-clamp-2 break-words" title={scene.goal}>{scene.goal || t('board.noGoal')}</p>
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 my-4 text-sm">
+      <span className={muted}>{t('board.last')}</span>
+      {latest ? <button onClick={()=>openLoop(latest.id)} className="text-left break-words line-clamp-2 hover:underline">{resultText(latest,t)}</button>:<span>{t('loops.noRuns')}</span>}
+      <span className={muted}>{t('board.next')}</span>
+      <button className="text-left break-words hover:underline" onClick={()=>show('schedule',scene)}>{next ? date(next.next_run)+' · '+next.name : t(enabled?'board.onDemand':'loops.paused')}</button>
+    </div>
+    <div className="mt-auto">
+      {issue ? <button className="w-full rounded-xl flex gap-2 items-center bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[13px] p-3" onClick={()=>openLoop(issue.id)}>
+        <Icon name="task"/><span className="flex-1 text-left truncate">{issue.name} · {t('board.inspect')}</span>›</button>
+        : scene.goal && <button className={color+' w-full flex items-center gap-2 p-3 rounded-xl text-[13px]'} onClick={()=>show('more',scene)}>
+          <Icon name="task"/><span className="flex-1 text-left">{t(scene.review?.confirmed?'board.met':'board.pending')}</span>›</button>}
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2">
+        <button className={link} onClick={()=>select(scene)}><Icon name="ask"/>{t('board.ask')}</button>
+        {['runtime','api','more'].map(key=><button key={key} className={link+(key==='more'?' !text-blue-600 dark:!text-blue-400':'')} onClick={()=>show(key,scene)}>
+          {key!=='more' && <Icon name={key}/>}{t('board.'+key)}
+        </button>)}
+      </div>
     </div>
   </article>;
 }
 
+function Members({scene,singles,edit,begin,busy,t,line}) {
+  const [editing,setEditing]=useState(null), [error,setError]=useState('');
+  const close=()=>{setEditing(null);setError('');};
+  return <>
+    {editing ? <SceneEditor scene={editing} t={t} busy={busy} error={error} onClose={close}
+      candidates={singles.filter(s=>s.id!==scene.id).map(s=>s.loops[0])}
+      onSubmit={async(op,input)=>{setError('');try{await edit(op,input);close();}catch(e){setError(e.message);}}}/>
+      : <>
+        <p className="text-sm break-words whitespace-pre-wrap">{scene.goal || t('board.noGoal')}</p>
+        {scene.goal && scene.review && <GoalReview key={scene.version} {...{scene,edit,busy,t}}/>}
+        <div className="flex flex-wrap justify-between py-2">
+          <button className={action} disabled={busy} onClick={()=>setEditing(scene)}>{t('board.manage')}</button>
+          <button className={action} disabled={busy} onClick={()=>begin(scene,'create')}>＋ {t('board.add')}</button>
+        </div>
+      </>}
+    <div className={split}>{scene.loops.map(row=>line(row))}</div>
+  </>;
+}
+
 export default function LoopWorkspace() {
-  const {t} = useLang();
-  const navigate = useNavigate();
-  const active = usePageActive();
-  const native = isNativeApp();
-  const [board,setBoard] = useState(null);
-  const [failure,setFailure] = useState('');
-  const [prompt,setPrompt] = useState('');
-  const [scope,setScope] = useState(null);
-  const [question,setQuestion] = useState(null);
-  const [plan,setPlan] = useState(null);
-  const [busy,setBusy] = useState(false);
-  const [notice,setNotice] = useState('');
-  const [error,setError] = useState('');
-  const [attentionOnly,setAttentionOnly] = useState(false);
-  const input = useRef(null), seq = useRef(0), lock = useRef(false);
-  const scenes = board?.scenes || [];
-  const pending = scenes.filter(s=>sceneHealth(s.loops).attention);
-  const visible = attentionOnly ? pending : scenes;
+  const {t,lang}=useLang(), navigate=useNavigate(), active=usePageActive(), native=isNativeApp();
+  const [sheet,setSheet]=useState(null);
+  const [board,setBoard]=useState(null), [failure,setFailure]=useState('');
+  const [prompt,setPrompt]=useState(''), [scopeId,setScopeId]=useState('');
+  const [mode,setMode]=useState(''), [chat,setChat]=useState(false);
+  const [plan,setPlan]=useState(null), [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState(''), [error,setError]=useState('');
+  const input=useRef(null), seq=useRef(0), lock=useRef(false);
+  const scenes=board?.scenes || [];
+  const {groups,singles}=partitionScenes(scenes);
+  const rows=scenes.flatMap(s=>s.loops);
+  const pending=rows.filter(l=>l.needs_attention || l.lastRun?.waiting);
+  const scope=groups.find(s=>s.id===scopeId);
+  const scene=scenes.find(s=>s.id===sheet?.id);
+  const creating=!!mode || shouldDraft(prompt);
+  const date=ms=>ms==null?'—':new Date(ms).toLocaleString(lang==='zh'?'zh-CN':'en-US',{
+    timeZone:board?.timezone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
+  });
+  const close=()=>setSheet(null);
+  const show=(key,group)=>setSheet({key,id:group?.id});
+  const openLoop=id=>{close();navigate('/loops',{state:id ? {openLoop:id} : {workFilter:'all'}});};
+  const begin=(group,nextMode='',example)=>{
+    close();setChat(false);setMode(nextMode);setScopeId(group?.id || '');setError('');setNotice('');
+    if (example) setPrompt(example);
+    requestAnimationFrame(()=>input.current?.focus());
+  };
+  const select=group=>{if(!busy)begin(group);};
   const load = async () => {
     const revision = ++seq.current;
     try {
@@ -170,36 +338,44 @@ export default function LoopWorkspace() {
       }
     } catch (e) { if (revision===seq.current) setFailure(e.message || t('board.offline')); }
   };
-  useDisplayPolling(load,15000);
-  const openLoop = id => navigate('/loops',{state:id ? {openLoop:id} : {workFilter:'all'}});
-  const begin = (scene,example) => {
-    setScope(scene);setQuestion(null);setError('');setNotice('');
-    if (example) setPrompt(example);
-    requestAnimationFrame(()=>input.current?.focus());
-  };
-  const ask = scene => {
-    const text = scene ? t('board.question',{name:scene.name}) : prompt;
-    if (!window.electronAPI?.guardian?.convoOpen) { setError(t('board.noChat')); return; }
-    setQuestion(text);
-  };
+  useDisplayPolling(load,rows.some(l=>['starting','running'].includes(l.lastRun?.status))?3000:15000);
   async function edit(op,data) {
     if (lock.current) return;
     lock.current=true;setBusy(true);
     try {
       const saved=await loopApi(op,data);
       await load();
+      if (op==='sceneGroup') { close();setScopeId('');setNotice(t('board.groupSaved')); }
       if (op==='sceneCreate') {
-        setPlan(null);setScope(null);setPrompt('');setAttentionOnly(false);
+        setPlan(null);begin(null);setPrompt('');
         setNotice(t(saved.enabled?'board.activated':'board.parked'));
-
       }
     } finally { lock.current=false;setBusy(false); }
   }
-  async function propose(e) {
+  const context=scope ? [scope.name,scope.goal?.slice(0,60),board?.timezone,...scope.loops.map(l=>[
+    l.name,l.target,t(l.enabled?'loops.enabled':'loops.paused'),l.lastRun && t('loops.'+l.lastRun.status),
+    l.lastRun?.issue && t('board.'+l.lastRun.issue),l.next_run && t('board.next')+' '+date(l.next_run),
+  ].filter(Boolean).join(' · '))].filter(Boolean).join(' / ').slice(0,240) : '';
+  async function submit(e) {
     e.preventDefault();
     const goal=prompt.trim();
-    if (!goal || lock.current || failure || !board) return;
+    if (!goal || lock.current) return;
     setError('');setNotice('');
+    if (scopeId && failure) {setError(t('board.offline'));return;}
+    if (scopeId && !scope) {setError(t('board.changed'));return;}
+    if (!creating) {
+      const api=window.electronAPI?.guardian;
+      if (!api?.convoOpen || !api.convoSay) {setError(t('board.noChat'));return;}
+      lock.current=true;setBusy(true);
+      try {
+        const res=await api.convoSay(context?{text:goal,quote:context}:goal);
+        if (res?.success===false || res?.ok===false) throw new Error(res.error || t('board.noChat'));
+        setChat(true);setPrompt('');
+      } catch(err) {setError(err.message);}
+      finally {lock.current=false;setBusy(false);}
+      return;
+    }
+    if (failure || !board) {setError(t('board.offline'));return;}
     const matches=scenes.filter(s=>!scope || s.id===scope.id).flatMap(s=>s.loops).filter(l=>l.name===goal);
     if (matches.length===1) { openLoop(matches[0].id);return; }
     if (matches.length>1) { setError(t('board.chooseGroup'));return; }
@@ -210,57 +386,101 @@ export default function LoopWorkspace() {
         timer=setTimeout(()=>reject(new Error(t('reliability.agentTimeout'))),15000);
       })]);
       if (!targets.agents.length && !targets.routes.length) throw new Error(t('board.noTargets'));
-      setPlan({targets,initial:draftFor(goal,scope,targets)});
+      const initial=draftFor(goal,scope,targets);
+      if(mode==='event') initial.trigger={kind:'event'};
+      setPlan({targets,initial});
     } catch(e) {setError(e.message);}
     finally {clearTimeout(timer);lock.current=false;setBusy(false);}
   }
+  const line=(row,schedule=false)=><LoopLine key={row.id} {...{row,rows,t,date,edit,busy,openLoop,schedule}}/>;
+  const section=sheet?.key;
+  const title=section && [scene?.name,t('board.'+section)].filter(Boolean).join(' · ');
+  const scheduled=[...(scene?.loops || rows)].sort((a,b)=>(a.next_run??Infinity)-(b.next_run??Infinity));
   return <div className={'h-full min-h-0 flex flex-col text-zinc-900 dark:text-zinc-100 '+(native?'tb-ios-screen':'')}>
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="w-full max-w-6xl mx-auto px-4 py-5 sm:px-7">
-        {native && <WorkHome compact />}
-        <header className="flex items-center justify-between flex-wrap gap-2 mb-4">
-          <h1 className="tb-page-title text-lg font-semibold">{t('board.groups')}</h1>
-          <div className="flex gap-1 items-center">
-            {(!!pending.length || attentionOnly) && <button className={action} aria-pressed={attentionOnly} onClick={()=>setAttentionOnly(v=>!v)}>{attentionOnly?t('loops.all'):t('loops.attention')+' · '+pending.length}</button>}
-            <button className={action} onClick={()=>openLoop()}>{t('board.all')} ›</button>
+      <div className="w-full max-w-6xl mx-auto px-4 pt-5 pb-6 sm:px-7 sm:pt-8">
+        {native && <WorkHome compact/>}
+        <header className="flex items-center justify-between flex-wrap gap-2 mb-5">
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">{t(groups.length?'board.groups':'board.mine')}</h1>
+          <div className="flex gap-4 items-center">
+            {pending.length>0 && <button className={link} onClick={()=>show('todo')}><Icon name="task"/>{t('board.todo')} · {pending.length}</button>}
+            <button className={link} onClick={()=>openLoop()}><Icon name="filter"/>{t('board.all')}</button>
           </div>
         </header>
         {failure && <div role="alert" className={panel+' p-4 mb-3 break-words text-sm'}>{t('board.offline')} {failure} <button className={action} onClick={load}>{t('board.refresh')}</button></div>}
-        {board && !failure && <FactorySummary scenes={scenes} t={t}/>}
         {notice && <p role="status" className="text-sm mb-3 text-emerald-700 dark:text-emerald-400">{notice}</p>}
         {!board && !failure && <p role="status">{t('loops.working')}</p>}
         {board && !failure && !scenes.length && <div className={panel+' p-6 sm:p-10'}>
           <h2 className="font-semibold">{t('board.first')}</h2>
           <p className="text-sm mt-2 mb-4">{t('board.guide')}</p>
-          {['news','weekly'].map(key=><button key={key} className={action+' block text-left'} onClick={()=>begin(null,t('board.'+key))}>{t('board.'+key)} ↘</button>)}
+          {['news','weekly'].map(key=><button key={key} className={action+' block text-left'} onClick={()=>begin(null,'create',t('board.'+key))}>{t('board.'+key)} ↘</button>)}
         </div>}
-        {attentionOnly && !pending.length && <p>{t('board.clear')}</p>}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {visible.map(scene=><SceneCard key={scene.id} {...{scene,scenes,openLoop,begin,ask,edit,busy,t}} timezone={board.timezone} />)}
-        </div>
-        {board?.timezone && <p className={subtle+' mt-3'}>{t('loops.timezone',{zone:board.timezone})}</p>}
+        {!!groups.length && <div className="grid gap-4 mb-4" style={{gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 328px),1fr))'}}>
+          {groups.map((scene,index)=><SceneCard key={scene.id} {...{scene,index,t,date,show,select,openLoop}}/>)}
+        </div>}
+        {!!singles.length && <section className={panel+' px-4 sm:px-5 pb-1'}>
+          <div className="flex items-center justify-between gap-2 pt-2">
+            <h2 className="font-semibold text-sm">{t('board.single')} · {singles.length}</h2>
+            <button className={action} disabled={busy} onClick={()=>show('groupCreate')}>＋ {t('board.groupCreate')}</button>
+          </div>
+          <div className={split}>{singles.map(s=>line(s.loops[0]))}</div>
+        </section>}
+        {board && !!scenes.length && <div className="flex items-center gap-x-5 flex-wrap mt-3 px-1">
+          {['results','schedule','factory'].map(key=><button key={key} className={link} onClick={()=>show(key)}><Icon name={key==='factory'?'group':key}/>{t('board.'+key)}</button>)}
+          <button className={link+' ml-auto !text-blue-600 dark:!text-blue-400'} disabled={busy} onClick={()=>begin(null,'create')}><Icon name="plus"/>{t('loops.new')}</button>
+        </div>}
       </div>
     </div>
-    <div className="mx-auto max-w-3xl w-full px-3 pb-3 pt-1 shrink-0">
-      {question!==null ? <div className={panel+' relative h-[48dvh] pt-8'}>
-        <button className={action+' absolute right-2 top-0'} onClick={()=>setQuestion(null)}>{t('loops.close')} ×</button>
-        <GuardianChat key={question} embedded initialQuestion={question}/>
-      </div> : <form onSubmit={propose} className={panel+' px-4 py-3 shadow-sm'}>
+    <div className="mx-auto max-w-[948px] w-full px-3 sm:px-6 pb-3 sm:pb-5 pt-1 shrink-0">
+      {chat ? <div className={panel+' relative h-[48dvh] pt-8'}>
+        <button className={action+' absolute right-2 top-0'} onClick={()=>setChat(false)}>{t('loops.close')} ×</button>
+        <GuardianChat embedded contextQuote={context}/>
+      </div> : <form onSubmit={submit} className={panel+' px-4 pb-3 pt-2 shadow-lg shadow-slate-900/5'}>
         <div className="flex items-center gap-2 text-sm mb-1">
-          <b className="font-medium shrink-0">{t('guardian.title')}</b>
-          {scope && <button type="button" className="text-blue-600 truncate" onClick={()=>begin(null)}>{scope.name} ×</button>}
+          <span className="text-teal-600"><Icon name="spark" size={24}/></span><b className="shrink-0">{t('board.guardian')}</b>
+          {mode && <button className="text-blue-600 text-xs shrink-0" type="button" onClick={()=>setMode('')}>{t(mode==='event'?'board.addEvent':'loops.new')} ×</button>}
+          {(!!groups.length || !!scopeId) && <label className={link+' ml-auto min-w-0 max-w-[46%]'}>
+            <Icon name="group"/>
+            <select className="min-w-0 max-w-full truncate bg-transparent" aria-label={t('board.pickGroup')} value={scopeId} disabled={busy}
+              onChange={e=>{setScopeId(e.target.value);setError('');}}>
+              <option value="">{t('board.pickGroup')}</option>
+              {scopeId && !scope && <option value={scopeId}>{t('board.changed')}</option>}
+              {groups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}
+            </select>
+          </label>}
         </div>
-        <textarea ref={input} disabled={busy} rows={2} className="w-full resize-none bg-transparent outline-none text-base" maxLength={20000}
-          aria-label={t('board.hint')} placeholder={t('board.hint')} value={prompt} onChange={e=>setPrompt(e.target.value)}
-          onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing) propose(e);}}/>
         {error && !plan && <p role="alert" className="text-sm break-words text-red-600">{error}</p>}
-        <div className="flex items-center justify-between gap-2">
-          <button type="button" className={action} disabled={busy} onClick={()=>ask(null)}>{t('board.ask')}</button>
-          <button className={primary} disabled={busy||!board||!!failure||!prompt.trim()}>{t('board.plan')}</button>
+        <div className="flex items-end gap-2">
+          <button type="button" title={t('loops.new')} aria-label={t('loops.new')} disabled={busy} onClick={()=>begin(scope,'create')}
+            className="w-9 h-9 shrink-0 grid place-items-center rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300"><Icon name="plus" size={20}/></button>
+          <textarea ref={input} rows={1} disabled={busy} aria-label={t('board.hint')} maxLength={20000}
+            className="min-w-0 flex-1 resize-none bg-transparent outline-none py-2 leading-5 text-base sm:text-[15px]"
+            style={{fieldSizing:'content',maxHeight:'16dvh'}} placeholder={t(mode?'board.write':scope?'board.askScope':'board.hint')}
+            value={prompt} onChange={e=>setPrompt(e.target.value)}
+            onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing) submit(e);}}/>
+          <button type="submit" disabled={busy||!prompt.trim()} title={t(creating?'board.plan':'guardian.chat.send')}
+            aria-label={t(creating?'board.plan':'guardian.chat.send')} className="bg-blue-600 text-white rounded-full h-9 min-w-9 shrink-0 grid place-items-center disabled:opacity-50">
+            {creating?<span className="px-3 text-[13px]">{t('board.plan')}</span>:<Icon name="arrow" size={19}/>}
+          </button>
         </div>
       </form>}
     </div>
-    {active && plan && createPortal(<LoopForm workspace rows={scenes.flatMap(s=>s.loops)} initial={plan.initial} targets={plan.targets}
+    {active && sheet && <Sheet key={section} {...{title,t,busy}} onClose={close}>
+      {sheet.id && !scene ? <p>{t('board.changed')}</p> : <>
+        {section==='groupCreate' && <GroupForm {...{singles,t,edit,busy}}/>}
+        {section==='factory' && <FactorySummary {...{scenes,t}}/>}
+        {section==='results' && <Results {...{date,t,openLoop}}/>}
+        {section==='runtime' && <Execution {...{scene,t,openLoop}}/>}
+        {section==='api' && <GroupApi {...{scene,t,begin,busy}}/>}
+        {section==='more' && <Members {...{scene,singles,edit,begin,busy,t,line}}/>}
+        {section==='todo' && <div className={split}>{pending.length?pending.map(row=>line(row)):<p>{t('board.clear')}</p>}</div>}
+        {section==='schedule' && <>
+          {board?.timezone && <p className={muted}>{t('loops.timezone',{zone:board.timezone})}</p>}
+          <div className={split}>{scheduled.length ? scheduled.map(row=>line(row,true)):<p>{t('board.none')}</p>}</div>
+        </>}
+      </>}
+    </Sheet>}
+    {active && plan && createPortal(<LoopForm workspace rows={rows} initial={plan.initial} targets={plan.targets}
       busy={busy} error={error} t={t} onClose={()=>{setError('');setPlan(null);}}
       onSave={async value=>{setError('');try{await edit('sceneCreate',value);}catch(e){setError(e.message);}}}/>,document.body)}
   </div>;

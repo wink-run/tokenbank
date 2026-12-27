@@ -45,7 +45,7 @@ function chatTimeline(messages, records) {
  * 智能管家主动说的话、简报、用户的话都在一条对话里；只有最后一条智能管家消息下面有快捷回复（可不用，直接打字）。
  * 桌面版走 preload，Docker 走 webBridge（window.electronAPI.guardian.convo*）。
  */
-export default function GuardianChat({ embedded = false, initialQuestion = '' }) {
+export default function GuardianChat({ embedded = false, initialQuestion = '', contextQuote = '' }) {
   const { t } = useLang();
   const navigate = useNavigate();
   const api = typeof window !== 'undefined' ? window.electronAPI?.guardian : null;
@@ -55,6 +55,7 @@ export default function GuardianChat({ embedded = false, initialQuestion = '' })
   const [text, setText] = useState(initialQuestion);
   const [quote, setQuote] = useState(null);
   const [sending, setSending] = useState(false);
+  const [sendError,setSendError] = useState('');
   const endRef = useRef(null);
   const location = useLocation();
 
@@ -129,12 +130,21 @@ export default function GuardianChat({ embedded = false, initialQuestion = '' })
   const send = async (value) => {
     const v = String(value == null ? text : value).trim();
     if (!v || sending) return;
-    const cited = quote?.text || '';
+    const cited = quote?.text || contextQuote;
     setSending(true);
     setText('');
     setQuote(null);
     setMessages(list => [...list, { id: `local-${Date.now()}`, from: 'user', text: v, ...(cited ? { quote: cited } : {}) }]);
-    try { await after(await api.convoSay(cited ? { text: v, quote: cited } : v)); } finally { setSending(false); }
+    setSendError('');
+    try {
+      const reply = await api.convoSay(cited ? { text: v, quote: cited } : v);
+      if (reply?.success===false || reply?.ok===false) throw new Error(reply.error || t('board.noChat'));
+      await after(reply);
+    } catch (err) {
+      setSendError(err.message || t('board.noChat'));
+      setText(current=>current || v);
+      await refresh();
+    } finally { setSending(false); }
   };
   sendRef.current = send;
 
@@ -218,6 +228,7 @@ export default function GuardianChat({ embedded = false, initialQuestion = '' })
 
       <form onSubmit={(e) => { e.preventDefault(); send(); }}
         className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-700 px-4 py-2">
+        {sendError && <p role="alert" className="text-sm break-words text-red-600">{sendError}</p>}
         {quote && (
           <div className="mb-1.5 flex items-start gap-2 border-l-2 border-zinc-300 dark:border-zinc-600 pl-2">
             <p className="m-0 flex-1 min-w-0 text-xs leading-snug text-zinc-500 line-clamp-2">{quote.text}</p>

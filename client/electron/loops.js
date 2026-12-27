@@ -687,6 +687,8 @@ async function api(action, data = {}) {
   const s = getService();
   switch(action) {
     case 'board': return { ...scenes.board(s.db), timezone:Intl.DateTimeFormat().resolvedOptions().timeZone };
+    case 'sceneGroup': return scenes.group(s,data);
+    case 'boardResults': return scenes.results(s.db,data);
     case 'sceneCreate': return scenes.create(s,data);
     case 'sceneJoin': return scenes.join(s,data);
     case 'sceneEdit': return scenes.edit(s,data);

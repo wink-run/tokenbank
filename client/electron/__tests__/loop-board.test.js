@@ -31,3 +31,15 @@ test('workspace only suggests specific schedules and never silently selects anot
   assert.equal(draft.enabled,undefined);
   assert.notEqual(draft.requestId,draftFor('goal',null,targets).requestId);
 });
+
+test('legacy singletons stay compact, named single-loop applications stay on the board',async()=>{
+  const {partitionScenes}=await import('../../src/lib/loop-board.mjs');
+  const a={version:0,loops:[{}]},b={version:1,loops:[{}]},c={version:2,loops:[{},{}]};
+  assert.deepEqual(partitionScenes([a,b,c]),{groups:[b,c],singles:[a]});
+});
+
+test('questions go to Guardian, explicit new schedules are drafts',async()=>{
+  const {shouldDraft}=await import('../../src/lib/loop-board.mjs');
+  for(const q of ['下次什么时候执行','每天 08:00 运行吗','什么时候轮到我？','为什么失败','Every Monday at 8?']) assert.equal(shouldDraft(q),false,q);
+  for(const q of ['每天 08:00 整理新闻','每周一 09:00 汇报','新建一条例程','every Monday publish a digest']) assert.equal(shouldDraft(q),true,q);
+});

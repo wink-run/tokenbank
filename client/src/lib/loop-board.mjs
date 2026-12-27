@@ -42,3 +42,20 @@ export function draftFor(prompt, scene, targets) {
     target:local.length === 1 ? local[0].id : '', trigger:suggestTrigger(prompt),
   };
 }
+
+// An explicit selection or a scheduled instruction opens a draft. Questions
+// never write a definition, even when the user mentions a time.
+export function shouldDraft(text) {
+  const input=text.trim();
+  if (/[?？]|(?:什么|如何|为什么|怎么|何时|吗|是否|哪[个天里])|^(?:what|why|when|where|how|is|can|do)\b/i.test(input)) return false;
+  return /^(?:(?:请|帮我|请帮我)\s*)?(?:每天|每日|每周|每星期|每隔|(?:新建|创建|添加)(?:一[条个])?例程|daily\b|every\b|create (?:a )?loop\b)/i.test(input);
+}
+
+export function partitionScenes(scenes) {
+  const groups=[], singles=[];
+  for (const scene of scenes) {
+    if (!scene.version && scene.loops.length===1) singles.push(scene);
+    else groups.push(scene);
+  }
+  return {groups,singles};
+}

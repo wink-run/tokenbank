@@ -61,7 +61,7 @@ function RunRow({run, open, onToggle, children, t}) {
   );
 }
 
-function TriggerText({ trigger, t, rows, targets }) {
+export function TriggerText({ trigger, t, rows, targets }) {
   if (trigger.kind === 'loopCompleted') {
     const source = rows.find(r=>r.id===trigger.loopId);
     return <>{t('loops.loopCompleted')} · {source?.name || trigger.loopId}{source?.archived && ' · '+t('loops.archived')}</>;
@@ -195,7 +195,7 @@ export function LoopForm({ rows, initial, targets, busy, error, onSave, onClose,
     </form>
   </div>;
 }
-function WebhookPanel({row, t}) {
+export function WebhookPanel({row, t}) {
   const [info, setInfo] = useState(null);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState('');
