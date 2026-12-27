@@ -100,7 +100,10 @@ function workLog(db,{id,version}) {
   return {items};
 }
 
-function board(db) {
+function board(db,withActivity=true) {
+  return db.transaction(()=>readBoard(db,withActivity))();
+}
+function readBoard(db,withActivity) {
   // One consistent read. Do not expose prompts, event payloads, keys or raw errors.
   const rows = db.prepare(`
     SELECT l.id,l.name,l.enabled,l.target,l.collaboration,l.next_run,l.needs_attention,l.trigger_json,
@@ -111,7 +114,7 @@ function board(db) {
       (SELECT state FROM loop_handoffs WHERE destination=l.id AND decided_at IS NOT NULL ORDER BY decided_at DESC,rowid DESC LIMIT 1) AS decision,
       (SELECT max(decided_at) FROM loop_handoffs WHERE destination=l.id) AS decidedAt,
       r.finished_at, r.retry_of, r.sent_feedback,
-      r.source_run AS sourceRun,r.executor_ref,
+      r.source_run AS sourceRun,r.executor_ref,r.task_id,r.stop_kind,
       r.id AS run_id,r.goal_version,r.scene_id AS run_scene,r.status,r.created_at,r.waiting,r.error,substr(r.summary,1,160) AS summary,
       (SELECT count(*) FROM loop_inbox WHERE loop_id=l.id) AS queued
     FROM loops l
@@ -127,7 +130,7 @@ function board(db) {
   `).all();
   const scenes = new Map();
   for (const row of rows) {
-    const { scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, finished_at, retry_of, sourceRun, executor_ref, sent_feedback, problem, criteria, waiting, error, summary, ...loop } = row;
+    const { scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, finished_at, retry_of, sourceRun, executor_ref, task_id, stop_kind, sent_feedback, problem, criteria, waiting, error, summary, ...loop } = row;
     const id = version ? storedId : DEFAULT_SCENE;
     if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || '默认组', goal:goal || '', problem:problem || '', criteria:criteria || '', version:version || 0,
       review:{ revision:revision || 0, confirmed:!!confirmed, at:reviewed_at }, loops:[] });
@@ -141,7 +144,12 @@ function board(db) {
     const sources=new Set(scene.loops.map(l=>l.trigger.loopId).filter(Boolean));
     for (const loop of scene.loops) if (sources.has(loop.id) && loop.lastRun) loop.lastRun.forGoal=false;
   }
-  return { scenes:[...scenes.values()], handoffs:true };
+  const snapshot={ scenes:[...scenes.values()], handoffs:true };
+  if (withActivity) {
+    try { snapshot.activity=require('./loop-activity').activity(db,rows,Date.now()); }
+    catch { snapshot.activity=null; } // An unavailable ledger must not show a false zero or break controls.
+  }
+  return snapshot;
 }
 
 function current(db, id, version) {

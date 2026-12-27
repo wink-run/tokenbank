@@ -86,6 +86,14 @@ function push({ text, replies = [], mergeKey = null, topic = null } = {}) {
   return add({ from: 'guardian', text, replies, mergeKey, topic, read: false });
 }
 
+// Retire a stale, unread notification when its backing incident clears.
+function resolveNotice(mergeKey) {
+  if (!mergeKey) return;
+  const list=all();
+  const remaining=list.filter(m=>m.from!=='guardian' || m.mergeKey!==mergeKey || m.read || m.answered);
+  if (remaining.length!==list.length) save(remaining);
+}
+
 function unread() {
   return all().filter(m => m.from === 'guardian' && !m.read).length;
 }
@@ -595,4 +603,4 @@ function list({ limit = 80 } = {}) {
   return all().slice(-limit);
 }
 
-module.exports = { push, open, list, say, quick, unread, brief, chooseRuntime, add, remind, cancelReminders, armReminders, _internal: { all, state, setState, awaiting, OPEN, liveLine, explainFail, mergeChunk, collapseRepeatedBody, describeLook } };
+module.exports = { push, resolveNotice, open, list, say, quick, unread, brief, chooseRuntime, add, remind, cancelReminders, armReminders, _internal: { all, state, setState, awaiting, OPEN, liveLine, explainFail, mergeChunk, collapseRepeatedBody, describeLook } };

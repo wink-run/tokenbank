@@ -490,6 +490,7 @@ class LoopService {
       }
       changed = true;
     }).immediate();
+    if (changed) this.watchDue=0;
     if (changed && status === 'failed') this.reportLoopFailure(run, error);
   }
   // 例程失败后暂停，对话里要说清楚，用户才知道这次没跑成
@@ -682,6 +683,11 @@ class LoopService {
         catch (e) { if (e.status === 429) break; if (![404,409].includes(e.status)) throw e; }
       }
       return monitored.then(results => {
+        if (!this.stopped && this.now()>=(this.watchDue || 0)) {
+          this.watchDue=this.now()+30000;
+          try { require('./guardian/loop-watch').check(this); }
+          catch (e) { console.warn('[loop-watch]',e.message); }
+        }
         for (const result of results) if (result.status === 'rejected') throw result.reason;
       });
     } finally { this.ticking = false; }
@@ -709,7 +715,12 @@ function getService() {
 async function api(action, data = {}) {
   const s = getService();
   switch(action) {
-    case 'board': return { ...scenes.board(s.db), timezone:Intl.DateTimeFormat().resolvedOptions().timeZone };
+    case 'board': return s.db.transaction(()=>{
+      const board=scenes.board(s.db);
+      try { board.inspection=require('./guardian/loop-watch').inspect(s,board.scenes); }
+      catch { board.inspection=null; }
+      return { ...board, timezone:Intl.DateTimeFormat().resolvedOptions().timeZone };
+    })();
     case 'workLog': return scenes.workLog(s.db,data);
     case 'handoffInspect': return handoffs.inspect(s,data);
     case 'handoffDecide': return handoffs.decide(s,data);

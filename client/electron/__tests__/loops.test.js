@@ -676,3 +676,105 @@ test('approval is preserved on a busy executor and an older result is never conf
   assert.match(f.calls[3].prompt,/Updated sources/);
   assert.equal(f.s.get(dest.id).lastRun.status,'running');
 });
+
+test('active workforce counts actual routed and nested work per device, not routes, slots or queues',async t=>{
+  const {workforce}=await import('../../src/lib/loop-board.mjs');
+  const f=setup(t),a=f.create({target:'agent-router-default'}),b=f.create();
+  await f.s.run(a.id);await f.s.run(b.id);await drain();
+  const add=(id,agent,parentTaskId,status='running',result={})=>f.db.prepare(
+    'INSERT INTO agent_tasks(id,agent_id,context,status,prompt,result) VALUES(?,?,?,?,?,?)'
+  ).run(id,agent,JSON.stringify({parentTaskId,secret:'private context'}),status,'private prompt',JSON.stringify(result));
+  add('task-0','codex');
+  add('task-1','codex');
+  add('delegate','bridge','task-0','completed');
+  add('nested','claude','delegate');
+  add('mesh:1:2','claude@mine/desk','task-0','running',{observedStatus:'in_progress',observedAt:Date.now()});
+  add('mesh:1:3','queued','task-0','running',{observedStatus:'queued',observedAt:Date.now()});
+  add('waiting','cursor','task-0','pending');
+  add('fake','multi-assignment');
+  add('outside','pi');
+  const view=scenes.board(f.db);
+  assert.equal(view.activity.uncertain,false);
+  assert.doesNotMatch(JSON.stringify(view),/private prompt|private context|task-0|task-1/);
+  assert.equal(workforce(view.activity).agents.length,4);
+  assert.equal(workforce(view.activity).work.length,5);
+  assert.deepEqual(workforce(view.activity,[a]).agents.sort(),['claude','claude@mine/desk','codex']);
+  assert.deepEqual(workforce(view.activity,[b]).agents,['codex']);
+  f.db.prepare("UPDATE loop_runs SET waiting='offline' WHERE loop_id=?").run(a.id);
+  const next=scenes.board(f.db);
+  assert.equal(next.activity.uncertain,true);
+  assert.deepEqual(workforce(next.activity,[a]).agents,[]);
+  assert.equal(workforce(undefined),null);
+});
+test('expired or missing remote observations, dead owners and cyclic ancestry never imply live work',t=>{
+  const f=setup(t);
+  const add=f.db.prepare("INSERT INTO agent_tasks(id,agent_id,status,context,result) VALUES(?,'test','running',?,?)");
+  add.run('mesh:1:a','{}',JSON.stringify({observedStatus:'in_progress',observedAt:Date.now()-45000}));
+  add.run('mesh:1:b','{}',null);
+  add.run('cycle',JSON.stringify({parentTaskId:'cycle'}),null);
+  add.run('old',JSON.stringify({executorPid:2147483647}),null);
+  assert.deepEqual(scenes.board(f.db).activity,{work:[],uncertain:true});
+});
+const watch=require('../guardian/loop-watch');
+const inspect=f=>watch.inspect(f.s,scenes.board(f.db).scenes);
+test('background inspection traces enabled dependencies, pushes once, and never retries failed work',async t=>{
+  const f=setup(t);
+  const a=f.create({enabled:true,name:'Report',trigger:{kind:'daily',time:'08:00'}});
+  const after=r=>({kind:'loopCompleted',loopId:r.id});
+  const b=f.create({trigger:after(a),enabled:true}), c=f.create({trigger:after(b),enabled:true});
+  f.create({trigger:after(a),enabled:false});
+  const run=await f.s.run(a.id);await drain();
+  f.tasks.set('task-0',{status:'failed',error:'401 secret-message'});
+  await f.s.tick();
+  assert.deepEqual(inspect(f),[{kind:'failure',ref:run.id,id:a.id,affected:[b.id,c.id]}]);
+  const convo=require('../guardian/convo');
+  assert.equal(convo.unread(),1);
+  assert.doesNotMatch(JSON.stringify(convo.list()),/secret-message/);
+  require('../guardian/store').writeJson('messages.json',convo.list().map(m=>({...m,read:true})));
+  await new LoopService(f.deps).tick();
+  f.advance(60000);await f.s.tick();
+  assert.equal(convo.unread(),0);
+  assert.equal(f.calls.length,1);
+  await f.s.run(a.id,{retryOf:run.id});await drain();
+  f.tasks.set('task-1',{status:'completed',result:{summary:'ok'}});
+  await f.s.tick();
+  assert.equal(inspect(f)[0].kind,'resume');
+  assert.equal(f.s.get(a.id).enabled,false);
+  f.s.pause(a.id,true);
+  assert.deepEqual(inspect(f),[]);
+});
+test('Guardian checks handoff readiness without reading contents into chat or releasing a task',async t=>{
+  const f=setup(t),{dest,source,ref}=await prepared(f,'sensitive result');
+  assert.equal(inspect(f)[0].kind,'approval');
+  assert.equal(require('../guardian/convo').unread(),1);
+  assert.doesNotMatch(JSON.stringify(require('../guardian/convo').list()),/sensitive result/);
+  f.s.pause(dest.id,false);
+  assert.equal(inspect(f)[0].kind,'paused');
+  scenes.edit(f.s,{id:source.id,version:1,name:'New',goal:'Changed goal'});
+  assert.equal(inspect(f)[0].kind,'stale');
+  assert.equal(f.calls.length,1);
+  assert.equal(handoffs.inspect(f.s,ref).stale,true);
+});
+test('empty outputs need correction and turning Guardian off suppresses inspections and pushes',async t=>{
+  const f=setup(t);
+  require('../guardian').setSettings({enabled:false});
+  await prepared(f,'');
+  assert.equal(inspect(f),null);
+  assert.equal(require('../guardian/convo').unread(),0);
+  require('../guardian').setSettings({enabled:true});
+  assert.equal(inspect(f)[0].kind,'empty');
+  watch.check(f.s);
+  assert.equal(require('../guardian/convo').unread(),1);
+});
+test('an unattended pause is found without opening the workspace and its unread alert clears on resume',async t=>{
+  const f=setup(t);
+  const a=f.create({enabled:false,trigger:{kind:'daily',time:'09:00'}});
+  const b=f.create({enabled:true,trigger:{kind:'loopCompleted',loopId:a.id}});
+  await f.s.tick();
+  assert.equal(inspect(f)[0].kind,'upstream');
+  assert.deepEqual(inspect(f)[0].affected,[b.id]);
+  const convo=require('../guardian/convo');
+  assert.equal(convo.unread(),1);
+  f.s.pause(a.id,true);f.advance(31000);await f.s.tick();
+  assert.equal(convo.unread(),0);
+});

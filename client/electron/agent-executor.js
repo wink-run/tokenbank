@@ -1791,6 +1791,9 @@ class AgentExecutor extends EventEmitter {
       summary: text,
       device: (resp.metadata?.mesh_device || resp.metadata?.device) || prev.device || null,
       remoteHarness: resp.metadata?.harness_id || prev.remoteHarness || null,
+      // A mirror stays "running" while queued or downloading files. Track
+      // the actual observation separately for the workspace headcount.
+      observedStatus: resp.status, observedAt: Date.now(),
       remoteSteps: Number.isFinite(resp.step_count) ? resp.step_count : (prev.remoteSteps ?? null),
       // 那台设备的产出文件清单（文件还在那台，按需拉）
       ...(incomingFiles.length ? { remoteFiles: incomingFiles } : {}),

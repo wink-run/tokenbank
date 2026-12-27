@@ -129,3 +129,12 @@ export function reviewedSteps(text) {
   if (parts.length!==2 || !parts.every(part=>part.trim()) || text.includes('\n')) return null;
   return {before:parts[0].trim(), after:parts[1].trim()};
 }
+
+// Same agent on one device can run several tasks, even across different loops.
+// Keep task rows for drill-down, count unique device-qualified executor IDs.
+export function workforce(activity,loops) {
+  if (!activity) return null;
+  const ids=loops && new Set(loops.map(l=>l.id));
+  const work=ids ? activity.work.filter(task=>ids.has(task.loopId)) : activity.work;
+  return {work,agents:[...new Set(work.map(task=>task.agent))],uncertain:activity.uncertain};
+}
