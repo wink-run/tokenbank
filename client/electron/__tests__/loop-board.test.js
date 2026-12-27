@@ -32,10 +32,53 @@ test('workspace only suggests specific schedules and never silently selects anot
   assert.notEqual(draft.requestId,draftFor('goal',null,targets).requestId);
 });
 
-test('legacy singletons stay compact, named single-loop applications stay on the board',async()=>{
-  const {partitionScenes}=await import('../../src/lib/loop-board.mjs');
-  const a={version:0,loops:[{}]},b={version:1,loops:[{}]},c={version:2,loops:[{},{}]};
-  assert.deepEqual(partitionScenes([a,b,c]),{groups:[b,c],singles:[a]});
+test('suggested group titles never change the task or overwrite an existing group',async()=>{
+  const {draftFor}=await import('../../src/lib/loop-board.mjs');
+  const targets={agents:[]};
+  for(const [prompt,title] of [
+    ['每周一 09:00 交付项目周报，列出进展和风险','项目周报'],
+    ['每天 08:00 生成一份带来源的新闻简报','带来源的新闻简报'],
+    ['Daily 08:00 prepare a news digest with sources','news digest with sources'],
+    ['整理','整理'],
+  ]){
+    const draft=draftFor(prompt,null,targets);
+    assert.equal(draft.sceneName,title);
+    assert.equal(draft.sceneGoal,prompt);
+    assert.equal(draft.prompt,prompt);
+    assert.equal(draftFor(prompt,{id:'a',name:'Original'},targets).sceneName,'Original');
+  }
+});
+
+test('default group works with old and new backends without absorbing named groups',async()=>{
+  const {partitionScenes,DEFAULT_SCENE,draftFor}=await import('../../src/lib/loop-board.mjs');
+  const a={version:0,loops:[{id:'a'}]},b={version:1,id:'b',name:'默认组',loops:[{id:'b'}]},c={version:0,loops:[{id:'c'}]};
+  const {groups,unassigned}=partitionScenes([a,b,c],'Default group');
+  assert.equal(groups.length,2);
+  assert.equal(groups[0],b);
+  assert.equal(groups[1].id,DEFAULT_SCENE);
+  assert.deepEqual(unassigned,[{id:'a'},{id:'c'}]);
+  assert.deepEqual(partitionScenes(groups,'Default group').groups,groups);
+  assert.deepEqual(partitionScenes([b],'Default group').groups,[b]);
+  assert.equal(draftFor('x',null,{agents:[]}).sceneId,DEFAULT_SCENE);
+  assert.equal(draftFor('x',groups[1],{agents:[]}).sceneId,DEFAULT_SCENE);
+});
+
+test('focus prioritizes issues then reviewable goals, never counts unrelated runs',async()=>{
+  const {workspaceFocus,DEFAULT_SCENE}=await import('../../src/lib/loop-board.mjs');
+  const a={id:DEFAULT_SCENE,loops:[{needs_attention:true}]};
+  const run={status:'completed',forGoal:false,created_at:1};
+  const b={id:'b',goal:'Deliver',review:{confirmed:false},loops:[{enabled:true,lastRun:run,next_run:10}]};
+  assert.equal(workspaceFocus([]),null);
+  assert.equal(workspaceFocus([a,b]).kind,'attention');
+  a.loops[0].needs_attention=false;
+  assert.equal(workspaceFocus([a]).kind,'organize');
+  assert.equal(workspaceFocus([a,b]).kind,'next');
+  run.forGoal=true;
+  assert.equal(workspaceFocus([a,b]).kind,'review');
+  b.review.confirmed=true;
+  assert.equal(workspaceFocus([a,b]).kind,'next');
+  b.loops[0].enabled=false;
+  assert.equal(workspaceFocus([a,b]).kind,'paused');
 });
 
 test('questions go to Guardian, explicit new schedules are drafts',async()=>{

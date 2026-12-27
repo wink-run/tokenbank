@@ -1,7 +1,8 @@
 'use strict';
 
 // Presentation metadata only. A scene never grants access, schedules a task,
-// or copies a prompt. Old loops form singleton scenes until explicitly grouped.
+// or copies a prompt. Unassigned loops share a virtual group without any writes.
+const DEFAULT_SCENE = '@default';
 const { createHash } = require('node:crypto');
 
 function install(db) {
@@ -91,8 +92,9 @@ function board(db) {
   `).all();
   const scenes = new Map();
   for (const row of rows) {
-    const { scene_id:id, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, waiting, error, summary, ...loop } = row;
-    if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || loop.name, goal:goal || '', version:version || 0,
+    const { scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, waiting, error, summary, ...loop } = row;
+    const id = version ? storedId : DEFAULT_SCENE;
+    if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || '默认组', goal:goal || '', version:version || 0,
       review:{ revision:revision || 0, confirmed:!!confirmed, at:reviewed_at }, loops:[] });
     scenes.get(id).loops.push({
       ...loop, enabled:!!loop.enabled, needs_attention:!!loop.needs_attention,
@@ -161,7 +163,11 @@ function create(service, input) {
       if (receipt.fingerprint !== fingerprint) fail('这份交办已处理，请重新打开工作台');
       return service.get(receipt.loop_id);
     }
-    const scene = input.sceneId ? { ...current(db,input.sceneId,input.sceneVersion), id:input.sceneId } : null;
+    // Preserve explicit group creation from older clients that send a name and goal.
+    const unassigned = input.sceneId === DEFAULT_SCENE ||
+      (!input.sceneId && input.sceneName == null && input.sceneGoal == null);
+    const scene = input.sceneId && !unassigned
+      ? { ...current(db,input.sceneId,input.sceneVersion), id:input.sceneId } : null;
     const name = field(input.name || String(input.prompt || '').trim().split('\n')[0].slice(0,50),50);
     const prompt = field(input.prompt,20000);
     const duplicate = db.prepare(`SELECT l.id FROM loops l LEFT JOIN loop_scene_members m ON m.loop_id=l.id
@@ -171,7 +177,7 @@ function create(service, input) {
     const result = service.saveLocked({ name, prompt, target:input.target, trigger:input.trigger,
       working_dir:input.working_dir, collaboration:input.collaboration, enabled:input.enabled === true });
     if (scene) attach(service,scene,result.id);
-    else writeGoal(service,result.id,0,field(input.sceneName || name,60),field(input.sceneGoal || name,300));
+    else if (!unassigned) writeGoal(service,result.id,0,field(input.sceneName || name,60),field(input.sceneGoal || name,300));
     db.prepare('INSERT INTO loop_scene_requests(request_id,fingerprint,loop_id) VALUES(?,?,?)')
       .run(requestId,fingerprint,result.id);
     return result;

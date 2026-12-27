@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
 import { useDisplayPolling } from '../hooks/usePageActivity';
 import { useMeshDevices } from '../api/meshDevices';
+import { DEFAULT_SCENE } from '../lib/loop-board.mjs';
 import { loopApi } from '../api/loops';
 import { getGateway } from '../api/adapter';
 import { resolveLocalGatewayBase } from '../api/gatewayModels';
@@ -77,6 +78,9 @@ export function TriggerText({ trigger, t, rows, targets }) {
 export function LoopForm({ rows, initial, targets, busy, error, onSave, onClose, t, workspace = false }) {
   const [value, setValue] = useState(() => ({ ...blank, ...initial, trigger: { ...blank.trigger, ...initial?.trigger } }));
   const {kind,agentId,loopId} = value.trigger;
+  const newGoal = workspace && !value.sceneId;
+  const [separateTask,setSeparateTask] = useState(() => (initial?.prompt?.length || 0) > 300);
+  const sharedGoal = newGoal && !separateTask;
   const taskEvent = kind==='taskCompleted' || kind==='taskFailed';
   const sources = rows.filter(row=>!row.archived && row.id!==initial?.id);
   const prompts = {taskCompleted:t('loops.reviewPrompt'),taskFailed:t('loops.analyzePrompt')};
@@ -119,15 +123,39 @@ export function LoopForm({ rows, initial, targets, busy, error, onSave, onClose,
       if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
       if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
     }} role="dialog" aria-modal="true" aria-labelledby="loop-form-title" onSubmit={e => { e.preventDefault(); const submit = e.nativeEvent.submitter?.value;
-      if (workspace) onSave({...value,enabled:submit === 'enable'});
-      else onSave({...value,keepHistory:!!changedScope && keepHistory},submit === 'trial'); }} className={`${card} w-full max-w-lg max-h-[90dvh] overflow-y-auto p-5 space-y-5 shadow-xl`}>
-      <div className="flex items-center justify-between gap-2"><h2 id="loop-form-title" className="text-lg font-semibold">{t(initial?.id ? 'loops.edit' : 'loops.new')}</h2><button type="button" aria-label={t('loops.close')} disabled={busy} className={button} onClick={onClose}>×</button></div>
+      if (workspace) {
+        const prompt = sharedGoal ? value.sceneGoal : value.prompt;
+        const name = value.name === initial.name ? prompt.trim().split('\n')[0].slice(0,50) : value.name;
+        onSave({...value,name,prompt,enabled:submit === 'enable'});
+      }
+      else onSave({...value,keepHistory:!!changedScope && keepHistory},submit === 'trial'); }} className={`${card} w-full max-w-lg max-h-[90dvh] overflow-y-auto p-5 ${workspace?'space-y-3':'space-y-5'} shadow-xl`}>
+      <div className="flex items-center justify-between gap-2"><h2 id="loop-form-title" className="text-lg font-semibold">{t(initial?.id ? 'loops.edit' : newGoal ? 'board.goalPlan' : 'loops.new')}</h2><button type="button" autoFocus={workspace} aria-label={t('loops.close')} disabled={busy} className={button} onClick={onClose}>×</button></div>
       {workspace && <section className="space-y-2">
-        {value.sceneId ? <p className="text-sm font-medium">{t('board.into',{name:value.sceneName})}</p> : <>
+        {initial.sceneId===DEFAULT_SCENE
+          ? <label className="block text-sm">{t('board.destination')}
+            <select className={field} value={value.sceneId} onChange={e=>{
+              if (!e.target.value) {
+                setSeparateTask(value.prompt.length > 300);
+                setValue({...value,sceneId:'',sceneGoal:value.prompt.slice(0,300)});
+              } else setValue({...value,sceneId:DEFAULT_SCENE,prompt:sharedGoal ? value.sceneGoal : value.prompt});
+            }}>
+              <option value={DEFAULT_SCENE}>{t('board.default')}</option>
+              <option value="">{t('board.newGroup')}</option>
+            </select>
+          </label>
+          : initial.sceneId && <p className="text-sm font-medium">{t('board.into',{name:value.sceneName})}</p>}
+        {!value.sceneId && <>
           <label className="block text-sm">{t('board.name')}<input className={field} maxLength={60} required value={value.sceneName} onChange={e=>set('sceneName',e.target.value)}/></label>
-          <label className="block text-sm">{t('board.goal')}<input className={field} maxLength={300} required value={value.sceneGoal} onChange={e=>set('sceneGoal',e.target.value)}/></label>
+          <label className="block text-sm">{t('board.goalLabel')}
+            <textarea className={field} rows={2} maxLength={300} required value={value.sceneGoal}
+              onChange={e=>set('sceneGoal',e.target.value)}/>
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={separateTask} onChange={e=>setSeparateTask(e.target.checked)}/>
+            {t('board.separateTask')}
+          </label>
         </>}
-        <p className="text-xs text-zinc-500">{t('board.review')}</p>
+        {!newGoal && <p className="text-xs text-zinc-500">{t('board.review')}</p>}
       </section>}
       <label className="block text-sm font-medium space-y-2"><span>{t('loops.who')}</span><select className={field} value={value.target} required onChange={e => setValue({...value,target:e.target.value,collaboration:''})}>
         <option value="">{t('loops.chooseAgent')}</option>
@@ -142,6 +170,7 @@ export function LoopForm({ rows, initial, targets, busy, error, onSave, onClose,
         </select>
         {value.collaboration && <span className="block text-xs text-zinc-500">{t('board.modeHint')}</span>}
       </label>}
+      <div className={workspace && (kind==='daily' || kind==='weekly') ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : 'space-y-5'}>
       <label className="block text-sm font-medium space-y-2"><span>{t('loops.when')}</span><select className={field} value={value.trigger.kind} onChange={e => chooseTrigger(e.target.value)}>{['interval','daily','weekly','cron','event','taskCompleted','taskFailed','loopCompleted','manual'].map(kind => <option key={kind} value={kind}>{t(`loops.${kind}`)}</option>)}</select></label>
       {taskEvent && <>
         <label className="block text-sm font-medium space-y-2"><span>{t('loops.sourceAgent')}</span>
@@ -168,19 +197,20 @@ export function LoopForm({ rows, initial, targets, busy, error, onSave, onClose,
       {value.trigger.kind === 'cron' && <label className="block text-sm space-y-2"><span>{t('loops.cronExpr')}</span><input aria-label={t('loops.cronExpr')} className={`${field} font-mono`} required maxLength={200} placeholder="0 9 * * 1-5" value={value.trigger.expr || ''} onChange={e => set('trigger',{ ...value.trigger, expr: e.target.value })} /><span className="block text-xs font-normal text-zinc-500">{t('loops.cronHint')}</span></label>}
       {value.trigger.kind === 'weekly' && <label className="block text-sm space-y-2"><span>{t('loops.weekday')}</span><select className={field} value={value.trigger.day} onChange={e=>set('trigger',{...value.trigger,day:Number(e.target.value)})}>{[1,2,3,4,5,6,0].map(day=><option key={day} value={day}>{t(`loops.day${day}`)}</option>)}</select></label>}
       {['daily','weekly'].includes(value.trigger.kind) && <label className="block text-sm space-y-2"><span>{t('loops.time')}</span><input className={field} type="time" required value={value.trigger.time} onChange={e => set('trigger',{...value.trigger,time:e.target.value})} /></label>}
+      </div>
       {preview && <p className="text-xs text-zinc-500" aria-live="polite">
         {preview.error ? (preview.error === true ? t('loops.noPreview') : preview.error) : preview.next
           ? t('loops.next') + ' · ' + new Date(preview.next).toLocaleString(undefined,{timeZone:preview.timezone}) + ' · ' + preview.timezone
           : t('loops.paused')}
       </p>}
-      <label className="block text-sm font-medium space-y-2"><span>{t('loops.what')}</span><textarea autoFocus className={`${field} min-h-28 resize-y`} maxLength={20000} required value={value.prompt} placeholder={t('loops.taskHint')} onChange={e => set('prompt',e.target.value)} /></label>
-      <p className="text-xs leading-relaxed text-zinc-500">{t('loops.memory')}</p>
+      {!sharedGoal && <label className="block text-sm font-medium space-y-2"><span>{t(newGoal?'board.goalTask':'loops.what')}</span><textarea autoFocus={!workspace} className={`${field} min-h-28 resize-y`} maxLength={20000} required value={value.prompt} placeholder={t('loops.taskHint')} onChange={e => set('prompt',e.target.value)} /></label>}
+      {!workspace && <p className="text-xs leading-relaxed text-zinc-500">{t('loops.memory')}</p>}
       <details className="text-sm"><summary className="cursor-pointer text-zinc-500">{t('loops.advanced')}</summary><div className="mt-3 space-y-3"><label className="block space-y-1"><span>{t('loops.name')}</span><input className={field} maxLength={50} value={value.name} placeholder={t('loops.autoName')} onChange={e => set('name',e.target.value)} /></label><label className="block space-y-1"><span>{t('loops.directory')}</span><input className={field} value={value.working_dir} placeholder={t('loops.defaultDir')} onChange={e => set('working_dir',e.target.value)} /></label></div></details>
       {changedScope && <div className="rounded-xl bg-amber-50 dark:bg-amber-950 p-3 text-sm">
         <p>{t('loops.scope')}</p>
         <label className="flex gap-2 mt-2"><input type="checkbox" checked={keepHistory} onChange={e=>setKeepHistory(e.target.checked)}/>{t('loops.keepHistory')}</label>
       </div>}
-      <p className="text-xs text-zinc-500 leading-relaxed">{t('loops.scheduleHint')}</p>
+      <p className="text-xs text-zinc-500 leading-relaxed">{t(workspace?'board.executionHint':'loops.scheduleHint')}</p>
       {error && <p role="alert" className="text-sm text-red-600 break-words">{error}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" className={button} disabled={busy} onClick={onClose}>{t('loops.cancel')}</button>

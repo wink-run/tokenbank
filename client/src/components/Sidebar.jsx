@@ -100,7 +100,7 @@ export default function Sidebar({ onToggleCollapse }) {
             Token Bank
             <GuardianDot />
           </p>
-          <p className="text-[10px] text-gray-400 dark:text-gray-500 leading-tight mt-0.5">{t('sidebar.tagline')}</p>
+          <p className="text-[10px] text-gray-400 dark:text-gray-500 leading-tight mt-0.5">{t(workspaceEnabled?'board.tagline':'sidebar.tagline')}</p>
         </div>
       </div>
 

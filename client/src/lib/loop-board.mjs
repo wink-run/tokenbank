@@ -32,12 +32,22 @@ export function suggestTrigger(prompt) {
     : { kind:'weekly',time:clock,day };
 }
 
+export const DEFAULT_SCENE = '@default';
+
+// Suggest an editable title only. Keep the full instructions and goal intact.
+function groupTitle(name) {
+  const subject=name.replace(/^(?:请帮我|请|帮我)?\s*(?:每天|每日|每(?:周|星期)[一二三四五六日天]|daily|every (?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday))\s*(?:at\s+)?\d{1,2}[:：]\d{2}\s*/i,'')
+    .split(/[，,。]/)[0].trim();
+  return subject.replace(/^(?:(?:交付|生成|编写|整理)(?:一份)?|prepare (?:a )?)/i,'').trim() || subject || name;
+}
+
 export function draftFor(prompt, scene, targets) {
   const local = targets.agents.filter(a=>!a.deviceId && !a.offline && !a.community);
   const name = prompt.split('\n')[0].trim().slice(0,50);
   return {
     requestId: Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join(''),
-    sceneId:scene?.id, sceneVersion:scene?.version, sceneName:scene?.name || name,
+    sceneId:scene?.id || DEFAULT_SCENE, sceneVersion:scene?.version,
+    sceneName:scene && scene.id!==DEFAULT_SCENE ? scene.name : groupTitle(name),
     sceneGoal:scene?.goal || prompt.slice(0,300), name, prompt,
     target:local.length === 1 ? local[0].id : '', trigger:suggestTrigger(prompt),
   };
@@ -51,11 +61,44 @@ export function shouldDraft(text) {
   return /^(?:(?:请|帮我|请帮我)\s*)?(?:每天|每日|每周|每星期|每隔|(?:新建|创建|添加)(?:一[条个])?例程|daily\b|every\b|create (?:a )?loop\b)/i.test(input);
 }
 
-export function partitionScenes(scenes) {
-  const groups=[], singles=[];
+// Older backends return one version-zero entry per unassigned loop.
+// Keep those clients' views consistent without grouping by user-facing names.
+export function partitionScenes(scenes, defaultName) {
+  const groups=[], unassigned=[];
   for (const scene of scenes) {
-    if (!scene.version && scene.loops.length===1) singles.push(scene);
+    if (!scene.version) unassigned.push(...scene.loops);
     else groups.push(scene);
   }
-  return {groups,singles};
+  if (unassigned.length) groups.push({
+    id:DEFAULT_SCENE, name:defaultName, goal:'', version:0, loops:unassigned,
+  });
+  return {groups,unassigned};
+}
+
+// Only results produced for the current goal version can be reviewed.
+export function goalEvidence(scene) {
+  let latest = null;
+  for (const loop of scene.loops) {
+    const run=loop.lastRun;
+    if (run?.forGoal && run.status==='completed' && (!latest || run.created_at>latest.lastRun.created_at)) latest=loop;
+  }
+  return latest;
+}
+
+// Give the operator one useful next action. Never infer delivery from run status.
+export function workspaceFocus(groups) {
+  const rows=groups.flatMap(g=>g.loops);
+  if (!rows.length) return null;
+  const health=sceneHealth(rows);
+  if (health.attention) {
+    const row=rows.find(l=>l.needs_attention || l.lastRun?.waiting);
+    return {kind:'attention',row,count:health.attention};
+  }
+  const ready=groups.find(g=>g.goal && g.review && !g.review.confirmed && goalEvidence(g));
+  if (ready) return {kind:'review',scene:ready};
+  if (health.running) return {kind:'running',count:health.running};
+  if (groups.every(g=>g.id===DEFAULT_SCENE)) return {kind:'organize',count:rows.length};
+  if (health.next) return {kind:'next',row:health.next};
+  if (!health.enabled) return {kind:'paused'};
+  return {kind:'onDemand',count:health.enabled};
 }

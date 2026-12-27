@@ -321,14 +321,16 @@ function proposal(extra = {}) {
   return { requestId:'one', name:'Draft', prompt:'Generate a draft', target:'codex',
     trigger:{kind:'daily',time:'08:00'}, sceneName:'News', sceneGoal:'Reduce edits', ...extra };
 }
-test('board leaves legacy schedules, credentials and same-name singletons untouched', async t=>{
+test('board collects unassigned loops without changing their schedules, credentials or identities', async t=>{
   const f=setup(t);
   const a=f.create({name:'News',trigger:{kind:'daily',time:'09:00'}});
   const b=f.create({name:'News',trigger:{kind:'event'}});
   const before=f.db.prepare('SELECT * FROM loops').all();
   const view=scenes.board(f.db);
-  assert.equal(view.scenes.length,2);
-  assert.deepEqual(new Set(view.scenes.map(g=>g.id)),new Set([a.id,b.id]));
+  assert.equal(view.scenes.length,1);
+  assert.equal(view.scenes[0].id,'@default');
+  assert.equal(view.scenes[0].goal,'');
+  assert.deepEqual(new Set(view.scenes[0].loops.map(l=>l.id)),new Set([a.id,b.id]));
   assert.doesNotMatch(JSON.stringify(view),/event_token|Summarize this project|working_dir/);
   const reopened=new LoopService(f.deps);
   assert.deepEqual(scenes.board(f.db),view);
@@ -478,14 +480,14 @@ test('explicit grouping is atomic and keeps definitions, timers, identities and 
   const input={name:'News',goal:'One daily digest',loopIds:[a.id,b.id]};
   assert.throws(()=>scenes.group(f.s,{...input,loopIds:[a.id,a.id]}),{status:400});
   assert.throws(()=>scenes.group(f.s,{...input,loopIds:[c.id,'stale']}),{status:404});
-  assert.equal(scenes.board(f.db).scenes.length,3);
+  assert.equal(scenes.board(f.db).scenes[0].loops.length,3);
   scenes.group(f.s,input);
   assert.throws(()=>scenes.group(f.s,input),{status:409});
   assert.throws(()=>scenes.group(f.s,{...input,loopIds:[c.id,b.id]}),{status:409});
   const board=scenes.board(f.db);
   assert.equal(board.scenes.length,2);
   assert.equal(board.scenes.find(g=>g.id===a.id).loops.length,2);
-  assert.equal(board.scenes.find(g=>g.id===c.id).version,0);
+  assert.deepEqual(board.scenes.find(g=>g.id==='@default').loops.map(l=>l.id),[c.id]);
   assert.deepEqual(f.db.prepare('SELECT * FROM loops').all(),before);
   assert.equal(f.calls.length,0);
 });
@@ -507,4 +509,28 @@ test('home reports a failure category only. Results exclude failure, old scope a
   assert.deepEqual(scenes.results(f.db).items,[]);
   f.s.archive(a.id,false);f.s.save({id:a.id,target:'other'});
   assert.deepEqual(scenes.results(f.db).items,[]);
+});
+test('default is virtual, stable on restore, and hidden when empty. Moving the last member removes it',async t=>{
+  const f=setup(t),{DEFAULT_SCENE,draftFor}=await import('../../src/lib/loop-board.mjs');
+  const input=draftFor('Prepare notes',null,{agents:[{id:'codex'}]});
+  const a=scenes.create(f.s,input);
+  assert.equal(scenes.create(f.s,input).id,a.id);
+  const b=scenes.create(f.s,{requestId:'other',prompt:'Review notes',target:'codex'});
+  const groups=()=>scenes.board(f.db).scenes;
+  assert.equal(groups().length,1);
+  assert.equal(groups()[0].id,DEFAULT_SCENE);
+  assert.equal(groups()[0].loops.length,2);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM loop_scene_goals').get().n,0);
+  f.s.archive(a.id,true);
+  f.s.archive(b.id,true);
+  assert.equal(groups().length,0);
+  f.s.archive(b.id,false);
+  assert.equal(groups()[0].id,DEFAULT_SCENE);
+  const explicit=scenes.create(f.s,proposal({sceneName:'默认组'}));
+  assert.equal(groups().length,2);
+  scenes.join(f.s,{id:explicit.id,version:1,loopId:b.id});
+  assert.equal(groups().length,1);
+  assert.equal(groups()[0].id,explicit.id);
+  assert.equal(groups()[0].loops.length,2);
+  assert.equal(f.calls.length,0);
 });
