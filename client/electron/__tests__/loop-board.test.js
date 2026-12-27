@@ -148,3 +148,45 @@ test('decision priority never leaks an unrelated build into a pinned business',a
   assert.equal(buildQuestion(b),'accept');
   assert.equal(buildQuestion({...b,accepted:1}),'debug');
 });
+
+test('continuous operations prioritize intervention, not old results or unfinished setup',async()=>{
+  const {operationsBrief}=await import('../../src/lib/loop-board.mjs');
+  const day={completed:5,failed:1};
+  const loop={id:'one',enabled:true,day,next_run:160};
+  const group={id:'prod',loops:[loop]};
+  const draft={id:'draft',phase:'split'};
+  const testReady={id:'test',phase:'debug',status:'completed',accepted:0,tested:1};
+  const past={group,kind:'completed'},now={group,kind:'running'},failure={group,kind:'failure',alert:true};
+  const brief=operationsBrief([group],[draft],[past]);
+  assert.equal(brief.attention,0);
+  assert.equal(brief.lead,undefined);
+  assert.equal(brief.build,undefined);
+  assert.equal(brief.totals.completed,5);
+  assert.equal(brief.health.next,loop);
+  assert.equal(operationsBrief([group],[draft],[now]).lead,now);
+  const mixed=operationsBrief([group],[testReady],[failure]);
+  assert.equal(mixed.attention,2);
+  assert.equal(mixed.lead,failure);
+  assert.equal(mixed.build,undefined);
+  assert.equal(operationsBrief([group],[testReady],[now]).build,testReady);
+  assert.equal(operationsBrief([], [draft],[]).build,draft);
+});
+
+test('a scoped brief isolates schedules, output, incidents and draft reviews',async()=>{
+  const {operationsBrief}=await import('../../src/lib/loop-board.mjs');
+  const a={id:'a',loops:[{enabled:true,next_run:1,day:{completed:3,failed:0}}]};
+  const b={id:'b',loops:[{enabled:false,next_run:2,day:{completed:1,failed:0}}]};
+  const groups=[a,b],drafts=[{id:'draft',phase:'release'}],feed=[{group:a,alert:true,kind:'failure'}];
+  const pinned=operationsBrief(groups,drafts,feed,'b');
+  assert.equal(pinned.totals.completed,1);
+  assert.equal(pinned.attention,0);
+  assert.equal(pinned.outside,2);
+  assert.equal(pinned.health.next,null);
+  assert.equal(pinned.build,undefined);
+  const draft=operationsBrief(groups,drafts,feed,'draft');
+  assert.equal(draft.attention,1);
+  assert.equal(draft.outside,1);
+  assert.equal(draft.build,drafts[0]);
+  assert.equal(draft.totals,null);
+  assert.equal(operationsBrief(groups,drafts,feed,'removed').attention,0);
+});

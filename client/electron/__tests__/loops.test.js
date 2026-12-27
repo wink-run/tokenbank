@@ -967,3 +967,21 @@ test('Guardian asks for test acceptance and launch once per decision and clears 
   watch.check(f.s);
   assert.equal(convo.unread(),0);
 });
+
+test('factory conversation uses one bounded log of current scenes and preserves human receipts',async t=>{
+  const f=setup(t),{ref,source}=await prepared(f);
+  const other=f.create({name:'Standalone'});
+  const current=()=>scenes.board(f.db).scenes.flatMap(g=>g.loops).find(l=>l.id===other.id);
+  await handoffs.decide(f.s,{...ref,decision:'approve'});await drain();
+  f.s.intervene({id:other.id,controlKey:current().controlKey,action:'append',note:'private instruction'});
+  const log=()=>scenes.workLog(f.db,{all:true}).items;
+  assert.ok(log().some(i=>i.sceneId===source.id && i.kind==='decision' && i.status==='approved'));
+  assert.ok(log().some(i=>i.sceneId==='@default' && i.kind==='control'));
+  assert.doesNotMatch(JSON.stringify(log()),/private instruction/);
+  assert.throws(()=>scenes.workLog(f.db,{id:'missing',version:1,all:true}));
+  assert.ok(scenes.workLog(f.db,{id:source.id,version:1}).items.every(i=>i.sceneId===source.id));
+  f.s.archive(other.id,true);
+  assert.ok(log().every(i=>i.sceneId!== '@default'));
+  for(let i=0;i<32;i++) scenes.create(f.s,{requestId:'p'+i,name:'L'+i,prompt:'P'+i,sceneName:'S'+i,sceneGoal:'Goal',target:'codex',trigger:{kind:'manual'}});
+  assert.equal(log().length,30);
+});

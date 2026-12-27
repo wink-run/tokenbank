@@ -86,27 +86,32 @@ function results(db,{before}={}) {
 
 // Only expose current-scope summaries and actual recorded participants. A later
 // configuration change is not proof of which executor handled an older run.
-function workLog(db,{id,version}) {
-  if (id!==DEFAULT_SCENE) current(db,id,version);
-  const items=db.prepare(`WITH members AS (
-    SELECT l.id,l.name,l.history_epoch FROM loops l LEFT JOIN loop_scene_members m ON l.id=m.loop_id
-    WHERE l.archived=0 AND (CASE WHEN EXISTS(SELECT 1 FROM loop_scene_goals g
-      WHERE g.scene_id=coalesce(m.scene_id,l.id)) THEN coalesce(m.scene_id,l.id) ELSE '@default' END)=?
+function workLog(db,{id,version,all=false}) {
+  // Explicit factory view only. Missing or stale scoped IDs never widen a query.
+  const factory=all===true && id===undefined;
+  if (!factory && id!==DEFAULT_SCENE) current(db,id,version);
+  const items=db.prepare(`WITH live AS (
+    SELECT l.id,l.name,l.history_epoch,CASE WHEN EXISTS(SELECT 1 FROM loop_scene_goals g
+      WHERE g.scene_id=coalesce(m.scene_id,l.id)) THEN coalesce(m.scene_id,l.id) ELSE '@default' END AS scope
+      FROM loops l LEFT JOIN loop_scene_members m ON l.id=m.loop_id
+      WHERE l.archived=0
+  ), members AS (
+    SELECT * FROM live WHERE @factory=1 OR scope=@id
   )
   SELECT coalesce(r.finished_at,r.created_at) AS at, 'run' AS kind,r.status,r.id,r.loop_id,l.name,
-    r.executor_ref AS executor,r.source_run AS source,r.retry_of,r.goal_version AS version,substr(r.summary,1,500) AS summary
+    r.executor_ref AS executor,r.source_run AS source,r.retry_of,r.goal_version AS version,substr(r.summary,1,500) AS summary,l.scope AS sceneId
     FROM members l JOIN loop_runs r ON r.loop_id=l.id AND r.history_epoch=l.history_epoch
-  UNION ALL SELECT c.at,'control',c.action,NULL,l.id,l.name,NULL,NULL,NULL,NULL,NULL
+  UNION ALL SELECT c.at,'control',c.action,NULL,l.id,l.name,NULL,NULL,NULL,NULL,NULL,l.scope
     FROM members l JOIN loop_controls c ON c.loop_id=l.id AND c.history_epoch=l.history_epoch
   UNION ALL SELECT h.decided_at,'decision',h.state,h.execution,l.id,l.name,
-    NULL,h.run_id,NULL,r.goal_version,NULL FROM loop_handoffs h JOIN members l ON l.id=h.destination
+    NULL,h.run_id,NULL,r.goal_version,NULL,l.scope FROM loop_handoffs h JOIN members l ON l.id=h.destination
     JOIN loop_runs r ON r.id=h.run_id JOIN loops src ON r.loop_id=src.id AND r.history_epoch=src.history_epoch
     WHERE h.decided_at IS NOT NULL
   UNION ALL SELECT reviewed_at,'goal',CASE confirmed WHEN 1 THEN 'confirmed' ELSE 'reopened' END,
-    NULL,NULL,NULL,NULL,run_id,NULL,version,NULL FROM loop_goal_reviews WHERE scene_id=?
-  UNION ALL SELECT created_at,'plan','changed',NULL,NULL,name,NULL,NULL,NULL,version,goal
-    FROM loop_scene_goals WHERE scene_id=?
-  ORDER BY at DESC LIMIT 30`).all(id,id,id);
+    NULL,NULL,NULL,NULL,run_id,NULL,version,NULL,scene_id FROM loop_goal_reviews WHERE scene_id IN (SELECT scope FROM members)
+  UNION ALL SELECT created_at,'plan','changed',NULL,NULL,name,NULL,NULL,NULL,version,goal,scene_id
+    FROM loop_scene_goals WHERE scene_id IN (SELECT scope FROM members)
+  ORDER BY at DESC LIMIT 30`).all({id:factory?null:id,factory:Number(factory)});
   return {items};
 }
 

@@ -219,3 +219,25 @@ export function priorityBuild(builds,feed,scopeId) {
   const priority=['release','failed','accept','debug','assemble','resources','split','goal','running'];
   return builds.reduce((chosen,b)=>!chosen || priority.indexOf(buildQuestion(b))<priority.indexOf(buildQuestion(chosen))?b:chosen,undefined);
 }
+
+// Keep the standing brief separate from the history feed. An unfinished
+// draft or a past result should not keep asking for attention on every visit.
+export function operationsBrief(groups,builds,updates,scopeId='') {
+  const visible=group=>!scopeId||group.id===scopeId;
+  const loops=groups.filter(visible).flatMap(g=>g.loops);
+  const projects=builds.filter(visible);
+  const feed=updates.filter(item=>visible(item.group));
+  const decisions=feed.filter(item=>item.alert);
+  const requiresReview=b=>['release','failed','accept'].includes(buildQuestion(b));
+  const reviews=projects.filter(requiresReview);
+  const current=feed.find(item=>['running','starting','stopping','queued','waiting'].includes(item.kind));
+  const build=priorityBuild(reviews,feed,scopeId) ||
+    (!decisions.length && (scopeId || !loops.length) ? priorityBuild(projects,feed,scopeId) : undefined);
+  return {
+    build,lead:build?undefined:decisions[0]||current,
+    attention:decisions.length+reviews.length,
+    outside:scopeId ? updates.filter(i=>i.alert&&!visible(i.group)).length+
+      builds.filter(b=>!visible(b)&&requiresReview(b)).length : 0,
+    totals:productionCounts(loops),health:sceneHealth(loops),
+  };
+}
