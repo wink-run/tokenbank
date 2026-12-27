@@ -1,3 +1,4 @@
+import { workspaceEnabled } from '../lib/loop-board.mjs';
 import { useState, useEffect, useCallback } from 'react';
 import { enrichDashboardBilling, enrichTrendWithSubscriptionCost, enrichAppsUsageBilling, enrichModelCostBilling, resolveBillableSubscriptions } from '../utils/billing-cost';
 import { loadUserAccounts } from '../api/userAccounts';
@@ -466,6 +467,7 @@ export default function Dashboard() {
     <div className="min-w-0 p-3 sm:p-4 space-y-4 text-zinc-900 dark:text-zinc-100">
       <div id="dashboard-views" className="flex items-center flex-wrap gap-3 scroll-mt-3">
         <h1 className="tb-page-title text-[17px] font-bold">{t('dashboard.title')}</h1>
+        {workspaceEnabled && <button type="button" className={dashboardPill()} onClick={() => navigate('/home')}>{t('board.groups')} ›</button>}
         {user && <div className="flex p-1 rounded-xl bg-zinc-500/10">
           {['usage', 'accounts'].map((key, i) => <button key={key} type="button"
             aria-pressed={overview === !!i} onClick={() => setOverview(!!i)}

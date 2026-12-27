@@ -1,3 +1,5 @@
+import { workspaceEnabled } from './lib/loop-board.mjs';
+import LoopWorkspace from './pages/LoopWorkspace';
 import Loops from './pages/Loops';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { MemoryRouter, Navigate, useNavigate, useLocation } from 'react-router-dom';
@@ -51,6 +53,7 @@ function initialSidebarCollapsed() {
 /** 侧边栏主页面：切换时保持挂载以保留 state（如 Debug Agent 会话） */
 const KEEP_ALIVE_ROUTE_CONFIGS = [
   { path: '/circles/:circleId', Component: CircleDetail, requireLogin: true, guestPreview: 'circles' },
+  ...(workspaceEnabled ? [{ path:'/home', Component:LoopWorkspace, requireAuthed:true }] : []),
   { path: '/gateway', Component: Gateway, requireAuthed: true },
   ...(isNativeApp() ? [{ path: '/loops', Component: Loops, requireAuthed: true }] : []),
   { path: '/providers', Component: Providers, requireAuthed: true },
@@ -71,7 +74,7 @@ function Layout() {
   const cliMode = !isElectron();
   // iOS App：不用左侧抽屉，工作台首页是分组列表，内页顶上一条返回栏
   const native = isNativeApp();
-  const HOME = native ? '/home' : '/gateway';
+  const HOME = native || workspaceEnabled ? '/home' : '/gateway';
   // Docker / CLI Web：未登录不能进任何业务页。桌面仍允许游客。
   const authed = cliMode ? !!user : !!(user || guest);
   // 手机浏览器：侧栏改为抽屉，不占主区宽度
@@ -224,7 +227,7 @@ function Layout() {
           <WorkPageBar title={workPageTitle(t, location.pathname)} onBack={() => navigate('/home', { replace: true })} />
         )}
         <div ref={pageRef} className="relative flex-1 min-h-0 min-w-0 overflow-y-auto" {...swipe.handlers} style={nativeInner ? swipe.style : undefined}>
-        {onNativeHome && authed && <WorkHome />}
+        {!workspaceEnabled && onNativeHome && authed && <WorkHome />}
         {/* 缓存层始终挂载，切换菜单 / 登录页时仅 hidden，保留 Debug 等页面 state */}
         {authed && (
           <KeepAliveRoutes configs={KEEP_ALIVE_ROUTE_CONFIGS} user={user} guest={cliMode ? false : guest} />

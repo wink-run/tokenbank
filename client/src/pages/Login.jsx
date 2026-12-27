@@ -239,7 +239,7 @@ export default function Login({ mobile = false }) {
   /** 跳过登录，以游客身份进入主界面 */
   function handleGuest() {
     enterGuest();
-    navigate('/gateway', { replace: true });
+    navigate('/', { replace: true });
   }
 
   if (user) return null;

@@ -74,7 +74,7 @@ function TriggerText({ trigger, t, rows, targets }) {
   if (trigger.kind === 'cron') return <span className="font-mono" title={trigger.expr}>{trigger.expr}</span>;
   return <>{t(`loops.${trigger.kind}`)}</>;
 }
-function Form({ rows, initial, targets, busy, error, onSave, onClose, t }) {
+export function LoopForm({ rows, initial, targets, busy, error, onSave, onClose, t, workspace = false }) {
   const [value, setValue] = useState(() => ({ ...blank, ...initial, trigger: { ...blank.trigger, ...initial?.trigger } }));
   const {kind,agentId,loopId} = value.trigger;
   const taskEvent = kind==='taskCompleted' || kind==='taskFailed';
@@ -118,8 +118,17 @@ function Form({ rows, initial, targets, busy, error, onSave, onClose, t }) {
       const first=nodes[0],last=nodes.at(-1);
       if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
       if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
-    }} role="dialog" aria-modal="true" aria-labelledby="loop-form-title" onSubmit={e => { e.preventDefault(); onSave({...value,keepHistory:!!changedScope && keepHistory},e.nativeEvent.submitter?.value === 'trial'); }} className={`${card} w-full max-w-lg max-h-[90dvh] overflow-y-auto p-5 space-y-5 shadow-xl`}>
+    }} role="dialog" aria-modal="true" aria-labelledby="loop-form-title" onSubmit={e => { e.preventDefault(); const submit = e.nativeEvent.submitter?.value;
+      if (workspace) onSave({...value,enabled:submit === 'enable'});
+      else onSave({...value,keepHistory:!!changedScope && keepHistory},submit === 'trial'); }} className={`${card} w-full max-w-lg max-h-[90dvh] overflow-y-auto p-5 space-y-5 shadow-xl`}>
       <div className="flex items-center justify-between gap-2"><h2 id="loop-form-title" className="text-lg font-semibold">{t(initial?.id ? 'loops.edit' : 'loops.new')}</h2><button type="button" aria-label={t('loops.close')} disabled={busy} className={button} onClick={onClose}>×</button></div>
+      {workspace && <section className="space-y-2">
+        {value.sceneId ? <p className="text-sm font-medium">{t('board.into',{name:value.sceneName})}</p> : <>
+          <label className="block text-sm">{t('board.name')}<input className={field} maxLength={60} required value={value.sceneName} onChange={e=>set('sceneName',e.target.value)}/></label>
+          <label className="block text-sm">{t('board.goal')}<input className={field} maxLength={300} required value={value.sceneGoal} onChange={e=>set('sceneGoal',e.target.value)}/></label>
+        </>}
+        <p className="text-xs text-zinc-500">{t('board.review')}</p>
+      </section>}
       <label className="block text-sm font-medium space-y-2"><span>{t('loops.who')}</span><select className={field} value={value.target} required onChange={e => set('target',e.target.value)}>
         <option value="">{t('loops.chooseAgent')}</option>
         {value.target && !entries.some(a => a.id === value.target) && <option value={value.target}>{value.target}</option>}
@@ -168,8 +177,13 @@ function Form({ rows, initial, targets, busy, error, onSave, onClose, t }) {
       {error && <p role="alert" className="text-sm text-red-600 break-words">{error}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" className={button} disabled={busy} onClick={onClose}>{t('loops.cancel')}</button>
+        {workspace ? <>
+          <button type="submit" className={button} value="paused" disabled={busy}>{t('board.savePaused')}</button>
+          <button type="submit" className={primary} value="enable" disabled={busy || !!preview?.error || entries.find(a=>a.id===value.target)?.offline}>{t('board.enable')}</button>
+        </> : <>
         <button className={initial?.id ? primary : button} disabled={busy}>{t(busy ? 'loops.working' : initial?.id ? 'loops.save' : 'loops.create')}</button>
         {!initial?.id && <button type="submit" value="trial" className={primary} disabled={busy}>{t('loops.trial')}</button>}
+        </>}
       </div>
     </form>
   </div>;
@@ -312,6 +326,7 @@ export default function Loops({ embedded = false }) {
   const [form,setForm] = useState(null), [formError,setFormError] = useState(''), [feedback,setFeedback] = useState(''), [notice,setNotice] = useState('');
   const [mode,setMode] = useState('detail');
   const fromAgent = useRef(false);
+  const refreshedLink = useRef(null);
   const [returnTab, setReturnTab] = useState('');
   const goBack = () => {
     fromAgent.current = false;
@@ -408,6 +423,12 @@ export default function Loops({ embedded = false }) {
       const id = location.state.openLoop;
       if (!loaded) return;
       const row = rows.find(r => r.id === id);
+      // A cached panel can predate a loop just created on the workspace.
+      if (!row && refreshedLink.current !== location.key) {
+        refreshedLink.current = location.key;
+        load();
+        return;
+      }
       if (row) {
         setNotice('');
         reveal.current = id;
@@ -606,6 +627,6 @@ export default function Loops({ embedded = false }) {
         </div>
       ))}
     </div>
-    {form && location.pathname === path && createPortal(<Form rows={rows} key={form.id||'new'} initial={form} targets={targets} busy={busy} error={formError} onSave={save} onClose={()=>{ if (returnTab && fromAgent.current) goBack(); else setForm(null); }} t={t}/>, document.body)}
+    {form && location.pathname === path && createPortal(<LoopForm rows={rows} key={form.id||'new'} initial={form} targets={targets} busy={busy} error={formError} onSave={save} onClose={()=>{ if (returnTab && fromAgent.current) goBack(); else setForm(null); }} t={t}/>, document.body)}
   </div>;
 }

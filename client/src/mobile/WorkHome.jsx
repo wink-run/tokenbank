@@ -32,7 +32,7 @@ export function workPageTitle(t, pathname) {
   return '';
 }
 
-function BackendCard() {
+function BackendCard({compact = false}) {
   const { t } = useLang();
   const navigate = useNavigate();
   const mesh = useMeshDevices({ intervalMs: 30000 });
@@ -47,6 +47,10 @@ function BackendCard() {
       if (saved?.url && saved.url === url) name = String(saved.name || '');
     } catch { /* 没记 */ }
   }
+  if (compact) return (
+    <button type="button" className="min-w-0 truncate text-left min-h-10 text-zinc-500"
+      onClick={()=>navigate('/backend')}>{name || host || t('board.device')} · {t('mobile.work.switch')} ›</button>
+  );
   return (
     <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/10 p-4 flex items-center gap-3">
       <div className="min-w-0 flex-1">
@@ -68,7 +72,7 @@ function BackendCard() {
   );
 }
 
-function useWorkStatus() {
+function useWorkStatus(compact) {
   const [status, setStatus] = useState({});
   const version = useRef(0);
   useEffect(() => () => { version.current++; }, []);
@@ -86,20 +90,36 @@ function useWorkStatus() {
     }
     await Promise.all([
       refresh('agents', () => window.electronAPI?.agent?.taskStats(), agentStatus),
-      refresh('loops', () => loopApi('list'), loopStatus),
-      refresh('models', fetchLocalGatewayModelsJsonOnly, modelCount),
+      !compact && refresh('loops', () => loopApi('list'), loopStatus),
+      !compact && refresh('models', fetchLocalGatewayModelsJsonOnly, modelCount),
     ]);
   }, 30000);
   return status;
 }
 
-export default function WorkHome() {
-  const { agents, loops, models } = useWorkStatus();
+export default function WorkHome({compact = false}) {
+  const { agents, loops, models } = useWorkStatus(compact);
   const active = usePageActive();
   const [failures, setFailures] = useState(false);
   useEffect(() => { if (!active) setFailures(false); }, [active]);
   const { t } = useLang();
   const navigate = useNavigate();
+  if (compact) return <section className="mb-4">
+    <nav className="grid grid-cols-5 gap-1">
+      {WORK_PAGES.filter(p=>p.to!=='/loops' && p.to!=='/guardian').map(p=>
+        <button type="button" key={p.to} className="tb-press min-w-0 py-2" onClick={()=>navigate(p.to)}>
+          <span className={`mx-auto flex w-8 h-8 items-center justify-center rounded-xl text-white ${p.color}`} aria-hidden>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={p.glyph}/></svg>
+          </span>
+          <span className="block text-xs mt-1 break-words">{t(p.labelKey)}</span>
+        </button>)}
+    </nav>
+    <div className="flex justify-between text-xs">
+      <BackendCard compact />
+      {agents?.failed>0 && <button className="min-h-10 text-red-600" onClick={()=>setFailures(true)}>{t('mobile.work.failed',{n:agents.failed})}</button>}
+    </div>
+    {active && failures && <FailedTasks onClose={()=>setFailures(false)} />}
+  </section>;
   const badges = {
     '/gateway': agents && t('mobile.work.running', { n: agents.running }),
     '/loops': loops && t(loops.attention ? 'mobile.work.attention' : 'mobile.work.enabled', { n: loops.attention || loops.enabled }),

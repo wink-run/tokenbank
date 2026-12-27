@@ -45,14 +45,14 @@ function chatTimeline(messages, records) {
  * 智能管家主动说的话、简报、用户的话都在一条对话里；只有最后一条智能管家消息下面有快捷回复（可不用，直接打字）。
  * 桌面版走 preload，Docker 走 webBridge（window.electronAPI.guardian.convo*）。
  */
-export default function GuardianChat() {
+export default function GuardianChat({ embedded = false, initialQuestion = '' }) {
   const { t } = useLang();
   const navigate = useNavigate();
   const api = typeof window !== 'undefined' ? window.electronAPI?.guardian : null;
   const [messages, setMessages] = useState([]);
   const [records, setRecords] = useState([]);
   const [runtime, setRuntime] = useState(null);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(initialQuestion);
   const [quote, setQuote] = useState(null);
   const [sending, setSending] = useState(false);
   const endRef = useRef(null);
@@ -62,6 +62,7 @@ export default function GuardianChat() {
   const pendingAutoSend = useRef('');
   const sendRef = useRef(null);   // 打开对话后自动发问题用（send 定义在后面）
   useEffect(() => {
+    if (embedded || location.pathname !== '/guardian') return;
     const p = location.state?.prompt;
     if (typeof p === 'string' && p.trim()) {
       if (location.state?.autoSend) pendingAutoSend.current = p.trim();
@@ -224,8 +225,8 @@ export default function GuardianChat() {
           </div>
         )}
         <div className="flex items-end gap-2">
-          <label htmlFor="guardian-say" className="sr-only">{t('guardian.chat.placeholder')}</label>
-          <textarea id="guardian-say" rows={1} value={text} onChange={(e) => setText(e.target.value)}
+          <label htmlFor={embedded?'board-say':'guardian-say'} className="sr-only">{t('guardian.chat.placeholder')}</label>
+          <textarea id={embedded?'board-say':'guardian-say'} rows={1} value={text} onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
             placeholder={t('guardian.chat.placeholder')}
             className="flex-1 resize-none bg-transparent outline-none text-[15px] leading-relaxed py-1.5 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400" />
