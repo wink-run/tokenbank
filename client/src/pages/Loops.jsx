@@ -129,12 +129,19 @@ export function LoopForm({ rows, initial, targets, busy, error, onSave, onClose,
         </>}
         <p className="text-xs text-zinc-500">{t('board.review')}</p>
       </section>}
-      <label className="block text-sm font-medium space-y-2"><span>{t('loops.who')}</span><select className={field} value={value.target} required onChange={e => set('target',e.target.value)}>
+      <label className="block text-sm font-medium space-y-2"><span>{t('loops.who')}</span><select className={field} value={value.target} required onChange={e => setValue({...value,target:e.target.value,collaboration:''})}>
         <option value="">{t('loops.chooseAgent')}</option>
         {value.target && !entries.some(a => a.id === value.target) && <option value={value.target}>{value.target}</option>}
         <optgroup label={t('loops.agents')}>{(targets.agents || []).map(a => <option key={a.id} value={a.id}>{a.name} · {a.community?t('loops.community'):a.device}{a.offline ? ` · ${t('loops.offline')}` : ''}</option>)}</optgroup>
         <optgroup label={t('loops.routes')}>{(targets.routes || []).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</optgroup>
       </select></label>
+      {targets.routes?.some(r=>r.id===value.target) && <label className="block text-sm space-y-2">
+        <span>{t('board.collaboration')}</span>
+        <select className={field} value={value.collaboration || ''} onChange={e=>set('collaboration',e.target.value)}>
+          {['','steps','parallel','mixed'].map(mode=><option key={mode} value={mode}>{t('board.'+(mode||'defaultMode'))}</option>)}
+        </select>
+        {value.collaboration && <span className="block text-xs text-zinc-500">{t('board.modeHint')}</span>}
+      </label>}
       <label className="block text-sm font-medium space-y-2"><span>{t('loops.when')}</span><select className={field} value={value.trigger.kind} onChange={e => chooseTrigger(e.target.value)}>{['interval','daily','weekly','cron','event','taskCompleted','taskFailed','loopCompleted','manual'].map(kind => <option key={kind} value={kind}>{t(`loops.${kind}`)}</option>)}</select></label>
       {taskEvent && <>
         <label className="block text-sm font-medium space-y-2"><span>{t('loops.sourceAgent')}</span>
@@ -546,6 +553,7 @@ export default function Loops({ embedded = false }) {
                     <RunRow key={run.id} run={run} t={t} open={viewRun===run.id}
                       onToggle={()=>setViewRun(prev=>prev===run.id ? null : run.id)}>
                       <h4 className="text-sm font-medium mb-2">{t('loops.result')}</h4>
+                      {run.collaboration && <p className="text-xs text-zinc-500 mb-2">{t('board.collaboration')} · {t('board.'+run.collaboration)}</p>}
                       {run.source_id && <p className="text-xs text-zinc-500 mb-2 break-all">
                         {t('loops.'+run.source_kind)} · {run.source_id}
                       </p>}

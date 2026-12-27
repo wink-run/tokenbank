@@ -20,9 +20,11 @@ export function suggestTrigger(prompt) {
   const daily = /每天|每日|\bdaily\b/i.test(prompt);
   const weekly = prompt.match(/每(?:周|星期)([一二三四五六日天])|every (Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\b/i);
   const manual = { kind:'manual' };
-  if (daily === Boolean(weekly)) return manual;
+  if (daily === Boolean(weekly) || (prompt.match(/\d+[:：]\d+/g)||[]).length!==1) return manual;
+  if (weekly && (prompt.match(/(?:周|星期)[一二三四五六日天]|\b(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\b/gi)||[]).length!==1) return manual;
+  if (/每(?:周|星期)[一二三四五六日天]\s*[至到和、,，-]\s*[一二三四五六日天]|\d[:：]\d{2}[:：]\d/.test(prompt)) return manual;
   const time = prompt.match(/(?:^|[^\d])([01]?\d|2[0-3])[:：]([0-5]\d)(?!\d)/);
-  if (!time || /下午|晚上|中午|凌晨|\b[ap]m\b/i.test(prompt)) return manual;
+  if (!time || /下午|晚上|中午|凌晨|[ap]m\b/i.test(prompt)) return manual;
   const clock = time[1].padStart(2,'0') + ':' + time[2];
   const day = weekly?.[2] ? ['sun','mon','tue','wed','thu','fri','sat'].indexOf(weekly[2].slice(0,3).toLowerCase())
     : weekly ? '日一二三四五六'.indexOf(weekly[1].replace('天','日')) : 0;

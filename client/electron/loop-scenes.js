@@ -14,6 +14,11 @@ function install(db) {
       scene_id TEXT NOT NULL, version INTEGER NOT NULL, name TEXT NOT NULL,
       goal TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(scene_id,version)
     );
+    CREATE TABLE IF NOT EXISTS loop_goal_reviews (
+      scene_id TEXT NOT NULL, version INTEGER NOT NULL, revision INTEGER NOT NULL,
+      run_id TEXT NOT NULL, confirmed INTEGER NOT NULL, reviewed_at INTEGER NOT NULL,
+      PRIMARY KEY(scene_id,version,revision)
+    );
     CREATE TABLE IF NOT EXISTS loop_scene_requests (
       request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, loop_id TEXT NOT NULL
     );
@@ -29,24 +34,30 @@ function field(value, max) {
 function board(db) {
   // One consistent read. Do not expose prompts, event payloads, keys or raw errors.
   const rows = db.prepare(`
-    SELECT l.id,l.name,l.enabled,l.target,l.next_run,l.needs_attention,l.trigger_json,
+    SELECT l.id,l.name,l.enabled,l.target,l.collaboration,l.next_run,l.needs_attention,l.trigger_json,
       coalesce(m.scene_id,l.id) AS scene_id,g.name AS scene_name,g.goal,g.version,
-      r.status,r.created_at,r.waiting,substr(r.summary,1,160) AS summary,
+      v.revision,v.confirmed,v.reviewed_at,
+      r.id AS run_id,r.goal_version,r.scene_id AS run_scene,r.status,r.created_at,r.waiting,substr(r.summary,1,160) AS summary,
       (SELECT count(*) FROM loop_inbox WHERE loop_id=l.id) AS queued
     FROM loops l
     LEFT JOIN loop_scene_members m ON m.loop_id=l.id
     LEFT JOIN loop_scene_goals g ON g.scene_id=coalesce(m.scene_id,l.id)
       AND g.version=(SELECT max(version) FROM loop_scene_goals WHERE scene_id=coalesce(m.scene_id,l.id))
-    LEFT JOIN loop_runs r ON r.rowid=(SELECT rowid FROM loop_runs WHERE loop_id=l.id ORDER BY rowid DESC LIMIT 1)
+    LEFT JOIN loop_goal_reviews v ON v.scene_id=g.scene_id AND v.version=g.version
+      AND v.revision=(SELECT max(revision) FROM loop_goal_reviews WHERE scene_id=g.scene_id AND version=g.version)
+    LEFT JOIN loop_runs r ON r.rowid=(SELECT rowid FROM loop_runs WHERE loop_id=l.id
+      AND history_epoch=l.history_epoch ORDER BY rowid DESC LIMIT 1)
     WHERE l.archived=0 ORDER BY l.created_at DESC,l.rowid DESC
   `).all();
   const scenes = new Map();
   for (const row of rows) {
-    const { scene_id:id, scene_name, goal, version, trigger_json, status, created_at, waiting, summary, ...loop } = row;
-    if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || loop.name, goal:goal || '', version:version || 0, loops:[] });
+    const { scene_id:id, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, waiting, summary, ...loop } = row;
+    if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || loop.name, goal:goal || '', version:version || 0,
+      review:{ revision:revision || 0, confirmed:!!confirmed, at:reviewed_at }, loops:[] });
     scenes.get(id).loops.push({
       ...loop, enabled:!!loop.enabled, needs_attention:!!loop.needs_attention,
-      trigger:JSON.parse(trigger_json), lastRun:status ? { status, created_at, waiting, summary } : null,
+      trigger:JSON.parse(trigger_json), lastRun:status ? { id:run_id, status, created_at, waiting, summary,
+        forGoal:!!goal && run_scene===id && goal_version===version } : null,
     });
   }
   return { scenes:[...scenes.values()] };
@@ -118,7 +129,7 @@ function create(service, input) {
       .get(name,prompt,scene?.id || null,scene?.id || null);
     if (duplicate) fail('已有同名或相同任务的例程，请复用或修改方案');
     const result = service.saveLocked({ name, prompt, target:input.target, trigger:input.trigger,
-      working_dir:input.working_dir, enabled:input.enabled === true });
+      working_dir:input.working_dir, collaboration:input.collaboration, enabled:input.enabled === true });
     if (scene) attach(service,scene,result.id);
     else writeGoal(service,result.id,0,field(input.sceneName || name,60),field(input.sceneGoal || name,300));
     db.prepare('INSERT INTO loop_scene_requests(request_id,fingerprint,loop_id) VALUES(?,?,?)')
@@ -141,8 +152,51 @@ function remove(db, id) {
   db.prepare('DELETE FROM loop_scene_members WHERE loop_id=?').run(id);
   if (!db.prepare('SELECT 1 FROM loops WHERE id=?').get(sceneId)
       && !db.prepare('SELECT 1 FROM loop_scene_members WHERE scene_id=?').get(sceneId)) {
+    db.prepare('DELETE FROM loop_goal_reviews WHERE scene_id=?').run(sceneId);
     db.prepare('DELETE FROM loop_scene_goals WHERE scene_id=?').run(sceneId);
   }
   // Keep the hashed creation receipt so a delayed retry cannot recreate a deleted task.
 }
-module.exports = { install, board, create, join, edit, beforeArchive, remove };
+// A completed task is evidence for a review, never a decision on its own.
+// The decision is scoped to one goal version, regardless of the number of runs.
+function review(service, {id, version, revision, runId, confirmed}) {
+  const {db} = service;
+  return db.transaction(() => {
+    const goal = current(db,id,version);
+    const prev = db.prepare(`SELECT * FROM loop_goal_reviews WHERE scene_id=? AND version=?
+      ORDER BY revision DESC LIMIT 1`).get(id,version);
+    if (!goal.goal || typeof confirmed!=='boolean' || revision!==(prev?.revision || 0)
+        || confirmed===!!prev?.confirmed) fail('目标状态已变化，请刷新');
+    if (confirmed) {
+      const run = db.prepare(`SELECT 1 FROM loop_runs r JOIN loops l ON l.id=r.loop_id
+        WHERE r.id=? AND r.scene_id=? AND r.goal_version=? AND r.status='completed'
+          AND l.archived=0 AND r.history_epoch=l.history_epoch`).get(runId,id,version);
+      if (!run) fail('请先核对当前目标下已完成的执行');
+    }
+    db.prepare('INSERT INTO loop_goal_reviews(scene_id,version,revision,run_id,confirmed,reviewed_at) VALUES(?,?,?,?,?,?)')
+      .run(id,version,revision+1,confirmed ? runId : prev.run_id,Number(confirmed),service.now());
+    return { revision:revision+1, confirmed };
+  }).immediate();
+}
+
+// Mirror the dashboard's rolling-window token scope. No model calls or additional
+// accounting of parent tasks. Unknown counters must not become a zero estimate.
+function resources(db, agents, now) {
+  const keys = agents?.filter(a=>a.id && !a.community && !String(a.id).startsWith('community:'))
+    .map(a=>JSON.stringify([a.deviceId || null,a.deviceId ? a.id.split('@mine/')[0] : a.id]));
+  let usage = null;
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='requests'").get()) {
+    const end = Math.floor(now/1000);
+    usage = db.prepare(`SELECT count(*) calls, count(amount) metered, sum(amount) tokens FROM (SELECT CASE
+      WHEN coalesce(input_tokens,0)+coalesce(output_tokens,0)+coalesce(cache_create_tokens,0)+coalesce(cache_read_tokens,0)>0
+      THEN coalesce(input_tokens,0)+coalesce(output_tokens,0)+coalesce(cache_create_tokens,0)+coalesce(cache_read_tokens,0)
+      ELSE nullif(tokens,0) END AS amount FROM requests WHERE ts BETWEEN ? AND ?)`).get(end-7*86400,end);
+  }
+  return {
+    agents:keys ? new Set(keys).size : null,
+    tokens:usage?.tokens ?? (usage?.calls===0 ? 0 : null),
+    unmetered:usage ? usage.calls-usage.metered : null,
+  };
+}
+
+module.exports = { review, resources, install, board, create, join, edit, beforeArchive, remove };

@@ -16,6 +16,53 @@ const primary = 'tb-press min-h-10 px-4 rounded-xl text-sm font-medium text-whit
 const field = 'block w-full min-h-11 mt-1 p-2 border border-zinc-200 dark:border-zinc-700 bg-transparent rounded-lg';
 const subtle = 'text-xs leading-5 text-zinc-500 dark:text-zinc-400';
 
+function FactorySummary({scenes,t}) {
+  const [open,setOpen] = useState(false);
+  const [data,setData] = useState(null);
+  useDisplayPolling(async()=>{
+    try { setData(await loopApi('factoryResources')); }
+    catch { setData({}); }
+  },120000,open);
+  const goals = scenes.filter(s=>s.goal);
+  const metric = n => !data ? '…' : n==null ? t('board.unknown') : n.toLocaleString();
+  const items = [
+    ['loopCount',scenes.reduce((n,s)=>n+s.loops.length,0)],
+    ['goals',goals.length ? goals.filter(s=>s.review?.confirmed).length+' / '+goals.length : '—'],
+    ['agents',metric(data?.agents)],['usage',metric(data?.tokens)],
+  ];
+  return <details className="mb-4" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer text-sm text-zinc-600 dark:text-zinc-300 py-2">{t('board.factory')}</summary>
+    <dl className={panel+' grid grid-cols-2 sm:grid-cols-4 gap-3 px-4 py-3'}>
+      {items.map(([name,n])=><div key={name}><dt className={subtle}>{t('board.'+name)}</dt><dd className="font-semibold tabular-nums break-words">{n}</dd></div>)}
+      <div className={subtle+' col-span-full'}><dt className="sr-only">{t('board.factory')}</dt><dd>{t('board.scope')}
+        {!!data?.unmetered && <span className="text-amber-700 dark:text-amber-300"> {t('board.unmetered',{n:data.unmetered})}</span>}
+      </dd></div>
+    </dl>
+  </details>;
+}
+
+function GoalReview({scene,edit,busy,t}) {
+  const [error,setError] = useState('');
+  const confirmed = scene.review.confirmed;
+  const evidence = scene.loops.filter(l=>l.lastRun?.forGoal && l.lastRun.status==='completed')
+    .sort((a,b)=>b.lastRun.created_at-a.lastRun.created_at)[0];
+  async function submit() {
+    setError('');
+    try {
+      await edit('sceneReview',{id:scene.id,version:scene.version,revision:scene.review.revision,
+        runId:evidence?.lastRun.id,confirmed:!confirmed});
+    } catch(e) { setError(e.message); }
+  }
+  return <div className="mt-3 text-sm">
+    <span>{t(confirmed?'board.met':'board.pending')}</span>
+    {(confirmed || evidence) && <button disabled={busy} className={action} onClick={submit}>{t(confirmed?'board.undo':'board.confirm')}</button>}
+    {!confirmed && <p className={subtle+' break-words'}>{evidence
+      ? t('board.basis',{name:evidence.name})+' · '+(evidence.lastRun.summary || evidence.lastRun.id)
+      : t('board.wait')}</p>}
+    {error && <p role="alert" className="text-red-600">{error}</p>}
+  </div>;
+}
+
 function SceneEditor({ scene, candidates, onSubmit, onClose, busy, error, t }) {
   const [name,setName] = useState(scene.name);
   const [goal,setGoal] = useState(scene.goal);
@@ -73,9 +120,10 @@ function SceneCard({scene, scenes, openLoop, begin, ask, edit, busy, t, timezone
     {pending && <button className="w-full px-3 py-2 rounded-xl text-sm bg-amber-500/10 text-amber-700 dark:text-amber-300 text-left break-words"
       onClick={()=>openLoop(pending.id)}>{t('loops.attention')} · {pending.name} ›</button>}
     {open && <div className="mt-3 border-t border-zinc-200 dark:border-zinc-700">
+      {scene.goal && scene.review && !editing && <GoalReview key={scene.version} {...{scene,edit,busy,t}}/>}
       {scene.loops.map(row=><button key={row.id} className="w-full flex items-center text-left py-3 gap-2 hover:text-blue-600" onClick={()=>openLoop(row.id)}>
         <span className="min-w-0 flex-1 break-words"><b className="block text-sm font-medium">{row.name}</b>
-          <span className={subtle}>{trigger(row)} · {row.target}{row.queued ? ' · '+t('loops.queued',{count:row.queued}) : ''}</span>
+          <span className={subtle}>{trigger(row)} · {row.target}{row.collaboration && ' · '+t('board.'+row.collaboration)}{row.queued ? ' · '+t('loops.queued',{count:row.queued}) : ''}</span>
         </span>
         <span className={subtle}>{t(row.needs_attention?'loops.attention':row.enabled?'loops.enabled':'loops.paused')} ›</span>
       </button>)}
@@ -178,6 +226,7 @@ export default function LoopWorkspace() {
           </div>
         </header>
         {failure && <div role="alert" className={panel+' p-4 mb-3 break-words text-sm'}>{t('board.offline')} {failure} <button className={action} onClick={load}>{t('board.refresh')}</button></div>}
+        {board && !failure && <FactorySummary scenes={scenes} t={t}/>}
         {notice && <p role="status" className="text-sm mb-3 text-emerald-700 dark:text-emerald-400">{notice}</p>}
         {!board && !failure && <p role="status">{t('loops.working')}</p>}
         {board && !failure && !scenes.length && <div className={panel+' p-6 sm:p-10'}>

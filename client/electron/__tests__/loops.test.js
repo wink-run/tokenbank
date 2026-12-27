@@ -399,3 +399,75 @@ test('scene archive rechecks in-flight and downstream dependencies, restore neve
   assert.equal(restored.enabled,false);assert.equal(restored.next_run,null);
   assert.equal(restored.runs.length,1);
 });
+test('collaboration is opt-in, routed once, and recorded per run without changing the timer', async t=>{
+  const f=setup(t);
+  assert.throws(()=>f.create({collaboration:'steps'}),{status:400});
+  assert.throws(()=>f.create({target:'agent-router-default',collaboration:'invalid'}),{status:400});
+  f.s.resolveHarness=async target=>({agentId:'codex',options:{mode:'orchestrator',agentRouteId:target}});
+  const row=scenes.create(f.s,proposal({target:'agent-router-default',enabled:true,collaboration:'mixed'}));
+  for(const [i,mode] of ['mixed','parallel','steps',''].entries()) {
+    if(i) f.s.save({id:row.id,collaboration:mode});
+    await f.s.run(row.id);await drain();
+    const {prompt,options}=f.calls[i];
+    assert.equal(prompt.includes('按任务分工'),mode==='mixed'||mode==='steps');
+    assert.equal(prompt.includes('并行加速'),mode==='mixed'||mode==='parallel');
+    assert.equal(options.agentRouteId,row.target);
+    f.tasks.set('task-'+i,{status:'completed',result:{summary:'ok'}});await f.s.tick();
+    assert.equal(f.s.get(row.id).next_run,row.next_run);
+    assert.equal(f.s.get(row.id).runs[0].collaboration,mode);
+  }
+  assert.equal(f.calls.length,4);
+  f.s.save({id:row.id,collaboration:'parallel'});
+  assert.equal(f.s.save({id:row.id,target:'codex'}).collaboration,'');
+});
+test('scene acceptance is explicit, versioned, reversible, and cannot use another scene or an old scope',async t=>{
+  const f=setup(t), a=scenes.create(f.s,proposal());
+  const b=scenes.create(f.s,proposal({requestId:'b',name:'other',prompt:'other'}));
+  const run=await f.s.run(a.id);await drain();
+  const confirm={id:a.id,version:1,revision:0,confirmed:true,runId:run.id};
+  const scene=()=>scenes.board(f.db).scenes.find(g=>g.id===a.id);
+  assert.throws(()=>scenes.review(f.s,confirm),{status:409});
+  f.tasks.set('task-0',{status:'completed',result:{summary:'draft'}});await f.s.tick();
+  assert.equal(scene().review.confirmed,false);
+  assert.equal(scene().loops[0].lastRun.forGoal,true);
+  assert.throws(()=>scenes.review(f.s,{...confirm,id:b.id}),{status:409});
+  scenes.review(f.s,confirm);
+  assert.throws(()=>scenes.review(f.s,confirm),{status:409});
+  assert.equal(scene().review.confirmed,true);
+  scenes.review(f.s,{...confirm,confirmed:false,revision:1});
+  assert.equal(scene().review.confirmed,false);
+  assert.throws(()=>scenes.review(f.s,confirm),{status:409});
+  f.s.save({id:a.id,target:'other'});
+  assert.equal(scene().loops[0].lastRun,null);
+  assert.throws(()=>scenes.review(f.s,{...confirm,revision:2}),{status:409});
+  scenes.edit(f.s,{id:a.id,version:1,name:'News',goal:'Updated'});
+  assert.equal(scene().review.revision,0);
+  assert.throws(()=>scenes.review(f.s,{...confirm,version:2}),{status:409});
+});
+test('retry preserves collaboration and cannot attest to a newer business goal',async t=>{
+  const f=setup(t), a=scenes.create(f.s,proposal({target:'agent-router-default',collaboration:'steps'}));
+  const failed=await f.s.run(a.id);await drain();
+  f.tasks.set('task-0',{status:'failed',error:'failed'});await f.s.tick();
+  scenes.edit(f.s,{id:a.id,version:1,name:'New',goal:'Verify an article'});
+  f.s.save({id:a.id,collaboration:'parallel'});
+  const retry=await f.s.run(a.id,{retryOf:failed.id});await drain();
+  assert.equal(retry.collaboration,'steps');
+  f.tasks.set('task-1',{status:'completed',result:{summary:'ok'}});await f.s.tick();
+  assert.equal(scenes.board(f.db).scenes[0].loops[0].lastRun.forGoal,false);
+  assert.throws(()=>scenes.review(f.s,{id:a.id,version:2,revision:0,confirmed:true,runId:retry.id}),{status:409});
+});
+test('factory counts distinct managed targets and recorded seven-day tokens without adding task totals',t=>{
+  const f=setup(t),now=f.deps.now(),end=Math.floor(now/1000);
+  assert.deepEqual(scenes.resources(f.db,null,now),{tokens:null,agents:null,unmetered:null});
+  f.db.exec('CREATE TABLE requests(ts INTEGER,tokens INTEGER,input_tokens INTEGER,output_tokens INTEGER,cache_create_tokens INTEGER,cache_read_tokens INTEGER)');
+  const add=f.db.prepare('INSERT INTO requests VALUES(?,?,?,?,?,?)');
+  add.run(end-7*86400-1,500,0,0,0,0);
+  add.run(end+1,500,0,0,0,0);
+  add.run(end-5,0,0,0,0,0);
+  assert.equal(scenes.resources(f.db,[],now).tokens,null);
+  add.run(end-7*86400,9,0,0,0,0);
+  add.run(end,16,10,3,2,1);
+  const agents=[{id:'codex'},{id:'codex'},{id:'community:paid'},{id:'paid',community:true},
+    {id:'codex@mine/dev',deviceId:'abc',offline:true},{id:'codex@mine/alias',deviceId:'abc'}];
+  assert.deepEqual(scenes.resources(f.db,agents,now),{agents:2,tokens:25,unmetered:1});
+});
