@@ -1,6 +1,7 @@
 'use strict';
 // 例程只负责何时发起和记录结果；一次任务仍交给现有执行器/智能体路由。
 const events = require('./loop-events');
+const scenes = require('./loop-scenes');
 const crypto = require('crypto');
 const os = require('os');
 const path = require('path');
@@ -224,6 +225,7 @@ class LoopService {
     this.db = db; this.executor = executor; this.resolveHarness = resolveHarness; this.now = now; this.hostName = hostName;
     db.transaction(() => {
       db.exec(SCHEMA);
+      scenes.install(db);
       db.exec('CREATE TABLE IF NOT EXISTS loop_receipts (run_key TEXT PRIMARY KEY, id TEXT, status TEXT, payload_hash TEXT)');
       for (const [table, fields] of Object.entries({
         loops: { history_epoch:'INTEGER NOT NULL DEFAULT 0' },
@@ -312,7 +314,15 @@ class LoopService {
     return this.get(id);
   }
   pause(id, enabled) { const row = this.row(id); return this.save({ id, enabled, trigger: json(row.trigger_json) }); }
-  archive(id, archived) { this.row(id); this.db.prepare('UPDATE loops SET archived=?,enabled=0,next_run=NULL,updated_at=? WHERE id=?').run(Number(!!archived),this.now(),id); return this.get(id); }
+  archive(id, archived) {
+    return this.db.transaction(() => {
+      this.row(id);
+      if (archived) scenes.beforeArchive(this.db,id);
+      this.db.prepare('UPDATE loops SET archived=?,enabled=0,next_run=NULL,updated_at=? WHERE id=?')
+        .run(Number(!!archived),this.now(),id);
+      return this.get(id);
+    }).immediate();
+  }
   // 只有已归档的能删，避免误删还在调度的例程。执行记录和事件回执一起清掉。
   remove(id) {
     this.db.transaction(() => {
@@ -325,6 +335,7 @@ class LoopService {
       this.db.prepare("DELETE FROM loop_receipts WHERE instr(run_key, ?) = 1").run(id + ':');
       this.db.prepare('DELETE FROM loop_runs WHERE loop_id=?').run(id);
       this.db.prepare('DELETE FROM loops WHERE id=?').run(id);
+      scenes.remove(this.db,id);
     }).immediate();
     return { id, deleted: true };
   }
@@ -654,6 +665,10 @@ function getService() {
 async function api(action, data = {}) {
   const s = getService();
   switch(action) {
+    case 'board': return { ...scenes.board(s.db), timezone:Intl.DateTimeFormat().resolvedOptions().timeZone };
+    case 'sceneCreate': return scenes.create(s,data);
+    case 'sceneJoin': return scenes.join(s,data);
+    case 'sceneEdit': return scenes.edit(s,data);
     case 'list': return { loops: s.list(), host: selfDeviceLabel(s.hostName), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
     case 'get': return s.get(data.id, { before: data.before });
     case 'save': return s.save(data);

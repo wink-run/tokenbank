@@ -315,3 +315,87 @@ test('editing a subscription cannot forward queued data to a different executor'
   assert.throws(()=>normalizeTrigger({kind:'taskFailed'}));
   assert.throws(()=>normalizeTrigger({kind:'loopCompleted'}));
 });
+
+const scenes = require('../loop-scenes');
+function proposal(extra = {}) {
+  return { requestId:'one', name:'Draft', prompt:'Generate a draft', target:'codex',
+    trigger:{kind:'daily',time:'08:00'}, sceneName:'News', sceneGoal:'Reduce edits', ...extra };
+}
+test('board leaves legacy schedules, credentials and same-name singletons untouched', async t=>{
+  const f=setup(t);
+  const a=f.create({name:'News',trigger:{kind:'daily',time:'09:00'}});
+  const b=f.create({name:'News',trigger:{kind:'event'}});
+  const before=f.db.prepare('SELECT * FROM loops').all();
+  const view=scenes.board(f.db);
+  assert.equal(view.scenes.length,2);
+  assert.deepEqual(new Set(view.scenes.map(g=>g.id)),new Set([a.id,b.id]));
+  assert.doesNotMatch(JSON.stringify(view),/event_token|Summarize this project|working_dir/);
+  const reopened=new LoopService(f.deps);
+  assert.deepEqual(scenes.board(f.db),view);
+  assert.deepEqual(f.db.prepare('SELECT * FROM loops').all(),before);
+  assert.equal(f.calls.length,0);
+  reopened.stop();
+});
+test('scene creation is opt-in, atomic and idempotent across restarts', t=>{
+  const f=setup(t), input=proposal();
+  const a=scenes.create(f.s,input);
+  assert.equal(a.enabled,false);
+  assert.equal(a.next_run,null);
+  const reopened=new LoopService(f.deps);
+  assert.equal(scenes.create(reopened,input).id,a.id);
+  assert.throws(()=>scenes.create(f.s,{...input,enabled:true}),{status:409});
+  assert.throws(()=>scenes.create(f.s,{...input,requestId:'dup'}),{status:409});
+  assert.throws(()=>scenes.create(f.s,proposal({requestId:'bad',name:'bad',prompt:'invalid',sceneGoal:' '})));
+  assert.equal(f.s.list().length,1);
+  assert.equal(f.calls.length,0);
+  reopened.stop();
+});
+test('scene goals use optimistic revisions. Adding a sibling never edits existing tasks',t=>{
+  const f=setup(t);
+  const a=scenes.create(f.s,proposal({enabled:true}));
+  assert.ok(a.next_run);
+  const edit={id:a.id,version:1,name:'News',goal:'New goal'};
+  assert.equal(scenes.edit(f.s,edit).version,2);
+  assert.throws(()=>scenes.edit(f.s,edit),{status:409});
+  const sibling=proposal({requestId:'two',sceneId:a.id,sceneVersion:1,name:'Review',prompt:'Review this'});
+  assert.throws(()=>scenes.create(f.s,sibling),{status:409});
+  const b=scenes.create(f.s,{...sibling,sceneVersion:2});
+  assert.equal(scenes.board(f.db).scenes[0].loops.length,2);
+  assert.equal(f.s.get(a.id).next_run,a.next_run);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM loop_scene_goals').get().n,2);
+  f.s.archive(a.id,true);
+  f.s.remove(a.id);
+  const group=scenes.board(f.db).scenes[0];
+  assert.equal(group.goal,'New goal');
+  assert.equal(group.id,a.id);
+  assert.equal(group.loops[0].id,b.id);
+  assert.throws(()=>scenes.create(f.s,proposal({enabled:true})),{status:404});
+  f.s.archive(b.id,true);
+  assert.equal(scenes.board(f.db).scenes.length,0);
+  assert.equal(f.s.archive(b.id,false).enabled,false);
+  assert.equal(scenes.board(f.db).scenes[0].id,a.id);
+});
+test('explicit joining preserves independent scheduling, identifiers and group boundaries',t=>{
+  const f=setup(t), a=f.create(), b=f.create(), c=f.create();
+  const before=f.db.prepare('SELECT * FROM loops').all();
+  scenes.join(f.s,{id:a.id,version:0,loopId:b.id});
+  assert.equal(scenes.board(f.db).scenes.length,2);
+  assert.throws(()=>scenes.join(f.s,{id:c.id,version:0,loopId:b.id}),{status:409});
+  assert.throws(()=>scenes.join(f.s,{id:c.id,version:0,loopId:a.id}),{status:409});
+  assert.throws(()=>scenes.join(f.s,{id:c.id,version:0,loopId:c.id}),{status:409});
+  assert.deepEqual(f.db.prepare('SELECT * FROM loops').all(),before);
+});
+test('scene archive rechecks in-flight and downstream dependencies, restore never catches up',async t=>{
+  const f=setup(t), a=scenes.create(f.s,proposal({enabled:true}));
+  await f.s.run(a.id);await drain();
+  assert.throws(()=>f.s.archive(a.id,true),{status:409});
+  f.tasks.set('task-0',{status:'completed',result:{summary:'ok'}});await f.s.tick();
+  assert.equal(scenes.board(f.db).scenes[0].loops[0].lastRun.summary,'ok');
+  const down=f.create({trigger:{kind:'loopCompleted',loopId:a.id},enabled:false});
+  assert.throws(()=>f.s.archive(a.id,true),{status:409});
+  f.s.archive(down.id,true);
+  f.s.archive(a.id,true);f.advance(86400000);
+  const restored=f.s.archive(a.id,false);
+  assert.equal(restored.enabled,false);assert.equal(restored.next_run,null);
+  assert.equal(restored.runs.length,1);
+});
