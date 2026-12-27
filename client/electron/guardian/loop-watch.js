@@ -5,6 +5,7 @@
 const store=require('./store');
 const handoffs=require('../loop-handoffs');
 const scenes=require('../loop-scenes');
+const builds=require('../loop-builds');
 const stateFile='loop-watch.json';
 const priority=['failure','waiting','stale','empty','paused','approval','resume','upstream','review'];
 
@@ -54,23 +55,38 @@ function inspect(service,groups) {
 }
 
 const advice={
-  failure:'执行失败，请先核对已有产出和失败原因，再决定是否重试。',
-  waiting:'执行状态待确认，我会继续跟踪原任务，请勿重复提交。',
-  stale:'上游结果与当前计划不匹配，不能直接交接。',
-  empty:'上游没有交付摘要，建议退回补充。',
-  paused:'下游已暂停，请检查是否需要恢复。',
-  approval:'首份结果版本匹配，已有摘要，内容还需要你审核。',
-  resume:'重试已完成，后续触发仍暂停，请确认是否恢复。',
-  upstream:'上游已暂停，下游将收不到新的交付，请核对安排。',
-  review:'已找到当前目标下的交付记录，请按验收标准核对成果。',
+  failure:'执行失败，后续触发已暂停。要调整要求还是核对产出后重试？',
+  waiting:'尚未收到执行回执。我会继续跟踪，请勿重复提交。',
+  stale:'交接版本已经变化。要退回上游重新处理吗？',
+  empty:'缺少上游摘要。要退回补充吗？',
+  paused:'有待审结果。要恢复接收吗？',
+  approval:'的上游交付已就绪。要放行还是退回修改？',
+  resume:'重试完成。现在恢复后续调度吗？',
+  upstream:'已暂停。要恢复下游供给吗？',
+  review:'有新成果。达到验收标准了吗？',
+  testReady:'已返回试跑结果。这个环节符合验收标准吗？',
+  testFailed:'调试失败。要修改要求还是重新试跑？',
+  launch:'的调试结果均已验收。按当前安排投产吗？',
 };
+
+function pendingBuilds(db) {
+  const items=[];
+  for (const b of builds.list(db)) {
+    const kind=b.phase==='release'?'launch':b.phase!=='debug'?null:
+      b.status==='failed'?'testFailed':b.status==='completed' && b.tested>b.accepted?'testReady':null;
+    if (kind) items.push({kind,id:b.id,ref:b.revision,build:b.name,affected:[]});
+  }
+  return items;
+}
 
 // Persist only incident identities. A read message stays quiet across restarts.
 // Resolved incidents drop out, so a later occurrence can be raised again.
 function check(service) {
   const {groups,items}=service.db.transaction(()=>{
     const groups=scenes.board(service.db,false).scenes;
-    return {groups,items:inspect(service,groups)};
+    const items=inspect(service,groups);
+    if (items) items.push(...pendingBuilds(service.db));
+    return {groups,items};
   })();
   if (!items) return;
   const previous=store.readJson(stateFile,[]);
@@ -80,13 +96,17 @@ function check(service) {
   if (JSON.stringify(previous)===JSON.stringify(keys)) return;
   const convo=require('./convo');
   if (fresh.length || (items.length && convo.list({limit:300}).some(m=>m.mergeKey==='loop-watch' && !m.read && !m.answered))) {
-    const first=items[0];
+    // Only navigate to a review. The original decision and revision checks
+    // remain in the owning panel, even when a notification has gone stale.
+    const first=fresh[0] || items[0];
     const row=groups.flatMap(g=>g.loops).find(l=>l.id===first.id);
     const impact=first.affected.length ? '涉及 '+first.affected.length+' 个下游环节。' : '';
+    const label=first.build?'查看建设方案':first.kind==='approval'?'审核交接':first.kind==='review'?'验收成果':'查看处理建议';
+    const state=first.build?{loopWatch:true,loopBuild:first.id}:{loopWatch:true,loopId:first.id,kind:first.kind};
     convo.push({
       topic:'loop-watch',mergeKey:'loop-watch',
-      text:'管家巡检 · 「'+row.name+'」'+advice[first.kind]+impact+(items.length>1?'共 '+items.length+' 项待核对。':''),
-      replies:[{label:'查看巡检',nav:{to:'/home',state:{loopWatch:true}}}],
+      text:'「'+(first.build||row.name)+'」'+advice[first.kind]+impact+(items.length>1?'共 '+items.length+' 项待核对。':''),
+      replies:[{label,nav:{to:'/home',state}}],
     });
   }
   if (!items.length) convo.resolveNotice('loop-watch');

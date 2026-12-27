@@ -2,6 +2,7 @@
 // 例程只负责何时发起和记录结果；一次任务仍交给现有执行器/智能体路由。
 const events = require('./loop-events');
 const scenes = require('./loop-scenes');
+const builds = require('./loop-builds');
 const handoffs = require('./loop-handoffs');
 const collaborationHints = {
   steps: '按任务分工。用 tb_plan 列出步骤、交付物和依赖，按依赖分派不同任务。',
@@ -236,6 +237,7 @@ class LoopService {
     db.transaction(() => {
       db.exec(SCHEMA);
       scenes.install(db);
+      builds.install(db);
       handoffs.install(db);
       db.exec('CREATE TABLE IF NOT EXISTS loop_receipts (run_key TEXT PRIMARY KEY, id TEXT, status TEXT, payload_hash TEXT)');
       for (const [table, fields] of Object.entries({
@@ -692,6 +694,7 @@ class LoopService {
         checks.push(this.monitor(run).finally(() => this.checking.delete(run.id)));
       }
       const monitored = Promise.allSettled(checks);
+      try { builds.monitor(this); } catch (e) { console.warn('[loop-builds]',e.message); }
       if (this.memoryDue && this.now() >= this.memoryDue) {
         this.memoryDue = this.now() + 30000;
         try { this.runMemory([],true); } catch (e) { console.warn('[memory]',e.message); }
@@ -734,6 +737,7 @@ function getService() {
   if (!service) {
     const db = require('./local-stats').requireDb(path.join(os.homedir(), '.tokenbank'));
     service = new LoopService({ db, executor: require('./agent-executor'), resolveHarness: target => require('./agent-http').resolveHarness(require('./agent-executor'), target) });
+    service.buildTargets = () => deadline(api('targets'),15000,'读取资源超时，请重试');
     service.memoryDue = Date.now() + 30000;
   }
   return service;
@@ -743,10 +747,18 @@ async function api(action, data = {}) {
   switch(action) {
     case 'board': return s.db.transaction(()=>{
       const board=scenes.board(s.db);
+      board.builds=builds.list(s.db);
       try { board.inspection=require('./guardian/loop-watch').inspect(s,board.scenes); }
       catch { board.inspection=null; }
       return { ...board, timezone:Intl.DateTimeFormat().resolvedOptions().timeZone };
     })();
+    case 'buildSave': return builds.save(s,data);
+    case 'buildGet': return builds.refresh(s,data.id);
+    case 'buildTrial': return builds.trial(s,data);
+    case 'buildAccept': return builds.accept(s,data);
+    case 'buildPublish': return builds.publish(s,data);
+    case 'buildCancel': return builds.cancel(s,data);
+    case 'buildDiscard': return builds.discard(s,data);
     case 'workLog': return scenes.workLog(s.db,data);
     case 'handoffInspect': return handoffs.inspect(s,data);
     case 'handoffDecide': return handoffs.decide(s,data);
@@ -796,4 +808,4 @@ async function api(action, data = {}) {
     default: throw fail('不支持的例程操作');
   }
 }
-module.exports = { purgeLoopRuns, LoopService, normalizeTrigger, nextRun, getService, api, start: () => getService().start(), stop: () => service?.stop() };
+module.exports = { deadline, summarize, collaborationHint, purgeLoopRuns, LoopService, normalizeTrigger, nextRun, getService, api, start: () => getService().start(), stop: () => service?.stop() };

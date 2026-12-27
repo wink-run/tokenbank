@@ -123,3 +123,28 @@ test('business feed prioritizes blockers and keeps the active scene isolated',as
   assert.deepEqual(productionCounts([a,b,d]),{completed:4,failed:0,queued:1,pending:2});
   assert.equal(productionCounts([a,{}]),null);
 });
+
+test('construction preserves manual boundaries and does not count routes as active workers',async()=>{
+  const {assignments,buildSeed}=await import('../../src/lib/loop-board.mjs');
+  const b=buildSeed('每天 08:00 筛选新闻，经我审核后再生成简报');
+  assert.equal(b.plan.steps.length,2);
+  assert.equal(b.plan.steps[1].approval,true);
+  assert.equal(b.plan.steps[1].prompt,'生成简报');
+  assert.equal(b.plan.trigger.time,'08:00');
+  assert.equal(buildSeed('一段要求\n下一行').plan.steps.length,1);
+  assert.equal(buildSeed('收集 → 核对 → 交付').plan.steps.length,3);
+  const steps=['','codex','codex','codex@mine/abc','agent-router-X'].map(target=>({target}));
+  assert.deepEqual(assignments(steps),{agents:2,routes:1});
+});
+
+test('decision priority never leaks an unrelated build into a pinned business',async()=>{
+  const {buildQuestion,priorityBuild}=await import('../../src/lib/loop-board.mjs');
+  const builds=[{id:'1',phase:'debug',status:'running'},{id:'2',phase:'release'}];
+  assert.equal(priorityBuild(builds,[]).id,'2');
+  assert.equal(priorityBuild(builds,[{alert:true}]),undefined);
+  assert.equal(priorityBuild(builds,[],'production'),undefined);
+  assert.equal(priorityBuild(builds,[{alert:true}],'1').id,'1');
+  const b={phase:'debug',status:'completed',tested:1,accepted:0};
+  assert.equal(buildQuestion(b),'accept');
+  assert.equal(buildQuestion({...b,accepted:1}),'debug');
+});

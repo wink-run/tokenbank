@@ -128,8 +128,8 @@ function greet() {
   const first = {
     id: newId(), at: list.length ? list[0].at - 1 : Date.now(),
     from: 'guardian', read: true,
-    text: '我是 Token Bank 的智能管家。平时在后台处理安装、投射和路由的故障，不打扰你；有只有你能决定的事，我会在这里跟你说。搞不清的事随时问我。',
-    replies: [{ label: '你最近做了什么', say: '你最近做了什么' }, { label: '你能做什么', say: '你能做什么' }],
+    text: '我是你的智能管家。你定目标，我跟踪 Loop 和智能体的执行。遇到异常、需要审核或准备投产时，我会带着进展和处理选项来找你。你希望工厂先交付什么？',
+    replies: [{ label: '交办新目标', nav: { to: '/home', state: { loopGoal: true } } }, { label: '查看业务动态', nav: { to: '/home', state: { loopWatch: true } } }],
   };
   save([first, ...list]);
   return first;

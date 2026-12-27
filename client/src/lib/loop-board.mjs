@@ -182,3 +182,40 @@ export function productionCounts(loops) {
     queued:totals.queued+(row.queued||0), pending:totals.pending+(row.pendingCount||0),
   }),{completed:0,failed:0,queued:0,pending:0});
 }
+
+// Infer boundaries only from an explicit handoff or a sequence of arrows.
+// An unstructured requirement stays intact until the owner edits the plan.
+export function buildSeed(text) {
+  const base=draftFor(text,null,{agents:[]});
+  const reviewed=reviewedSteps(text);
+  let parts=reviewed?[reviewed.before,reviewed.after]:text.split(/\s*→\s*/);
+  if (parts.length>20 || parts.some(part=>!part.trim())) parts=[text];
+  return {requestId:base.requestId,phase:'goal',trials:[],plan:{
+    name:base.sceneName,goal:base.sceneGoal,problem:'',criteria:'',sample:'',trigger:base.trigger,
+    steps:parts.map((prompt,i)=>({name:prompt.split('\n')[0].slice(0,50),prompt,target:'',
+      approval:!!reviewed && i===1,collaboration:''})),
+  }};
+}
+
+export function assignments(steps) {
+  const targets=[...new Set(steps.map(s=>s.target).filter(Boolean))];
+  const routes=targets.filter(id=>id.startsWith('agent-router-')).length;
+  return {agents:targets.length-routes,routes};
+}
+
+export function buildQuestion(build) {
+  if (build.phase!=='debug') return build.phase;
+  if (build.status==='failed') return 'failed';
+  if (build.status==='running'||build.status==='starting') return 'running';
+  if (build.status==='completed' && build.tested>build.accepted) return 'accept';
+  return 'debug';
+}
+
+// Production exceptions come first. A finished test requires a decision,
+// whereas a test in progress only needs to be observed.
+export function priorityBuild(builds,feed,scopeId) {
+  if (scopeId) return builds.find(b=>b.id===scopeId);
+  if (feed.some(item=>item.alert)) return;
+  const priority=['release','failed','accept','debug','assemble','resources','split','goal','running'];
+  return builds.reduce((chosen,b)=>!chosen || priority.indexOf(buildQuestion(b))<priority.indexOf(buildQuestion(chosen))?b:chosen,undefined);
+}

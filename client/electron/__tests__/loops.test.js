@@ -844,3 +844,126 @@ test('latest activity returns time and type only, never tool payloads',async t=>
   assert.deepEqual(activity.work[0].last,{kind:'tool',at:100});
   assert.doesNotMatch(JSON.stringify(activity),/secret-key|internal/);
 });
+
+const builds=require('../loop-builds');
+function draftBuild(f,extra={}) {
+  f.s.buildTargets=async()=>({agents:[{id:'codex'},{id:'editor'}],routes:[]});
+  const plan={name:'Tech digest',goal:'Daily briefing',criteria:'All items sourced',sample:'A sample article',
+    trigger:{kind:'daily',time:'08:00'},steps:[
+      {name:'Collect',prompt:'Find sources',target:'codex'},
+      {name:'Write',prompt:'Prepare a report',target:'editor',approval:true}],...extra};
+  return builds.save(f.s,{requestId:'1'.repeat(32),plan,phase:'debug'});
+}
+async function checkedStep(f,b,index) {
+  b=await builds.trial(f.s,{...b,index,confirm:true});
+  assert.equal(b.trials[index].status,'running');
+  const task='task-'+(f.calls.length-1);
+  f.tasks.set(task,{status:'completed',result:{summary:'test output '+index}});
+  b=await builds.refresh(f.s,b.id);
+  return builds.accept(f.s,b);
+}
+test('staged plans persist with no resources or schedules and never send test events into production',async t=>{
+  const f=setup(t), requestId='2'.repeat(32);
+  const seed={name:'Goal',goal:'Ship daily',steps:[{}],trigger:{kind:'manual'}};
+  const d=builds.save(f.s,{requestId,plan:seed,phase:'split'});
+  assert.equal(builds.list(f.db).length,1);
+  assert.equal((await builds.refresh(new LoopService(f.deps),d.id)).phase,'split');
+  assert.throws(()=>builds.save(f.s,{...d,phase:'debug'}));
+  const b=draftBuild(f);
+  assert.equal(f.s.list().length,0);
+  f.create({trigger:{kind:'taskCompleted',agentId:'*'}});
+  const next=await builds.trial(f.s,{...b,index:0,confirm:true});
+  f.db.prepare("INSERT INTO agent_tasks(id,agent_id,context,status) VALUES('task-0','codex',?,'completed')").run(JSON.stringify(f.calls[0].options));
+  assert.equal(f.db.prepare('SELECT count(*) n FROM loop_inbox').get().n,0);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM loop_runs').get().n,0);
+  assert.doesNotMatch(JSON.stringify(builds.list(f.db)),/sample article|Find sources/);
+  await assert.rejects(builds.publish(f.s,{...next,confirm:true}));
+  assert.throws(()=>builds.discard(f.s,next));
+  const stopped=await builds.cancel(f.s,next);
+  assert.equal(stopped.trials[0].status,'failed');
+  builds.discard(f.s,stopped);
+});
+test('one explicit launch per revision, sequential evidence, human gate survives atomic publication',async t=>{
+  const f=setup(t),b=draftBuild(f);
+  await assert.rejects(builds.trial(f.s,{...b,index:1,confirm:true}));
+  await assert.rejects(builds.trial(f.s,{...b,index:0}));
+  const runs=await Promise.allSettled([0,1].map(()=>builds.trial(f.s,{...b,index:0,confirm:true})));
+  assert.equal(runs.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(f.calls.length,1);
+  assert.match(f.calls[0].prompt,/A sample article/);
+  f.tasks.set('task-0',{status:'completed',result:{summary:'Approved sample'}});
+  const checked=await builds.refresh(f.s,b.id);
+  await assert.rejects(builds.trial(f.s,{...checked,index:1,confirm:true}));
+  const accepted=builds.accept(f.s,checked);
+  const ready=await checkedStep(f,accepted,1);
+  assert.match(f.calls[1].prompt,/Approved sample/);
+  assert.equal(ready.phase,'release');
+  await assert.rejects(builds.publish(f.s,ready));
+  const release={...ready,confirm:true};
+  const results=await Promise.all([builds.publish(f.s,release),builds.publish(f.s,release)]);
+  assert.equal(results[0].id,results[1].id);
+  assert.equal(f.s.list().length,2);
+  const row=f.s.list().find(l=>l.id!==results[0].id);
+  assert.deepEqual(row.trigger,{kind:'loopApproved',loopId:results[0].id});
+  assert.equal(f.s.list().every(l=>l.enabled && !l.lastRun),true);
+  assert.equal(builds.list(f.db).length,0);
+  assert.equal(f.calls.length,2);
+  assert.doesNotMatch(JSON.stringify(f.s.list()),/sample article|Approved sample/);
+});
+test('unavailable or changed resources, empty output and stale approvals cannot launch',async t=>{
+  const f=setup(t),b=draftBuild(f);
+  let running=await builds.trial(f.s,{...b,index:0,confirm:true});
+  f.tasks.set('task-0',{status:'completed',result:{}});
+  running=await builds.refresh(f.s,running.id);
+  assert.equal(running.trials[0].issue,'empty');
+  assert.throws(()=>builds.accept(f.s,running));
+  const ready=await checkedStep(f,await checkedStep(f,running,0),1);
+  f.s.buildTargets=async()=>({agents:[{id:'codex'},{id:'editor',offline:true}],routes:[]});
+  await assert.rejects(builds.publish(f.s,{...ready,confirm:true}),/不可用/);
+  f.s.buildTargets=async()=>({agents:[{id:'codex'},{id:'editor',deviceId:'changed'}],routes:[]});
+  await assert.rejects(builds.publish(f.s,{...ready,confirm:true}),/变化/);
+  ready.plan.steps[1].prompt='Revised instructions';
+  const revised=builds.save(f.s,{...ready,phase:'debug'});
+  assert.equal(revised.trials.length,1);
+  revised.plan.criteria='New criteria';
+  assert.equal(builds.save(f.s,revised).trials.length,0);
+  await assert.rejects(builds.publish(f.s,{...ready,confirm:true}));
+  assert.equal(f.s.list().length,0);
+});
+test('duplicate second step rolls back the whole release',async t=>{
+  const f=setup(t),b=draftBuild(f);
+  const ready=await checkedStep(f,await checkedStep(f,b,0),1);
+  // Duplicate in the new group is rejected even if the title differs.
+  const changed={...ready.plan,steps:ready.plan.steps.map(s=>({...s,prompt:'same'}))};
+  const updated=builds.save(f.s,{...ready,plan:changed,phase:'debug'});
+  const final=await checkedStep(f,await checkedStep(f,updated,0),1);
+  await assert.rejects(builds.publish(f.s,{...final,confirm:true}),/同名/);
+  assert.equal(f.s.list().length,0);
+  assert.equal(builds.list(f.db)[0].phase,'release');
+});
+
+test('Guardian asks for test acceptance and launch once per decision and clears resolved notices',async t=>{
+  const f=setup(t),convo=require('../guardian/convo');
+  const draft=draftBuild(f);
+  const started=await builds.trial(f.s,{...draft,index:0,confirm:true});
+  watch.check(f.s);
+  assert.equal(convo.unread(),0);
+  f.tasks.set('task-0',{status:'completed',result:{summary:'secret-test-data'}});
+  const finished=await builds.refresh(f.s,started.id);
+  watch.check(f.s);watch.check(f.s);
+  assert.equal(convo.unread(),1);
+  const message=convo.list().at(-1);
+  assert.match(message.text,/验收标准吗/);
+  assert.equal(message.replies[0].nav.state.loopBuild,draft.id);
+  assert.doesNotMatch(JSON.stringify(message),/secret-test-data|Find sources|sample article/);
+  const accepted=builds.accept(f.s,finished);
+  watch.check(f.s);
+  assert.equal(convo.unread(),0);
+  const release=await checkedStep(f,accepted,1);
+  watch.check(f.s);
+  assert.match(convo.list().at(-1).text,/投产吗/);
+  assert.equal(scenes.board(f.db).scenes.length,0);
+  await builds.publish(f.s,{...release,confirm:true});
+  watch.check(f.s);
+  assert.equal(convo.unread(),0);
+});
