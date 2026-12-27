@@ -14,7 +14,8 @@ function Spark({ className }) {
 
 /** 静默执行只写在记录里；对话页要把做过的事和补充说明一起显示出来 */
 function silentBubble(r) {
-  const extra = [r.detail, r.advice, r.resultNote, r.status === 'failed' ? r.lastError : '']
+  // Older stored failures can contain raw provider errors. Keep these out of chat.
+  const extra = (r.kind==='loop-failed' ? [r.advice] : [r.detail, r.advice, r.resultNote, r.status === 'failed' ? r.lastError : ''])
     .map((s) => String(s || '').trim())
     .filter((s, i, arr) => s && s !== r.title && arr.indexOf(s) === i);
   let head;
@@ -207,7 +208,7 @@ export default function GuardianChat({ embedded = false, initialQuestion = '', c
               ) : (
                 <div className="space-y-1">
                   <RichText text={m.text} />
-                  {onDraft && !m.pending && !m.silent && m.text && m.text.length<=20000 && idx>lastUserIdx &&
+                  {onDraft && m.topic!=='loop-watch' && !m.pending && !m.silent && m.text && m.text.length<=20000 && idx>lastUserIdx &&
                     <button type="button" className="mr-4 text-sm text-blue-600 dark:text-blue-400" onClick={()=>onDraft(m.text)}>{t('board.useDraft')}</button>}
                   {m.text && <button type="button" onClick={() => cite(m.text)} className="text-xs text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400">{t('guardian.chat.quote')}</button>}
                 </div>

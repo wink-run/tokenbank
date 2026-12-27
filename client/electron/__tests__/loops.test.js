@@ -497,7 +497,7 @@ test('home reports a failure category only. Results exclude failure, old scope a
   f.tasks.set('task-0',{status:'failed',error:'401 Bearer secret-key'});await f.s.tick();
   const view=scenes.board(f.db);
   assert.equal(view.scenes[0].loops[0].lastRun.issue,'auth');
-  assert.doesNotMatch(JSON.stringify(view),/secret-key/);
+  assert.doesNotMatch(JSON.stringify([view,require('../guardian').listRecords()]),/secret-key/);
   assert.deepEqual(scenes.results(f.db).items,[]);
   await f.s.run(a.id);await drain();
   f.tasks.set('task-1',{status:'completed',result:{summary:'ok'}});await f.s.tick();
@@ -777,4 +777,70 @@ test('an unattended pause is found without opening the workspace and its unread 
   assert.equal(convo.unread(),1);
   f.s.pause(a.id,true);f.advance(31000);await f.s.tick();
   assert.equal(convo.unread(),0);
+});
+
+test('workspace interventions keep the active task running and append feedback exactly once with a private log',async t=>{
+  const f=setup(t),a=scenes.create(f.s,proposal({enabled:true}));
+  const current=()=>scenes.board(f.db).scenes[0].loops[0];
+  const old=current().controlKey;
+  await f.s.run(a.id);await drain();
+  assert.throws(()=>f.s.intervene({id:a.id,action:'pause',controlKey:old}),{status:409});
+  const change=(action,note)=>({id:a.id,action,note,controlKey:current().controlKey});
+  const pause=change('pause');
+  f.s.intervene(pause);
+  assert.equal(current().enabled,false);
+  assert.equal(current().lastRun.status,'running');
+  assert.throws(()=>f.s.intervene(pause),{status:409});
+  f.s.intervene(change('resume'));
+  assert.equal(current().enabled,true);
+  const note=change('append','Preserve unique source 123');
+  f.s.intervene(note);
+  assert.throws(()=>f.s.intervene(note),{status:409});
+  f.s.intervene(change('append','Include URLs'));
+  assert.throws(()=>f.s.intervene(change('append','a'.repeat(1001))));
+  assert.throws(()=>f.s.intervene(change('override')));
+  assert.doesNotMatch(f.calls[0].prompt,/unique source/);
+  f.tasks.set('task-0',{status:'completed',result:{summary:'ok'}});
+  await f.s.tick();
+  const log=scenes.workLog(f.db,{id:a.id,version:1});
+  assert.equal(log.items.filter(i=>i.kind==='control').length,4);
+  assert.doesNotMatch(JSON.stringify([log,current()]),/unique source|Include URLs/);
+  await f.s.run(a.id);await drain();
+  assert.match(f.calls[1].prompt,/Preserve unique source 123\nInclude URLs/);
+  assert.equal((f.calls[1].prompt.match(/unique source/g)||[]).length,1);
+});
+test('stale stop and retry commands cannot reach a later run',async t=>{
+  const f=setup(t),a=f.create();
+  const first=await f.s.run(a.id);await drain();
+  f.tasks.set('task-0',{status:'failed',error:'boom'});await f.s.tick();
+  const key=scenes.board(f.db).scenes[0].loops[0].controlKey;
+  const next=await f.s.run(a.id,{retryOf:first.id,controlKey:key});await drain();
+  await assert.rejects(f.s.cancel(a.id,first.id),{status:409});
+  assert.equal(f.tasks.get('task-1').status,'running');
+  await f.s.cancel(a.id,next.id);
+  await assert.rejects(f.s.run(a.id,{retryOf:first.id,controlKey:key}),{status:409});
+  assert.equal(f.calls.length,2);
+});
+test('24 hour execution totals respect history scope, finish time, and cancellation',async t=>{
+  const f=setup(t),a=f.create();
+  const counts=()=>scenes.board(f.db,true,f.s.now()).scenes[0].loops[0].day;
+  for (const [i,status] of ['completed','failed','cancelled'].entries()) {
+    await f.s.run(a.id);await drain();
+    f.tasks.set('task-'+i,{status});await f.s.tick();f.advance(10);
+  }
+  assert.deepEqual(counts(),{completed:1,failed:1});
+  f.advance(86400000-30);
+  assert.deepEqual(counts(),{completed:0,failed:1});
+  f.s.save({id:a.id,target:'other'});
+  assert.deepEqual(counts(),{completed:0,failed:0});
+});
+test('latest activity returns time and type only, never tool payloads',async t=>{
+  const f=setup(t),a=f.create();
+  await f.s.run(a.id);await drain();
+  f.db.exec(`INSERT INTO agent_tasks(id,status,agent_id) VALUES('task-0','running','codex');
+    CREATE TABLE agent_task_steps(task_id TEXT,step_number INTEGER,step_type TEXT,content TEXT,created_at INTEGER);
+    INSERT INTO agent_task_steps VALUES('task-0',1,'tool_call','secret-key',100),('task-0',-1,'output','internal',200)`);
+  const activity=scenes.board(f.db).activity;
+  assert.deepEqual(activity.work[0].last,{kind:'tool',at:100});
+  assert.doesNotMatch(JSON.stringify(activity),/secret-key|internal/);
 });

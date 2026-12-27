@@ -7,6 +7,14 @@ const { createHash } = require('node:crypto');
 
 function install(db) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS loop_controls (
+      seq INTEGER PRIMARY KEY, loop_id TEXT NOT NULL, history_epoch INTEGER NOT NULL,
+      action TEXT NOT NULL, at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS loop_control_history ON loop_controls(loop_id,history_epoch,seq);
+    CREATE TRIGGER IF NOT EXISTS loop_control_cleanup AFTER DELETE ON loops
+      BEGIN DELETE FROM loop_controls WHERE loop_id=OLD.id; END;
+    CREATE INDEX IF NOT EXISTS loop_finished ON loop_runs(finished_at) WHERE finished_at IS NOT NULL;
     CREATE TABLE IF NOT EXISTS loop_scene_members (
       loop_id TEXT PRIMARY KEY, scene_id TEXT NOT NULL
     );
@@ -88,6 +96,8 @@ function workLog(db,{id,version}) {
   SELECT coalesce(r.finished_at,r.created_at) AS at, 'run' AS kind,r.status,r.id,r.loop_id,l.name,
     r.executor_ref AS executor,r.source_run AS source,r.retry_of,r.goal_version AS version,substr(r.summary,1,500) AS summary
     FROM members l JOIN loop_runs r ON r.loop_id=l.id AND r.history_epoch=l.history_epoch
+  UNION ALL SELECT c.at,'control',c.action,NULL,l.id,l.name,NULL,NULL,NULL,NULL,NULL
+    FROM members l JOIN loop_controls c ON c.loop_id=l.id AND c.history_epoch=l.history_epoch
   UNION ALL SELECT h.decided_at,'decision',h.state,h.execution,l.id,l.name,
     NULL,h.run_id,NULL,r.goal_version,NULL FROM loop_handoffs h JOIN members l ON l.id=h.destination
     JOIN loop_runs r ON r.id=h.run_id JOIN loops src ON r.loop_id=src.id AND r.history_epoch=src.history_epoch
@@ -100,15 +110,29 @@ function workLog(db,{id,version}) {
   return {items};
 }
 
-function board(db,withActivity=true) {
-  return db.transaction(()=>readBoard(db,withActivity))();
+// Optimistic check for commands issued from a live card. The next execution
+// must never inherit a command addressed to the run the user was watching.
+function controlKey(row) {
+  return createHash('sha256').update(JSON.stringify([row.id,row.updated_at,row.history_epoch,
+    row.enabled,row.scene_id,row.version,row.run_id,row.status,row.waiting,row.stop_kind,
+    row.pendingRun,row.controlSeq,row.queued])).digest('hex');
 }
-function readBoard(db,withActivity) {
+function verifyControl(db,id,key) {
+  const row=boardRows(db,id)[0];
+  if (!row || controlKey(row)!==key) fail('例程或执行状态已变化，请刷新后重新确认');
+  return row;
+}
+
+function board(db,withActivity=true,now=Date.now()) {
+  return db.transaction(()=>readBoard(db,withActivity,now))();
+}
+function boardRows(db,id) {
   // One consistent read. Do not expose prompts, event payloads, keys or raw errors.
-  const rows = db.prepare(`
+  return db.prepare(`
     SELECT l.id,l.name,l.enabled,l.target,l.collaboration,l.next_run,l.needs_attention,l.trigger_json,
       coalesce(m.scene_id,l.id) AS scene_id,g.name AS scene_name,g.goal,g.version,
-      v.revision,v.confirmed,v.reviewed_at,b.problem,b.criteria,
+      v.revision,v.confirmed,v.reviewed_at,b.problem,b.criteria,l.updated_at,l.history_epoch,
+      (SELECT max(seq) FROM loop_controls WHERE loop_id=l.id AND history_epoch=l.history_epoch) AS controlSeq,
       (SELECT COUNT(*) FROM loop_handoffs WHERE destination=l.id AND state='pending') AS pendingCount,
       (SELECT run_id FROM loop_handoffs WHERE destination=l.id AND state='pending' ORDER BY rowid LIMIT 1) AS pendingRun,
       (SELECT state FROM loop_handoffs WHERE destination=l.id AND decided_at IS NOT NULL ORDER BY decided_at DESC,rowid DESC LIMIT 1) AS decision,
@@ -126,17 +150,31 @@ function readBoard(db,withActivity) {
       AND v.revision=(SELECT max(revision) FROM loop_goal_reviews WHERE scene_id=g.scene_id AND version=g.version)
     LEFT JOIN loop_runs r ON r.rowid=(SELECT rowid FROM loop_runs WHERE loop_id=l.id
       AND history_epoch=l.history_epoch ORDER BY rowid DESC LIMIT 1)
-    WHERE l.archived=0 ORDER BY l.created_at DESC,l.rowid DESC
-  `).all();
+    WHERE l.archived=0 ${id===undefined?'':'AND l.id=?'} ORDER BY l.created_at DESC,l.rowid DESC
+  `).all(...(id===undefined?[]:[id]));
+}
+function readBoard(db,withActivity,now) {
+  const rows=boardRows(db);
+  // Window counts are executions, never inferred business outcomes. Exclude
+  // prior scopes, archived loops, cancelled and unfinished runs.
+  const totals=new Map();
+  if (withActivity) {
+    const counts=db.prepare(`SELECT l.id, sum(r.status='completed') completed, sum(r.status='failed') failed
+      FROM loop_runs r JOIN loops l ON l.id=r.loop_id AND l.history_epoch=r.history_epoch
+      WHERE r.finished_at>? AND r.finished_at<=? AND l.archived=0
+        AND r.status IN ('completed','failed') GROUP BY l.id`).all(now-86400000,now);
+    for (const {id,...values} of counts) totals.set(id,values);
+  }
   const scenes = new Map();
   for (const row of rows) {
-    const { scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, finished_at, retry_of, sourceRun, executor_ref, task_id, stop_kind, sent_feedback, problem, criteria, waiting, error, summary, ...loop } = row;
+    const { updated_at, history_epoch, controlSeq, scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, finished_at, retry_of, sourceRun, executor_ref, task_id, stop_kind, sent_feedback, problem, criteria, waiting, error, summary, ...loop } = row;
     const id = version ? storedId : DEFAULT_SCENE;
     if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || '默认组', goal:goal || '', problem:problem || '', criteria:criteria || '', version:version || 0,
       review:{ revision:revision || 0, confirmed:!!confirmed, at:reviewed_at }, loops:[] });
     scenes.get(id).loops.push({
-      ...loop, enabled:!!loop.enabled, needs_attention:!!loop.needs_attention,
-      trigger:JSON.parse(trigger_json), lastRun:status ? { id:run_id, status, created_at, finished_at, retry_of, sourceRun, executor:executor_ref, sentFeedback:!!sent_feedback, waiting, summary,
+      ...loop, ...(withActivity ? {controlKey:controlKey(row),day:totals.get(row.id) || {completed:0,failed:0}} : {}),
+      enabled:!!loop.enabled, needs_attention:!!loop.needs_attention,
+      trigger:JSON.parse(trigger_json), lastRun:status ? { id:run_id, status, created_at, finished_at, retry_of, sourceRun, executor:executor_ref, stopping:!!stop_kind, sentFeedback:!!sent_feedback, waiting, summary,
         issue:status==='failed' ? failureKind(error) : null, forGoal:!!goal && run_scene===id && goal_version===version } : null,
     });
   }
@@ -146,7 +184,7 @@ function readBoard(db,withActivity) {
   }
   const snapshot={ scenes:[...scenes.values()], handoffs:true };
   if (withActivity) {
-    try { snapshot.activity=require('./loop-activity').activity(db,rows,Date.now()); }
+    try { snapshot.activity=require('./loop-activity').activity(db,rows,now); }
     catch { snapshot.activity=null; } // An unavailable ledger must not show a false zero or break controls.
   }
   return snapshot;
@@ -312,4 +350,4 @@ function resources(db, agents, now) {
   };
 }
 
-module.exports = { workLog, group, results, review, resources, install, board, create, join, edit, beforeArchive, remove };
+module.exports = { failureKind, verifyControl, workLog, group, results, review, resources, install, board, create, join, edit, beforeArchive, remove };

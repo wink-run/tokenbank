@@ -105,3 +105,21 @@ test('a single explicit approval boundary suggests two editable instructions, ne
   assert.equal(reviewedSteps('先分析，我审核后写作，我确认后再发布'),null);
   assert.equal(reviewedSteps('不必人工审核后发送'),null);
 });
+
+test('business feed prioritizes blockers and keeps the active scene isolated',async()=>{
+  const {businessFeed,productionCounts}=await import('../../src/lib/loop-board.mjs');
+  const a={id:'a',name:'Sources',day:{completed:3,failed:0},lastRun:{status:'completed',finished_at:15}};
+  const b={id:'b',name:'Draft',day:{completed:0,failed:0},pendingCount:2};
+  const c={id:'c',name:'Check',day:{completed:0,failed:1},lastRun:{status:'failed',finished_at:30}};
+  const d={id:'d',name:'Analyze',queued:1,day:{completed:1,failed:0},lastRun:{status:'running',created_at:1}};
+  const groups=[{id:'news',loops:[a,b,d]},{id:'report',loops:[c]}];
+  const signals=[{id:'c',kind:'failure',affected:['d']},{id:'b',kind:'approval',affected:[]}];
+  const all=businessFeed(groups,signals);
+  assert.deepEqual(all.map(item=>item.row.id),['c','b','d','a']);
+  assert.deepEqual(all[0].affected,['Analyze']);
+  assert.equal(all[1].target,'approval');
+  assert.deepEqual(businessFeed(groups,signals,'news').map(item=>item.kind),['approval','running','completed']);
+  assert.deepEqual(businessFeed(groups,signals,'removed'),[]);
+  assert.deepEqual(productionCounts([a,b,d]),{completed:4,failed:0,queued:1,pending:2});
+  assert.equal(productionCounts([a,{}]),null);
+});

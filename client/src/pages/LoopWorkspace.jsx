@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { loopApi } from '../api/loops';
 import GuardianChat from '../components/GuardianChat';
 import { useDisplayPolling, usePageActive } from '../hooks/usePageActivity';
-import { DEFAULT_SCENE, draftFor, sceneHealth, partitionScenes, shouldDraft, workspaceFocus, workOrder, goalEvidence, workforce } from '../lib/loop-board.mjs';
+import { DEFAULT_SCENE, draftFor, sceneHealth, partitionScenes, shouldDraft, workspaceFocus, workOrder, goalEvidence, workforce, businessFeed, productionCounts } from '../lib/loop-board.mjs';
 import WorkHome from '../mobile/WorkHome';
 import { isNativeApp } from '../platform/native';
 import { useLang } from '../store/lang';
@@ -296,28 +296,103 @@ function Workforce({activity,groups,openLoop,t}) {
   </>;
 }
 
-function Inspection({items,groups,show,t,line,compact=false}) {
-  if (!items) return <p>{t('board.unknown')}</p>;
-  const rows=new Map(groups.flatMap(group=>group.loops.map(row=>[row.id,{row,group}])));
-  if (!items.length) return <p>{t('board.clear')}</p>;
-  return <div className={compact?'flex items-center gap-x-3 gap-y-1 flex-wrap mb-4 text-sm':split}>
-    {compact && <button className={link+' !text-teal-700 dark:!text-teal-300 font-medium'} onClick={()=>show('inspection')}>
-      <Icon name="spark" size={19}/>{t('board.inspection')} · {items.length} ›
-    </button>}
-    {(compact?items.slice(0,1):items).map(({kind,id,affected})=>{
-      const {row,group}=rows.get(id);
-      const review=kind==='review', gate=['approval','empty','stale','paused'].includes(kind);
-      const name=review?group.name:row.name;
-      const action=review?'inspectGoal':gate?'checkNow':'todo';
-      const open=()=>review?show('more',group):gate?show('approval',row):show('inspection');
-      const message=t('board.watch.'+kind,{name,n:row.pendingCount});
-      return <div key={kind+id} className={compact?'flex flex-1 gap-x-2 items-center min-w-[min(100%,15rem)]':'py-3 text-sm'}>
-        <p className={compact?'truncate text-slate-700 dark:text-zinc-200':'font-medium break-words'} title={message}>{message}</p>
-        {!compact && affected.length>0 && <p className={muted+' break-words mt-1'}>{t('board.affected',{n:affected.length})} · {affected.map(id=>rows.get(id).row.name).join(' · ')}</p>}
-        {compact && affected.length>0 && <span className="shrink-0 text-xs text-amber-700 dark:text-amber-400">{t('board.affected',{n:affected.length})}</span>}
-        {compact || review || gate ? <button className={link+' !text-blue-600 dark:!text-blue-400 shrink-0'} onClick={open}>{t('board.'+action)} ›</button> : line(row)}
-      </div>;
-    })}
+function Update({item,t,date,show,openLoop,compact=false}) {
+  const {row,group,kind,target,affected,alert}=item;
+  const name=target==='more'?group.name:row.name;
+  const upstream=group.loops.find(l=>l.id===row.trigger.loopId);
+  const message=kind==='approval' && upstream && row.pendingCount===1
+    ? t('board.handoffReady',{source:upstream.name,name})
+    : alert?t('board.watch.'+kind,{name,n:row.pendingCount,reason:t('board.'+(row.lastRun?.issue||'inspect'))})
+    :t('board.live.'+kind,{name,n:row.queued,time:date(row.next_run)});
+  const impact=affected?.length?t(affected.length===1?'board.impactOne':'board.impact',{name:affected[0],n:affected.length}):'';
+  const label=target==='approval'?'checkNow':target==='more'?'inspectGoal':kind==='failure'?'resolve':'control';
+  const open=()=>target==='control' && !row.controlKey?openLoop(row.id):show(target,target==='more'?group:row);
+  return <button type="button" className={'w-full flex gap-3 items-center text-left hover:bg-slate-500/5 '+(compact?'py-2 rounded-lg':'py-3')} onClick={open}>
+    <span className={'shrink-0 '+dot+' '+(alert?'text-amber-500':'text-teal-600')}/>
+    <span className="flex-1 min-w-0 text-[13px] leading-5 break-words">
+      <span className={compact?'line-clamp-2':'block'}>
+        {target!=='more' && <strong className="font-medium">{group.name} · </strong>}{message}
+        {kind==='completed' && row.lastRun?.summary && <span> · {row.lastRun.summary.split('\n')[0]}</span>}
+        {impact && <span className="text-amber-700 dark:text-amber-300"> · {impact}</span>}
+      </span>
+      {!compact && <span className={subtle+' block'}>{alert && kind==='failure'?t('board.fix.'+(row.lastRun?.issue||'inspect')):
+        item.at && kind!=='planned'?date(item.at):group.goal}</span>}
+    </span>
+    <span className="shrink-0 text-blue-600 dark:text-blue-400 font-medium text-[13px]">{t('board.'+label)} ›</span>
+  </button>;
+}
+
+function Intervention({row,group,activity,impact,edit,show,t,date,openLoop,busy,offline,assist}) {
+  const [choice,setChoice]=useState(null), [note,setNote]=useState('');
+  const [error,setError]=useState(''), [receipt,setReceipt]=useState('');
+  const run=row.lastRun, staff=workforce(activity,[row]);
+  const active=['starting','running'].includes(run?.status);
+  const changed=choice && choice.key!==row.controlKey;
+  function choose(action) {
+    setError('');setReceipt('');
+    setChoice(action?{action,key:row.controlKey,runId:run?.id}:null);
+  }
+  async function apply() {
+    if (busy || changed || offline) return;
+    const {action,key,runId}=choice;
+    const op=action==='cancel'||action==='retry'?action:'intervene';
+    setError('');
+    try {
+      await edit(op,{id:row.id,controlKey:key,runId,action,...(action==='append'?{note}:{})});
+      setChoice(null);setNote('');setReceipt(t('board.receipt.'+action));
+    } catch(e) {setError(e.message);}
+  }
+  const actions=[];
+  if (active && run.status==='running' && !run.stopping) actions.push('cancel');
+  if (run?.status==='failed' || run?.status==='cancelled') actions.push('retry');
+  if (row.trigger.kind!=='manual') actions.push(row.enabled?'pause':'resume');
+  actions.push('append');
+  return <div className="space-y-3 text-sm pb-1">
+    <div className="flex flex-wrap items-center gap-x-3">
+      <strong className="break-words">{row.name}</strong>
+      <span className={muted}>{t(row.enabled?'loops.enabled':'loops.paused')}</span>
+      {row.next_run && row.enabled && <span className={muted}>{t('board.next')} · {date(row.next_run)}</span>}
+    </div>
+    {group.goal && <p className={muted+' break-words'}>{group.goal}</p>}
+    <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-800 space-y-1">
+      <p className="flex flex-wrap items-center justify-between gap-1">
+        <b className={run?.waiting || run?.status==='failed'?'text-amber-700 dark:text-amber-300':'font-medium'}>
+          {run?.stopping?t('loops.wait.cancel'):run?.status==='completed'?t('loops.completed'):resultText(row,t)}
+        </b>
+        {run && <span className={subtle}>{date(run.finished_at || run.created_at)} · #{run.id.slice(-8)}</span>}
+      </p>
+      {run?.summary && <p className="text-[13px] whitespace-pre-wrap break-words select-text">{run.summary}</p>}
+      {run?.issue && <p className={muted}>{t('board.fix.'+run.issue)}</p>}
+      {!!impact?.length && <p className="text-amber-700 dark:text-amber-300 text-[13px] break-words">{t('board.affected',{n:impact.length})} · {impact.join(' · ')}</p>}
+      {active && staff?.work.length ? staff.work.map(({agent,delegated,last},i)=><div key={i} className="flex items-center gap-x-2 text-[13px] flex-wrap pt-1">
+        <span className={dot+' text-teal-600'}/><span className="break-all">{agent}</span>
+        <span className={subtle}>{t(delegated?'board.worker':'board.lead')}</span>
+        {last && <span className={subtle+' ml-auto'}>{t('board.step.'+last.kind)} · {date(last.at)}</span>}
+      </div>) : <p className={subtle+' break-all'}>{t('board.executorLabel')} · {run?.executor || row.target}</p>}
+      {!!row.queued && <p className={muted}>{t('loops.queued',{count:row.queued})}</p>}
+    </div>
+    {!!row.pendingCount && <button className={action} disabled={busy || offline} onClick={()=>show('approval',row)}>{t('board.waitingCount',{n:row.pendingCount})} ›</button>}
+    {offline && <p role="alert">{t('board.offline')}</p>}
+    {receipt && <p role="status" className="text-teal-700 dark:text-teal-300">{receipt}</p>}
+    {!choice ? <>
+      <div className="flex flex-wrap gap-2">{actions.map(key=><button key={key} className={action+' border border-slate-200 dark:border-zinc-700'} disabled={busy||offline} onClick={()=>choose(key)}>{t('board.act.'+key)}</button>)}</div>
+      {active && <p className={subtle}>{t('loops.pauseHint')}</p>}
+    </> : <div className="rounded-xl border border-slate-200 dark:border-zinc-700 p-3 space-y-2">
+      <p className="font-medium">{t('board.act.'+choice.action)} · {row.name}</p>
+      <p className={muted}>{t('board.confirm.'+choice.action)}</p>
+      {choice.action==='append' && <textarea aria-label={t('board.act.append')} className={field} maxLength={1000} value={note} onChange={e=>setNote(e.target.value)} placeholder={t('loops.feedbackHint')}/>}
+      {changed && <p role="alert" className="text-amber-700">{t('board.recheck')}</p>}
+      <div className="flex gap-3">
+        <button className={primary} disabled={busy || offline || !!changed || (choice.action==='append' && !note.trim())} onClick={apply}>{t('board.apply.'+choice.action)}</button>
+        <button className={action} disabled={busy} onClick={()=>choose(null)}>{t('loops.cancel')}</button>
+      </div>
+    </div>}
+    {error && <p role="alert" className="text-red-600 break-words">{error}</p>}
+    <div className="flex items-center flex-wrap gap-4 border-t border-slate-200 dark:border-zinc-700 pt-2">
+      <button className={link} onClick={()=>show('log',group)}>{t('board.log')}</button>
+      <button className={link} disabled={busy||offline} onClick={()=>assist(row,run?.issue?'diagnose':'progress')}>{t('board.ask')}</button>
+      <button className={link+' ml-auto'} onClick={()=>openLoop(row.id)}>{t('board.detail')} ›</button>
+    </div>
   </div>;
 }
 
@@ -340,7 +415,7 @@ function Focus({groups,show,date,t}) {
   </div>;
 }
 
-function DefaultMembers({loops,openLoop,date,show,t}) {
+function DefaultMembers({loops,date,show,t}) {
   const priority=l=>l.pendingCount || l.needs_attention || l.lastRun?.waiting ? 0 : l.lastRun?.status==='running' ? 1 : l.enabled ? 2 : 3;
   const items=[...loops].sort((a,b)=>priority(a)-priority(b) || (a.next_run??Infinity)-(b.next_run??Infinity));
   return <div className="mt-3 mb-1 text-sm">
@@ -349,7 +424,7 @@ function DefaultMembers({loops,openLoop,date,show,t}) {
         const issue=row.lastRun?.status==='failed' || row.lastRun?.waiting;
         const note=row.pendingCount?t('board.waitingCount',{n:row.pendingCount}):issue ? resultText(row,t) : row.lastRun?.status==='running'?t('loops.running'):row.enabled && row.next_run ? t('board.next')+' '+date(row.next_run)
           : t(row.enabled?'loops.'+row.trigger.kind:'loops.paused');
-        return <button key={row.id} onClick={()=>row.pendingCount?show('approval',row):openLoop(row.id)}
+        return <button key={row.id} onClick={()=>row.pendingCount?show('approval',row):show('control',row)}
           className="flex items-center min-h-11 gap-3 w-full text-left hover:text-blue-600">
           <span className="truncate flex-1" title={row.name}>{row.name}</span>
           <span className={'truncate max-w-[55%] text-xs '+(issue?'text-amber-700 dark:text-amber-400':muted)} title={note}>{note}</span>
@@ -379,7 +454,7 @@ function WorkLog({scene,t,date,openLoop}) {
         <span className={'absolute -left-1 top-1 rounded-full bg-current h-2 w-2 '+tone}/>
         <div className="flex flex-wrap gap-2 items-baseline">
           <time className={muted}>{date(item.at)}</time>
-          <strong className={tone}>{t((run?'loops.':item.kind==='decision'?'board.log.':'board.decision.')+item.status)}</strong>
+          <strong className={tone}>{t((run?'loops.':item.kind==='control'?'board.controlLog.':item.kind==='decision'?'board.log.':'board.decision.')+item.status)}</strong>
           {item.loop_id ? <button className="text-left break-all hover:underline" onClick={()=>openLoop(item.loop_id)}>{item.name} ›</button>:item.name}
         </div>
         <p className={subtle+' break-words'}>{[item.executor,item.version && 'v'+item.version,item.id && '#'+item.id.slice(-8),
@@ -391,9 +466,9 @@ function WorkLog({scene,t,date,openLoop}) {
 }
 
 // Show the latest observation per loop. Connect only configured dependencies.
-function WorkTrace({scene,t,date,openLoop,show,staff}) {
+function WorkTrace({scene,t,date,show,staff}) {
   const ordered=workOrder(scene.loops);
-  return <ol className="mt-3 mb-2">
+  return <ol className="mt-1 mb-2">
     {ordered.slice(0,4).map(row=>{
       const run=row.lastRun, needs=row.pendingCount>0;
       const parent=ordered.find(l=>l.id===row.trigger.loopId);
@@ -418,7 +493,7 @@ function WorkTrace({scene,t,date,openLoop,show,staff}) {
           <span className="border-t border-dashed border-current opacity-30 flex-1"/>
           <span>{t(needs?'board.checkNow':row.decision?'board.decision.'+row.decision:'board.waitingUpstream')}{needs && ' ›'}</span>
         </button>}
-        <button className="flex w-full gap-2 items-start text-left group" onClick={()=>needs?show('approval',row):openLoop(row.id)}>
+        <button className="flex w-full gap-2 items-start text-left group" onClick={()=>show('control',row)}>
           <span className={'grid place-items-center w-6 h-6 mt-0.5 shrink-0 rounded-full bg-slate-100 dark:bg-zinc-800 '+tone}>
             {warn?'!':active?'…':run?.status==='completed'?'✓':<Icon name="schedule" size={14}/>}
           </span>
@@ -483,16 +558,17 @@ function Handoff({row,edit,busy,t,date,assist}) {
   </div>;
 }
 
-function SceneCard({activity,scene,index,t,date,show,select,openLoop,hasLog}) {
+function SceneCard({pinned,activity,scene,index,t,date,show,select,hasLog}) {
   const {loops}=scene;
   const staff=workforce(activity,loops);
   const fallback=scene.id===DEFAULT_SCENE;
   const {next,enabled}=sceneHealth(loops);
+  const totals=productionCounts(loops);
   const awaiting=loops.find(l=>l.pendingCount);
   const inlineReview=awaiting && !fallback && workOrder(loops).slice(0,4).includes(awaiting) && loops.some(l=>l.id===awaiting.trigger.loopId);
   const issue=loops.find(l=>l.needs_attention || l.lastRun?.waiting);
   const color=fallback?'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300':index%2?'bg-violet-500/10 text-violet-700 dark:text-violet-300':'bg-emerald-500/10 text-teal-700 dark:text-teal-300';
-  return <article className={panel+' min-w-0 px-4 sm:px-5 pt-5 pb-2 flex flex-col shadow-sm'}>
+  return <article className={panel+' min-w-0 px-4 sm:px-5 pt-5 pb-2 flex flex-col shadow-sm '+(pinned?'ring-2 ring-teal-500/60':'')}>
     <button className="flex items-center gap-3 w-full text-left" onClick={()=>show('more',scene)}>
       <span className={'w-11 h-11 shrink-0 grid place-items-center rounded-xl '+color}><Icon name={fallback?'group':'branch'} size={22}/></span>
       <span className="min-w-0 flex-1">
@@ -501,13 +577,22 @@ function SceneCard({activity,scene,index,t,date,show,select,openLoop,hasLog}) {
       </span>
       <Status loops={loops} t={t}/>
     </button>
-    {!!staff?.agents.length && <button className="flex gap-2 items-center py-2 mt-2 text-left text-[13px] text-teal-700 dark:text-teal-300" onClick={()=>show('workforce',scene)}>
+    {totals && <div className="flex flex-wrap gap-x-3 items-center text-xs text-slate-500 dark:text-zinc-400 mt-3 text-left py-1">
+      <button className="flex flex-wrap items-center gap-x-3 hover:underline" onClick={()=>show('log',scene)}>
+      <span>{t('board.day')}</span>
+      <span className="text-slate-700 dark:text-zinc-200">{t('board.finished',{n:totals.completed})}</span>
+      {!!totals.failed && <span className="text-amber-700 dark:text-amber-400">{t('board.faults',{n:totals.failed})}</span>}
+      </button>
+      {!!totals.queued && <button onClick={()=>show('inspection',scene)}>{t('loops.queued',{count:totals.queued})}</button>}
+      {!!totals.pending && <button className="ml-auto text-amber-700 dark:text-amber-400 hover:underline" onClick={()=>show('approval',awaiting)}>{t('board.toReview',{n:totals.pending})} ›</button>}
+    </div>}
+    {!!staff?.agents.length && <button className="flex gap-2 items-center py-2 text-left text-[13px] text-teal-700 dark:text-teal-300" onClick={()=>show('workforce',scene)}>
       <span className={dot}/><strong className="shrink-0 font-medium">{t('board.activeAgents',{n:staff.agents.length})}</strong>
       <span className="truncate">· {scene.id===DEFAULT_SCENE?staff.agents.join(' · '):t('board.tasks',{n:staff.work.length})}</span><span className="ml-auto">›</span>
     </button>}
-    {fallback ? <DefaultMembers {...{loops,openLoop,date,show,t}}/> : <>
-    {scene.goal!==scene.name && <p className="mt-4 text-[13px] leading-5 text-slate-600 dark:text-zinc-300 line-clamp-2 break-words" title={scene.goal}>{scene.goal || t('board.noGoal')}</p>}
-    <WorkTrace {...{scene,t,date,openLoop,show,staff}}/>
+    {fallback ? <DefaultMembers {...{loops,date,show,t}}/> : <>
+    {scene.goal!==scene.name && <p className="mt-1 text-[13px] leading-5 text-slate-600 dark:text-zinc-300 line-clamp-2 break-words" title={scene.goal}>{scene.goal || t('board.noGoal')}</p>}
+    <WorkTrace {...{scene,t,date,show,staff}}/>
     {next && loops.some(l=>l.lastRun) && <button className={muted+' text-left pt-2 mb-3 border-t border-zinc-200 dark:border-zinc-700 hover:underline truncate'} onClick={()=>show('schedule',scene)}>
       {t('board.next')} · {date(next.next_run)} · {next.name}
     </button>}
@@ -515,12 +600,12 @@ function SceneCard({activity,scene,index,t,date,show,select,openLoop,hasLog}) {
     <div className="mt-auto">
       {awaiting && !inlineReview && <button className="w-full flex items-center gap-2 rounded-xl text-[13px] p-3 mb-1 bg-amber-500/10 text-amber-800 dark:text-amber-300" onClick={()=>show('approval',awaiting)}>
         <Icon name="task"/><span className="truncate">{t('board.checkBefore',{name:awaiting.name})}</span><span className="ml-auto">›</span></button>}
-      {!fallback && !awaiting && (issue ? <button className="w-full rounded-xl flex gap-2 items-center bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[13px] p-3" onClick={()=>show('todo')}>
+      {!fallback && !awaiting && (issue ? <button className="w-full rounded-xl flex gap-2 items-center bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[13px] p-3" onClick={()=>show('control',issue)}>
         <Icon name="task"/><span className="flex-1 text-left truncate">{issue.name} · {t('board.inspect')}</span>›</button>
         : scene.goal && (scene.review?.confirmed || goalEvidence(scene)) && <button className={color+' w-full flex items-center gap-2 p-3 rounded-xl text-[13px]'} onClick={()=>show('more',scene)}>
           <Icon name="task"/><span className="flex-1 text-left">{t(scene.review?.confirmed?'board.met':'board.inspectGoal')}</span>›</button>)}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2">
-        <button className={link} onClick={()=>select(scene)}><Icon name="ask"/>{t('board.ask')}</button>
+        <button className={link+(pinned?' !text-teal-700 dark:!text-teal-300':'')} aria-pressed={pinned} onClick={()=>select(scene)}><Icon name="ask"/>{t(pinned?'board.unpin':'board.pin')}</button>
         {hasLog && <button className={link} onClick={()=>show('log',scene)}><Icon name="results"/>{t('board.log')}</button>}
         <button className={link+' !text-blue-600 dark:!text-blue-400'} onClick={()=>show('more',scene)}>{t('board.more')}</button>
       </div>
@@ -580,13 +665,23 @@ export default function LoopWorkspace() {
   const pending=rows.filter(l=>l.needs_attention || l.lastRun?.waiting);
   const scope=groups.find(s=>s.id===scopeId);
   const reviewing=sheet?.key==='approval' ? rows.find(l=>l.id===sheet.id && l.pendingRun && l.pendingRun===sheet.runId) : null;
-  const scene=sheet?.key==='approval' ? null : groups.find(s=>s.id===sheet?.id);
+  const watching=sheet?.key==='control' ? rows.find(l=>l.id===sheet.id) : null;
+  const scene=watching?groups.find(s=>s.loops.includes(watching)):sheet?.key==='approval'?null:groups.find(s=>s.id===sheet?.id);
+  const updates=board && !failure ? businessFeed(groups,board.inspection) : [];
+  const feed=scopeId?updates.filter(item=>item.group.id===scopeId):updates;
+  const impact=watching && updates.find(item=>item.row===watching && item.target==='control' && item.alert)?.affected;
+  const alerts=feed.filter(item=>item.alert).length;
+  const outside=updates.filter(item=>item.alert && item.group!==scope).length;
+  const live=!!board && !failure && !!groups.length && !mode && (!scopeId || !!scope) && board.inspection!==undefined;
   const creating=!!mode || shouldDraft(prompt);
   const date=ms=>ms==null?'—':new Date(ms).toLocaleString(lang==='zh'?'zh-CN':'en-US',{
     timeZone:board?.timezone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
   });
   const close=()=>setSheet(null);
-  const show=(key,group)=>setSheet({key,id:group?.id,runId:group?.pendingRun});
+  const show=(key,group)=>{
+    if (key==='control' && !group?.controlKey) {openLoop(group.id);return;}
+    setSheet({key,id:group?.id,runId:group?.pendingRun});
+  };
   const openLoop=id=>{close();navigate('/loops',{state:id ? {openLoop:id} : {workFilter:'all'}});};
   const begin=(group,nextMode='',example)=>{
     close();setChat(false);setMode(nextMode);setScopeId(group?.id || '');setError('');setNotice('');
@@ -600,8 +695,9 @@ export default function LoopWorkspace() {
     begin(group,'',t('board.ask.'+kind,{name:item.name,issue:symptom}));
   };
   const select=group=>{
-    const issue=group.loops.find(l=>l.needs_attention);
-    assist(issue || group,issue?'diagnose':'progress');
+    if (busy) return;
+    setChat(false);setMode('');setError('');
+    setScopeId(group.id===scopeId?'':group.id);
   };
   const load = async () => {
     const revision = ++seq.current;
@@ -630,9 +726,12 @@ export default function LoopWorkspace() {
         setPlan(null);begin(null);setPrompt('');
         setNotice(t(saved.enabled?'board.activated':'board.parked'));
       }
+    } catch (error) {
+      await load();
+      throw error;
     } finally { lock.current=false;setBusy(false); }
   }
-  const context=scope ? [scope.name,scope.goal?.slice(0,60),scope.criteria?.slice(0,50),board?.timezone,...scope.loops.map(l=>[
+  const context=scope && !failure ? [scope.name,scope.goal?.slice(0,60),scope.criteria?.slice(0,50),board?.timezone,...scope.loops.map(l=>[
     l.name,l.target,l.pendingCount && t('board.waitingCount',{n:l.pendingCount}),t(l.enabled?'loops.enabled':'loops.paused'),l.lastRun && t('loops.'+l.lastRun.status),
     workforce(activity,[l])?.agents.join(', '),l.lastRun?.issue && t('board.'+l.lastRun.issue),l.next_run && t('board.next')+' '+date(l.next_run),
   ].filter(Boolean).join(' · '))].filter(Boolean).join(' / ').slice(0,240) : '';
@@ -681,7 +780,7 @@ export default function LoopWorkspace() {
   return <div className={'h-full min-h-0 flex flex-col text-zinc-900 dark:text-zinc-100 '+(native?'tb-ios-screen':'')}>
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="w-full max-w-6xl mx-auto px-4 pt-5 pb-6 sm:px-7 sm:pt-8">
-        <header className="flex items-center justify-between gap-2 mb-2">
+        <header className="flex items-center justify-between gap-2 mb-4">
           <div className="flex flex-wrap items-center gap-x-4">
             <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">{t('board.title')}</h1>
             {board && (!!groups.length || !!staff?.work.length) && <button className={link+' !justify-start flex-wrap'} disabled={!staff} onClick={()=>show('workforce')}>
@@ -696,9 +795,7 @@ export default function LoopWorkspace() {
           {!!groups.length && <button className={primary+' inline-flex items-center gap-1 shrink-0'} disabled={busy || !!failure}
             onClick={()=>begin(null,'goal')}><Icon name="plus"/>{t('board.delegate')}</button>}
         </header>
-        {board && !failure && (board.inspection?.length
-          ? <Inspection compact items={board.inspection} {...{groups,show,t,line}}/>
-          : <Focus {...{groups,show,date,t}}/>)}
+        {board && !failure && !!groups.length && (!updates.length || board.inspection===undefined) && <Focus {...{groups,show,date,t}}/>}
         {native && <WorkHome compact/>}
         {failure && !groups.length && <button className={link} onClick={()=>openLoop()}>{t('board.all')} ›</button>}
         {failure && <div role="alert" className={panel+' p-4 mb-3 break-words text-sm'}>{t('board.offline')} {failure} <button className={action} onClick={load}>{t('board.refresh')}</button></div>}
@@ -712,7 +809,7 @@ export default function LoopWorkspace() {
           {['news',board.handoffs?'reviewSample':'weekly'].map(key=><button key={key} className={link+' w-full !justify-start text-left'} onClick={()=>begin(null,'goal',t('board.'+key))}><Icon name="schedule"/>{t('board.'+key)} ↘</button>)}
         </div>}
         {!!groups.length && <div className="grid gap-4 mb-4" style={{gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 328px),1fr))'}}>
-          {groups.map((scene,index)=><SceneCard activity={activity} hasLog={board?.handoffs} key={scene.id} {...{scene,index,t,date,show,select,openLoop}}/>)}
+          {groups.map((scene,index)=><SceneCard pinned={scopeId===scene.id} activity={activity} hasLog={board?.handoffs} key={scene.id} {...{scene,index,t,date,show,select}}/>)}
         </div>}
         {board && !!groups.length && <div className="flex items-center gap-x-5 flex-wrap mt-3 px-1">
           {['results','schedule','factory'].map(key=><button key={key} className={link} onClick={()=>show(key)}><Icon name={key==='factory'?'group':key}/>{t('board.'+key)}</button>)}
@@ -722,13 +819,19 @@ export default function LoopWorkspace() {
     </div>
     <div className="mx-auto max-w-[948px] w-full px-3 sm:px-6 pb-3 sm:pb-5 pt-1 shrink-0">
       {chat ? <div className={panel+' relative h-[48dvh] pt-8'}>
+        {live && !!feed.length && <button className={link+' absolute left-4 top-0'} onClick={()=>show('inspection',scope)}>{t('board.inspection')} · {feed.length} ›</button>}
         <button className={action+' absolute right-2 top-0'} onClick={()=>setChat(false)}>{t('loops.close')} ×</button>
         <GuardianChat embedded contextQuote={context} onDraft={text=>begin(null,'goal',text)}/>
       </div> : <form onSubmit={submit} className={panel+' px-4 pb-3 pt-2 shadow-lg shadow-slate-900/5'}>
-        <div className="flex items-center gap-2 text-sm mb-1">
+        <div className="flex flex-wrap items-center gap-x-2 text-sm mb-1">
           <span className="text-teal-600"><Icon name="spark" size={24}/></span><b className="shrink-0">{t('board.guardian')}</b>
+          {!mode && !!window.electronAPI?.guardian?.convoOpen && <button type="button" className={link+' !min-h-7'} aria-label={t('board.chatHistory')} title={t('board.chatHistory')} disabled={busy} onClick={()=>setChat(true)}><Icon name="ask"/></button>}
+          {live && feed.length>0 && <button type="button" className={link+' !min-h-7 !gap-1'} onClick={()=>show('inspection',scope)}>
+            {t('board.inspection')}{!!alerts && <span className="text-amber-700 dark:text-amber-400">{t('board.alerts',{n:alerts})}</span>} ›
+          </button>}
+          {live && scope && outside>0 && <button type="button" className={link+' !min-h-7 max-sm:hidden'} onClick={()=>show('inspection')}>{t('board.elsewhere',{n:outside})}</button>}
           {mode && <button className="text-blue-600 text-xs shrink-0" type="button" onClick={()=>setMode('')}>{t(mode==='event'?'board.addEvent':mode==='goal'?'board.delegate':'loops.new')} ×</button>}
-          {mode!=='goal' && (!!groups.length || !!scopeId) && <label className={link+' ml-auto min-w-0 max-w-[46%]'}>
+          {mode!=='goal' && (!!groups.length || !!scopeId) && <label className={link+' ml-auto min-w-0 max-w-[38%]'}>
             <Icon name="group"/>
             <select className="min-w-0 max-w-full truncate bg-transparent" aria-label={t('board.pickGroup')} value={scopeId} disabled={busy}
               onChange={e=>{setScopeId(e.target.value);setError('');}}>
@@ -738,6 +841,9 @@ export default function LoopWorkspace() {
             </select>
           </label>}
         </div>
+        {live && (feed.length ? <div className="border-t border-slate-100 dark:border-zinc-800" aria-live="polite">
+          <Update compact item={feed[0]} {...{t,date,show,openLoop}}/>
+        </div> : scope && <button type="button" className={link} onClick={()=>show('more',scope)}>{t('board.focus.'+(sceneHealth(scope.loops).enabled?'onDemand':'paused'),{n:sceneHealth(scope.loops).enabled})} ›</button>)}
         {mode==='goal' && <div className={muted+' mb-2'}>{t('board.defineHint')} <button type="button" className="text-blue-600 dark:text-blue-400" onClick={()=>begin(null,'',t('board.ask.define')+prompt)}>{t('board.define')} ›</button>
           {board?.handoffs && !prompt && <button type="button" className="block py-1 text-left text-blue-600 dark:text-blue-400" onClick={()=>begin(null,'goal',t('board.reviewSample'))}>{t('board.reviewSample')} ↘</button>}
         </div>}
@@ -758,11 +864,15 @@ export default function LoopWorkspace() {
       </form>}
     </div>
     {active && sheet && <Sheet key={section} {...{title,t,busy}} onClose={close}>
-      {sheet.id && !scene && !reviewing ? <p>{t('board.changed')}</p> : <>
+      {sheet.id && ((!scene && !reviewing) || (section==='control' && !watching)) ? <p>{t('board.changed')}</p> : <>
         {reviewing && <Handoff key={reviewing.pendingRun} row={reviewing} {...{edit,busy,t,date,assist}}/>}
         {section==='groupCreate' && <GroupForm {...{unassigned,t,edit,busy}}/>}
         {section==='workforce' && <Workforce activity={scene?workforce(activity,scene.loops):activity} {...{groups,openLoop,t}}/>}
-        {section==='inspection' && <Inspection items={failure?null:board?.inspection} {...{groups,show,t,line}}/>}
+        {section==='inspection' && <div className={split}>
+          {(scene?updates.filter(i=>i.group===scene):updates).map(item=><Update key={item.kind+item.row.id} {...{item,t,date,show,openLoop}}/>)}
+          {failure ? <p>{t('board.offline')}</p> : !(scene?updates.some(i=>i.group===scene):updates.length) && <p>{t('board.clear')}</p>}
+        </div>}
+        {watching && <Intervention key={watching.id} row={watching} group={scene} offline={!!failure} {...{activity,impact,edit,show,t,date,openLoop,busy,assist}}/>}
         {section==='factory' && <FactorySummary scenes={groups} t={t}/>}
         {section==='log' && <WorkLog {...{scene,t,date,openLoop}}/>}
         {section==='results' && <Results {...{date,t,openLoop}}/>}

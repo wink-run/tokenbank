@@ -32,6 +32,12 @@ function activity(db, rows, now) {
     }
     return task?.id;
   }
+  // Only a timestamp and a small allowlist of activity types cross the bridge.
+  const observed=active.length && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_task_steps'").get()
+    ? db.prepare(`SELECT created_at AS at, CASE step_type WHEN 'tool_call' THEN 'tool'
+        WHEN 'output' THEN 'output' ELSE 'update' END AS kind
+        FROM agent_task_steps WHERE task_id=? AND step_number>=0 ORDER BY rowid DESC LIMIT 1`)
+    : null;
   for (const task of active) {
     const agent=task.agent_id;
     if (!agent || agent==='multi-assignment' || agent.startsWith('agent-router-')) continue;
@@ -45,7 +51,8 @@ function activity(db, rows, now) {
         if (err.code==='ESRCH') { uncertain=true; continue; }
       }
     }
-    work.push({agent,loopId:row?.id || null,delegated:!!task.parent});
+    const last=row && observed?.get(task.id);
+    work.push({agent,loopId:row?.id || null,delegated:!!task.parent,...(last ? {last} : {})});
   }
   for (const [id,row] of roots) {
     if (!byId.has(id) && !parent.get(id)) uncertain=true;

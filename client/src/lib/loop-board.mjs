@@ -138,3 +138,47 @@ export function workforce(activity,loops) {
   const work=ids ? activity.work.filter(task=>ids.has(task.loopId)) : activity.work;
   return {work,agents:[...new Set(work.map(task=>task.agent))],uncertain:activity.uncertain};
 }
+
+// A live view, not an append-only inbox. Both surfaces use the same board
+// snapshot. Pinned scenes never borrow a message from another business.
+export function businessFeed(groups, inspection, scopeId='') {
+  const jobs=new Map(), items=[], covered=new Set();
+  for (const group of groups) {
+    for (const row of group.loops) jobs.set(row.id,{group,row});
+  }
+  const visible=job=>job && (!scopeId || job.group.id===scopeId);
+  for (const finding of inspection || []) {
+    const job=jobs.get(finding.id);
+    if (!visible(job)) continue;
+    const row=finding.kind==='review' ? goalEvidence(job.group) : job.row;
+    if (!row) continue;
+    const gate=['approval','empty','stale','paused'].includes(finding.kind);
+    const target=finding.kind==='review'?'more':gate?'approval':'control';
+    const affected=finding.affected.map(id=>jobs.get(id)?.row.name).filter(Boolean);
+    items.push({kind:finding.kind,row,group:job.group,target,affected,alert:true});
+    covered.add(row.id);
+  }
+  const updates=[];
+  for (const job of jobs.values()) {
+    if (!visible(job)) continue;
+    const {row}=job, run=row.lastRun;
+    const active=['running','starting'].includes(run?.status);
+    if (covered.has(row.id) && !active) continue;
+    if (covered.has(row.id) && run.waiting) continue;
+    const kind=run?.stopping?'stopping':run?.waiting?'waiting':active?run.status:
+      row.queued?'queued':run?.status || (row.enabled && row.next_run?'planned':null);
+    if (!kind) continue;
+    const priority=active?0:row.queued?1:run?2:3;
+    updates.push({...job,kind,priority,at:run?.finished_at || run?.created_at || row.next_run,target:'control'});
+  }
+  updates.sort((a,b)=>a.priority-b.priority || (a.priority===3?a.at-b.at:b.at-a.at));
+  return items.concat(updates);
+}
+
+export function productionCounts(loops) {
+  if (!loops.length || loops.some(l=>!l.day)) return null;
+  return loops.reduce((totals,row)=>({
+    completed:totals.completed+row.day.completed, failed:totals.failed+row.day.failed,
+    queued:totals.queued+(row.queued||0), pending:totals.pending+(row.pendingCount||0),
+  }),{completed:0,failed:0,queued:0,pending:0});
+}
