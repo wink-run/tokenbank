@@ -77,6 +77,7 @@ export function partitionScenes(scenes, defaultName) {
 
 // Only results produced for the current goal version can be reviewed.
 export function goalEvidence(scene) {
+  if (scene.loops.some(l=>l.pendingCount)) return null;
   let latest = null;
   for (const loop of scene.loops) {
     const run=loop.lastRun;
@@ -94,6 +95,8 @@ export function workspaceFocus(groups) {
     const row=rows.find(l=>l.needs_attention || l.lastRun?.waiting);
     return {kind:'attention',row,count:health.attention};
   }
+  const waiting=rows.find(l=>l.pendingCount);
+  if (waiting) return {kind:'approval',row:waiting,count:rows.reduce((sum,l)=>sum+(l.pendingCount||0),0)};
   const ready=groups.find(g=>g.goal && g.review && !g.review.confirmed && goalEvidence(g));
   if (ready) return {kind:'review',scene:ready};
   if (health.running) return {kind:'running',count:health.running};
@@ -101,4 +104,28 @@ export function workspaceFocus(groups) {
   if (health.next) return {kind:'next',row:health.next};
   if (!health.enabled) return {kind:'paused'};
   return {kind:'onDemand',count:health.enabled};
+}
+
+// Order dependencies only. Adjacent schedules are not evidence of a handoff.
+export function workOrder(loops) {
+  const rows=new Map(loops.map(row=>[row.id,row])), visited=new Set(), order=[];
+  for (const row of loops) {
+    let current=row;
+    const chain=[];
+    while (current && !visited.has(current.id)) {
+      visited.add(current.id);
+      chain.push(current);
+      current=rows.get(current.trigger?.loopId);
+    }
+    order.push(...chain.reverse());
+  }
+  return order;
+}
+
+// Only split an explicit handoff in a single instruction. Never infer approval,
+// a recipient, an executor or a permission from prose.
+export function reviewedSteps(text) {
+  const parts=text.split(/[,，。;；]\s*(?:等我|经我|由我|我|人工|编辑)(?:确认|审核|批准)(?:通过)?后(?:再)?\s*|[,;.]\s*after my approval[, ]+/i);
+  if (parts.length!==2 || !parts.every(part=>part.trim()) || text.includes('\n')) return null;
+  return {before:parts[0].trim(), after:parts[1].trim()};
 }

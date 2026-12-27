@@ -45,7 +45,7 @@ function chatTimeline(messages, records) {
  * 智能管家主动说的话、简报、用户的话都在一条对话里；只有最后一条智能管家消息下面有快捷回复（可不用，直接打字）。
  * 桌面版走 preload，Docker 走 webBridge（window.electronAPI.guardian.convo*）。
  */
-export default function GuardianChat({ embedded = false, initialQuestion = '', contextQuote = '' }) {
+export default function GuardianChat({ embedded = false, initialQuestion = '', contextQuote = '', onDraft }) {
   const { t } = useLang();
   const navigate = useNavigate();
   const api = typeof window !== 'undefined' ? window.electronAPI?.guardian : null;
@@ -207,6 +207,8 @@ export default function GuardianChat({ embedded = false, initialQuestion = '', c
               ) : (
                 <div className="space-y-1">
                   <RichText text={m.text} />
+                  {onDraft && !m.pending && !m.silent && m.text && m.text.length<=20000 && idx>lastUserIdx &&
+                    <button type="button" className="mr-4 text-sm text-blue-600 dark:text-blue-400" onClick={()=>onDraft(m.text)}>{t('board.useDraft')}</button>}
                   {m.text && <button type="button" onClick={() => cite(m.text)} className="text-xs text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400">{t('guardian.chat.quote')}</button>}
                 </div>
               )}

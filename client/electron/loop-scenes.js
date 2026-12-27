@@ -15,6 +15,10 @@ function install(db) {
       scene_id TEXT NOT NULL, version INTEGER NOT NULL, name TEXT NOT NULL,
       goal TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(scene_id,version)
     );
+    CREATE TABLE IF NOT EXISTS loop_scene_briefs (
+      scene_id TEXT NOT NULL, version INTEGER NOT NULL, problem TEXT NOT NULL, criteria TEXT NOT NULL,
+      PRIMARY KEY(scene_id,version)
+    );
     CREATE TABLE IF NOT EXISTS loop_goal_reviews (
       scene_id TEXT NOT NULL, version INTEGER NOT NULL, revision INTEGER NOT NULL,
       run_id TEXT NOT NULL, confirmed INTEGER NOT NULL, reviewed_at INTEGER NOT NULL,
@@ -72,18 +76,49 @@ function results(db,{before}={}) {
   return {items:rows.slice(0,20),more:rows.length>20};
 }
 
+// Only expose current-scope summaries and actual recorded participants. A later
+// configuration change is not proof of which executor handled an older run.
+function workLog(db,{id,version}) {
+  if (id!==DEFAULT_SCENE) current(db,id,version);
+  const items=db.prepare(`WITH members AS (
+    SELECT l.id,l.name,l.history_epoch FROM loops l LEFT JOIN loop_scene_members m ON l.id=m.loop_id
+    WHERE l.archived=0 AND (CASE WHEN EXISTS(SELECT 1 FROM loop_scene_goals g
+      WHERE g.scene_id=coalesce(m.scene_id,l.id)) THEN coalesce(m.scene_id,l.id) ELSE '@default' END)=?
+  )
+  SELECT coalesce(r.finished_at,r.created_at) AS at, 'run' AS kind,r.status,r.id,r.loop_id,l.name,
+    r.executor_ref AS executor,r.source_run AS source,r.retry_of,r.goal_version AS version,substr(r.summary,1,500) AS summary
+    FROM members l JOIN loop_runs r ON r.loop_id=l.id AND r.history_epoch=l.history_epoch
+  UNION ALL SELECT h.decided_at,'decision',h.state,h.execution,l.id,l.name,
+    NULL,h.run_id,NULL,r.goal_version,NULL FROM loop_handoffs h JOIN members l ON l.id=h.destination
+    JOIN loop_runs r ON r.id=h.run_id JOIN loops src ON r.loop_id=src.id AND r.history_epoch=src.history_epoch
+    WHERE h.decided_at IS NOT NULL
+  UNION ALL SELECT reviewed_at,'goal',CASE confirmed WHEN 1 THEN 'confirmed' ELSE 'reopened' END,
+    NULL,NULL,NULL,NULL,run_id,NULL,version,NULL FROM loop_goal_reviews WHERE scene_id=?
+  UNION ALL SELECT created_at,'plan','changed',NULL,NULL,name,NULL,NULL,NULL,version,goal
+    FROM loop_scene_goals WHERE scene_id=?
+  ORDER BY at DESC LIMIT 30`).all(id,id,id);
+  return {items};
+}
+
 function board(db) {
   // One consistent read. Do not expose prompts, event payloads, keys or raw errors.
   const rows = db.prepare(`
     SELECT l.id,l.name,l.enabled,l.target,l.collaboration,l.next_run,l.needs_attention,l.trigger_json,
       coalesce(m.scene_id,l.id) AS scene_id,g.name AS scene_name,g.goal,g.version,
-      v.revision,v.confirmed,v.reviewed_at,
+      v.revision,v.confirmed,v.reviewed_at,b.problem,b.criteria,
+      (SELECT COUNT(*) FROM loop_handoffs WHERE destination=l.id AND state='pending') AS pendingCount,
+      (SELECT run_id FROM loop_handoffs WHERE destination=l.id AND state='pending' ORDER BY rowid LIMIT 1) AS pendingRun,
+      (SELECT state FROM loop_handoffs WHERE destination=l.id AND decided_at IS NOT NULL ORDER BY decided_at DESC,rowid DESC LIMIT 1) AS decision,
+      (SELECT max(decided_at) FROM loop_handoffs WHERE destination=l.id) AS decidedAt,
+      r.finished_at, r.retry_of, r.sent_feedback,
+      r.source_run AS sourceRun,r.executor_ref,
       r.id AS run_id,r.goal_version,r.scene_id AS run_scene,r.status,r.created_at,r.waiting,r.error,substr(r.summary,1,160) AS summary,
       (SELECT count(*) FROM loop_inbox WHERE loop_id=l.id) AS queued
     FROM loops l
     LEFT JOIN loop_scene_members m ON m.loop_id=l.id
     LEFT JOIN loop_scene_goals g ON g.scene_id=coalesce(m.scene_id,l.id)
       AND g.version=(SELECT max(version) FROM loop_scene_goals WHERE scene_id=coalesce(m.scene_id,l.id))
+    LEFT JOIN loop_scene_briefs b ON b.scene_id=g.scene_id AND b.version=g.version
     LEFT JOIN loop_goal_reviews v ON v.scene_id=g.scene_id AND v.version=g.version
       AND v.revision=(SELECT max(revision) FROM loop_goal_reviews WHERE scene_id=g.scene_id AND version=g.version)
     LEFT JOIN loop_runs r ON r.rowid=(SELECT rowid FROM loop_runs WHERE loop_id=l.id
@@ -92,40 +127,50 @@ function board(db) {
   `).all();
   const scenes = new Map();
   for (const row of rows) {
-    const { scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, waiting, error, summary, ...loop } = row;
+    const { scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, finished_at, retry_of, sourceRun, executor_ref, sent_feedback, problem, criteria, waiting, error, summary, ...loop } = row;
     const id = version ? storedId : DEFAULT_SCENE;
-    if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || '默认组', goal:goal || '', version:version || 0,
+    if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || '默认组', goal:goal || '', problem:problem || '', criteria:criteria || '', version:version || 0,
       review:{ revision:revision || 0, confirmed:!!confirmed, at:reviewed_at }, loops:[] });
     scenes.get(id).loops.push({
       ...loop, enabled:!!loop.enabled, needs_attention:!!loop.needs_attention,
-      trigger:JSON.parse(trigger_json), lastRun:status ? { id:run_id, status, created_at, waiting, summary,
+      trigger:JSON.parse(trigger_json), lastRun:status ? { id:run_id, status, created_at, finished_at, retry_of, sourceRun, executor:executor_ref, sentFeedback:!!sent_feedback, waiting, summary,
         issue:status==='failed' ? failureKind(error) : null, forGoal:!!goal && run_scene===id && goal_version===version } : null,
     });
   }
-  return { scenes:[...scenes.values()] };
+  for (const scene of scenes.values()) {
+    const sources=new Set(scene.loops.map(l=>l.trigger.loopId).filter(Boolean));
+    for (const loop of scene.loops) if (sources.has(loop.id) && loop.lastRun) loop.lastRun.forGoal=false;
+  }
+  return { scenes:[...scenes.values()], handoffs:true };
 }
 
 function current(db, id, version) {
   const row = db.prepare(`SELECT l.name FROM loops l LEFT JOIN loop_scene_members m ON l.id=m.loop_id
     WHERE coalesce(m.scene_id,l.id)=? AND l.archived=0 LIMIT 1`).get(id);
   if (!row) fail('例程组已不可用，请刷新');
-  const goal = db.prepare('SELECT name,goal,version FROM loop_scene_goals WHERE scene_id=? ORDER BY version DESC LIMIT 1').get(id);
+  const goal = db.prepare(`SELECT g.name,g.goal,g.version,coalesce(b.problem,'') problem,coalesce(b.criteria,'') criteria
+    FROM loop_scene_goals g LEFT JOIN loop_scene_briefs b USING(scene_id,version)
+    WHERE g.scene_id=? ORDER BY g.version DESC LIMIT 1`).get(id);
   if ((goal?.version || 0) !== version) fail('例程组目标已更改，请刷新后重新确认');
   return goal || { name:row.name, goal:'', version:0 };
 }
 
-function writeGoal(service, id, version, name, goal) {
+function writeGoal(service, id, version, name, goal, {problem='',criteria=''}={}) {
   service.db.prepare('INSERT INTO loop_scene_goals(scene_id,version,name,goal,created_at) VALUES(?,?,?,?,?)')
     .run(id,version+1,name,goal,service.now());
+  if (problem || criteria) service.db.prepare('INSERT INTO loop_scene_briefs VALUES(?,?,?,?)')
+    .run(id,version+1,problem ? field(problem,500) : '',criteria ? field(criteria,300) : '');
 }
 
-function edit(service, { id, version, name, goal }) {
+function edit(service, { id, version, name, goal, problem, criteria }) {
   return service.db.transaction(() => {
     const prev = current(service.db,id,version);
     name = field(name,60);
     goal = field(goal,300);
-    if (name === prev.name && goal === prev.goal) return { version };
-    writeGoal(service,id,version,name,goal);
+    problem=problem ?? prev.problem ?? '';
+    criteria=criteria ?? prev.criteria ?? '';
+    if (name === prev.name && goal === prev.goal && problem===(prev.problem || '') && criteria===(prev.criteria || '')) return { version };
+    writeGoal(service,id,version,name,goal,{problem,criteria});
     return { version:version+1 };
   }).immediate();
 }
@@ -177,7 +222,16 @@ function create(service, input) {
     const result = service.saveLocked({ name, prompt, target:input.target, trigger:input.trigger,
       working_dir:input.working_dir, collaboration:input.collaboration, enabled:input.enabled === true });
     if (scene) attach(service,scene,result.id);
-    else if (!unassigned) writeGoal(service,result.id,0,field(input.sceneName || name,60),field(input.sceneGoal || name,300));
+    else if (!unassigned) writeGoal(service,result.id,0,field(input.sceneName || name,60),field(input.sceneGoal || name,300),input);
+    if (input.afterReview) {
+      if (scene || unassigned) fail('请在新目标中添加审核环节',400);
+      const after=input.afterReview;
+      const next=service.saveLocked({
+        name:field(after.name,50),prompt:field(after.prompt,20000),target:field(after.target,300),
+        trigger:{kind:'loopApproved',loopId:result.id},enabled:input.enabled===true,
+      });
+      attach(service,{id:result.id,version:1},next.id);
+    }
     db.prepare('INSERT INTO loop_scene_requests(request_id,fingerprint,loop_id) VALUES(?,?,?)')
       .run(requestId,fingerprint,result.id);
     return result;
@@ -198,6 +252,7 @@ function remove(db, id) {
   db.prepare('DELETE FROM loop_scene_members WHERE loop_id=?').run(id);
   if (!db.prepare('SELECT 1 FROM loops WHERE id=?').get(sceneId)
       && !db.prepare('SELECT 1 FROM loop_scene_members WHERE scene_id=?').get(sceneId)) {
+    db.prepare('DELETE FROM loop_scene_briefs WHERE scene_id=?').run(sceneId);
     db.prepare('DELETE FROM loop_goal_reviews WHERE scene_id=?').run(sceneId);
     db.prepare('DELETE FROM loop_scene_goals WHERE scene_id=?').run(sceneId);
   }
@@ -216,7 +271,11 @@ function review(service, {id, version, revision, runId, confirmed}) {
     if (confirmed) {
       const run = db.prepare(`SELECT 1 FROM loop_runs r JOIN loops l ON l.id=r.loop_id
         WHERE r.id=? AND r.scene_id=? AND r.goal_version=? AND r.status='completed'
-          AND l.archived=0 AND r.history_epoch=l.history_epoch`).get(runId,id,version);
+          AND l.archived=0 AND r.history_epoch=l.history_epoch
+          AND NOT EXISTS(SELECT 1 FROM loops d LEFT JOIN loop_scene_members m ON m.loop_id=d.id
+            WHERE d.archived=0 AND coalesce(m.scene_id,d.id)=r.scene_id AND json_extract(d.trigger_json,'$.loopId')=l.id)
+          AND NOT EXISTS(SELECT 1 FROM loop_handoffs h LEFT JOIN loop_scene_members m ON m.loop_id=h.destination
+            WHERE h.state='pending' AND coalesce(m.scene_id,h.destination)=r.scene_id)`).get(runId,id,version);
       if (!run) fail('请先核对当前目标下已完成的执行');
     }
     db.prepare('INSERT INTO loop_goal_reviews(scene_id,version,revision,run_id,confirmed,reviewed_at) VALUES(?,?,?,?,?,?)')
@@ -245,4 +304,4 @@ function resources(db, agents, now) {
   };
 }
 
-module.exports = { group, results, review, resources, install, board, create, join, edit, beforeArchive, remove };
+module.exports = { workLog, group, results, review, resources, install, board, create, join, edit, beforeArchive, remove };

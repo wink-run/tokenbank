@@ -17,7 +17,8 @@ function memoryDb() {
   db.exec(`
     CREATE TABLE agent_tasks (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, prompt TEXT NOT NULL, context TEXT,
       status TEXT NOT NULL, result TEXT, error TEXT, created_at INTEGER NOT NULL, started_at INTEGER, completed_at INTEGER);
-    CREATE TABLE agent_task_steps (id TEXT PRIMARY KEY, task_id TEXT, step_number INTEGER, step_type TEXT, content TEXT, created_at INTEGER);
+    CREATE TABLE agent_task_steps (id TEXT PRIMARY KEY, task_id TEXT, step_number INTEGER, step_type TEXT, content TEXT,
+      tool_name TEXT, tool_use_id TEXT, is_error INTEGER DEFAULT 0, status TEXT, created_at INTEGER);
     CREATE TABLE agent_modified_files (task_id TEXT, path TEXT);
   `);
   return db;

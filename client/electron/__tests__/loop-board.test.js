@@ -86,3 +86,22 @@ test('questions go to Guardian, explicit new schedules are drafts',async()=>{
   for(const q of ['下次什么时候执行','每天 08:00 运行吗','什么时候轮到我？','为什么失败','Every Monday at 8?']) assert.equal(shouldDraft(q),false,q);
   for(const q of ['每天 08:00 整理新闻','每周一 09:00 汇报','新建一条例程','every Monday publish a digest']) assert.equal(shouldDraft(q),true,q);
 });
+
+test('work order shows dependencies, keeps independent loops separate and prioritizes the human decision',async()=>{
+  const {workOrder,workspaceFocus,goalEvidence}=await import('../../src/lib/loop-board.mjs');
+  const a={id:'a',lastRun:{forGoal:true,status:'completed',created_at:10}},b={id:'b',trigger:{loopId:'a'},pendingCount:2};
+  const c={id:'c',trigger:{loopId:'b'}},d={id:'d'};
+  const scene={loops:[c,d,a,b],review:{},goal:'edit'};
+  assert.deepEqual(workOrder(scene.loops),[a,b,c,d]);
+  assert.equal(goalEvidence(scene),null);
+  assert.deepEqual(workspaceFocus([scene]),{kind:'approval',row:b,count:2});
+  d.needs_attention=true;
+  assert.equal(workspaceFocus([scene]).kind,'attention');
+});
+test('a single explicit approval boundary suggests two editable instructions, never a permission',async()=>{
+  const {reviewedSteps}=await import('../../src/lib/loop-board.mjs');
+  assert.deepEqual(reviewedSteps('每天 08:00 筛选候选稿，经我审核后再写简报'),{before:'每天 08:00 筛选候选稿',after:'写简报'});
+  assert.equal(reviewedSteps('先分析，再发送'),null);
+  assert.equal(reviewedSteps('先分析，我审核后写作，我确认后再发布'),null);
+  assert.equal(reviewedSteps('不必人工审核后发送'),null);
+});
