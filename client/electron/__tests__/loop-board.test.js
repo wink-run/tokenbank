@@ -98,12 +98,14 @@ test('work order shows dependencies, keeps independent loops separate and priori
   d.needs_attention=true;
   assert.equal(workspaceFocus([scene]).kind,'attention');
 });
-test('a single explicit approval boundary suggests two editable instructions, never a permission',async()=>{
-  const {reviewedSteps}=await import('../../src/lib/loop-board.mjs');
-  assert.deepEqual(reviewedSteps('每天 08:00 筛选候选稿，经我审核后再写简报'),{before:'每天 08:00 筛选候选稿',after:'写简报'});
-  assert.equal(reviewedSteps('先分析，再发送'),null);
-  assert.equal(reviewedSteps('先分析，我审核后写作，我确认后再发布'),null);
-  assert.equal(reviewedSteps('不必人工审核后发送'),null);
+test('approval wording never creates another Loop or selects an upstream trigger',async()=>{
+  const {buildSeed}=await import('../../src/lib/loop-board.mjs');
+  for (const instruction of ['筛选候选稿，经我审核后再写简报','先分析，我审核后写作，我确认后再发布','不必人工审核后发送']) {
+    const {plan}=buildSeed(instruction);
+    assert.equal(plan.steps.length,1);
+    assert.equal(plan.steps[0].prompt,instruction);
+    assert.deepEqual(plan.trigger,{kind:'manual'});
+  }
 });
 
 test('business feed prioritizes blockers and keeps the active scene isolated',async()=>{
@@ -127,9 +129,10 @@ test('business feed prioritizes blockers and keeps the active scene isolated',as
 test('construction preserves manual boundaries and does not count routes as active workers',async()=>{
   const {assignments,buildSeed}=await import('../../src/lib/loop-board.mjs');
   const b=buildSeed('每天 08:00 筛选新闻，经我审核后再生成简报');
-  assert.equal(b.plan.steps.length,2);
-  assert.equal(b.plan.steps[1].approval,true);
-  assert.equal(b.plan.steps[1].prompt,'生成简报');
+  assert.equal(b.plan.steps.length,1);
+  assert.equal(b.plan.single,true);
+  assert.equal(b.plan.steps[0].prompt,'每天 08:00 筛选新闻，经我审核后再生成简报');
+  assert.equal(buildSeed('改稿',{id:'wink'},'event').plan.groupId,'wink');
   assert.equal(b.plan.trigger.time,'08:00');
   assert.equal(buildSeed('一段要求\n下一行').plan.steps.length,1);
   const whole=buildSeed('收集 → 核对 → 交付').plan;

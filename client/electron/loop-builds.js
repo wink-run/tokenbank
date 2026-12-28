@@ -21,9 +21,12 @@ function clean(value,max) {
 function normalize(input) {
   const {normalizeTrigger}=require('./loops');
   if (!Array.isArray(input?.steps)||!input.steps.length||input.steps.length>20) fail('请设置 1 至 20 条 Loop');
-  const modern=input.independent===true;
+  const single=input.single===true;
+  if (single && input.steps.length!==1) fail('一份草稿只能建设一条 Loop');
+  const modern=single || input.independent===true;
   const schedule=raw=>{
     const value=normalizeTrigger(raw);
+    if (single && ['loopCompleted','loopApproved','taskCompleted','taskFailed'].includes(value.kind)) return value;
     if (!['daily','weekly','manual','interval','event','cron'].includes(value.kind)) fail('请选择独立的启动方式');
     return value;
   };
@@ -36,8 +39,23 @@ function normalize(input) {
   const trigger=schedule(input.trigger);
   const plan={...(modern?{independent:true}:{}),name:clean(input.name,60),goal:clean(input.goal,300),criteria:modern?'':clean(input.criteria,300),
     problem:clean(input.problem,500),sample:clean(input.sample,3000),trigger,steps};
+  if (single) {
+    plan.single=true;
+    plan.groupId=clean(input.groupId,100);
+    if (!plan.groupId) fail('请选择例程组');
+    plan.name=steps[0].name;
+    plan.goal=steps[0].objective.business;
+    if (!plan.name) fail('请填写 Loop 名称');
+    return plan;
+  }
   if (!plan.name||!plan.goal) fail('请填写例程组名称和产品愿景');
   return plan;
+}
+function destination(db,plan) {
+  if (plan.groupId==='@default') return {sceneId:'@default'};
+  const group=db.prepare(`SELECT max(version) version FROM loop_scene_goals WHERE scene_id=?`).get(plan.groupId);
+  if (!group?.version) fail('例程组已不可用，请重新选择');
+  return {sceneId:plan.groupId,sceneVersion:group.version};
 }
 function validate(plan) {
   if (!plan.independent && !plan.criteria) fail('请先明确验收标准');
@@ -73,6 +91,7 @@ function view(b) {
 }
 function list(db) {
   return db.prepare(`SELECT id,revision,phase,updated_at,json_extract(plan,'$.name') name,
+    json_extract(plan,'$.groupId') groupId,json_extract(plan,'$.single') single,
     json_extract(plan,'$.goal') goal,json_array_length(plan,'$.steps') total,
     json_array_length(trials) tested,json_extract(trials,'$[#-1].status') status,
     (SELECT json_group_array(json_object('name',json_extract(value,'$.name'),'target',json_extract(value,'$.target'),
@@ -87,6 +106,7 @@ function save(service,input) {
   if (!['goal','split','resources','assemble','debug'].includes(phase)) fail('请选择建设阶段');
   if (phase==='debug') validate(plan);
   return db.transaction(()=>{
+    if (plan.single) destination(db,plan);
     if (!input.id) {
       if (!/^[a-f0-9]{32}$/.test(input.requestId)) fail('请重新创建草稿');
       const id='build_'+input.requestId;
@@ -98,13 +118,14 @@ function save(service,input) {
     }
     const b=current(db,input);
     if (active(b.trials.at(-1))) fail('正在调试，请等待结果');
+    if (!!b.plan.single!==!!plan.single) fail('不能改变草稿类型');
     if (b.plan.independent && !plan.independent) fail('请使用支持独立 Loop 的工作台编辑草稿');
     const {steps,...before}=b.plan, {steps:next,...after}=plan;
     // Changing an upstream condition invalidates its dependent results.
     const first=next.findIndex((s,i)=>hash(s)!==hash(steps[i]));
     // The vision is never sent to an executor. Only dependencies, sample
     // input and Loop definitions participate in modern trial validation.
-    const keep=plan.independent && b.plan.independent ? before.sample===after.sample : hash(before)===hash(after);
+    const keep=plan.independent && b.plan.independent ? before.sample===after.sample && before.groupId===after.groupId : hash(before)===hash(after);
     b.trials=keep?b.trials.slice(0,first<0?next.length:first):[];
     b.plan=plan;b.phase=phase;
     if (phase==='debug' && b.trials.length===next.length && b.trials.at(-1)?.accepted) b.phase='release';
@@ -162,7 +183,8 @@ async function trial(service,input) {
     return write(service,b);
   }).immediate();
   const step=b.plan.steps[index],previous=(!b.plan.independent||step.linked) && b.trials[index-1];
-  const payload=previous ? {kind:step.approval?'loopApproved':'loopCompleted',name:b.plan.steps[index-1].name,
+  const source=b.plan.single && b.plan.trigger.loopId;
+  const payload=source ? {kind:b.plan.trigger.kind,summary:b.plan.sample} : previous ? {kind:step.approval?'loopApproved':'loopCompleted',name:b.plan.steps[index-1].name,
     summary:previous.summary} : {sample:b.plan.sample};
   const prompt=['调试模式。请用样例演练，仅输出供人核对的结果。禁止发布、发送、写入生产数据或进行外部变更。',
     step.prompt,require('./loop-objectives').instruction(step.objective),require('./loops').collaborationHint(step.collaboration),
@@ -211,18 +233,31 @@ function accept(service,input) {
     return view(write(service,b));
   }).immediate();
 }
+function receipt(db,b) {
+  if (!b.plan.single) return {id:b.scene_id};
+  const row=db.prepare('SELECT loop_id FROM loop_scene_requests WHERE request_id=?').get(b.id+'_0');
+  return {id:b.scene_id,loopId:row?.loop_id};
+}
 async function publish(service,input) {
   const {db}=service;
   const b=read(db,input.id);
-  if (b.scene_id) return {id:b.scene_id};
+  if (b.scene_id) return receipt(db,b);
   if (input.confirm!==true||b.phase!=='release'||b.revision!==input.revision) fail('请重新核对投产计划');
   const bindings=await resources(service,b.plan);
   return db.transaction(()=>{
     const latest=read(db,input.id);
-    if (latest.scene_id) return {id:latest.scene_id};
+    if (latest.scene_id) return receipt(db,latest);
     const checked=current(db,input);
     tested(checked,bindings,checked.plan.steps.length);
     const {name,goal,problem,criteria,trigger,steps}=checked.plan;
+    if (checked.plan.single) {
+      const scope=destination(db,checked.plan);
+      const loop=scenes.create(service,{...steps[0],...scope,trigger,enabled:true,requestId:checked.id+'_0'});
+      checked.scene_id=scope.sceneId;
+      checked.phase='live';
+      write(service,checked);
+      return {id:scope.sceneId,loopId:loop.id};
+    }
     let root,prev;
     for (const [i,step] of steps.entries()) {
       const scene=i===0?{sceneName:name,sceneGoal:goal,problem,criteria}:{sceneId:root,sceneVersion:1};

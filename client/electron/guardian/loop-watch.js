@@ -62,7 +62,7 @@ const advice={
   resume:'重试完成。现在恢复后续调度吗？',
   upstream:'已暂停。要恢复下游供给吗？',
   review:'已交付。业务和技术目标都达标了吗？',
-  testReady:'已返回试跑结果。这个环节符合验收标准吗？',
+  testReady:'已返回试跑结果。这条 Loop 符合验收标准吗？',
   testFailed:'调试失败。要修改要求还是重新试跑？',
   launch:'的调试结果均已验收。按当前安排投产吗？',
 };
@@ -70,6 +70,7 @@ const advice={
 function pendingBuilds(db) {
   const items=[];
   for (const b of builds.list(db)) {
+    if (b.total>1) continue; // legacy plans can only be copied in the new workspace
     const kind=b.phase==='release'?'launch':b.phase!=='debug'?null:
       b.status==='failed'?'testFailed':b.status==='completed' && b.tested>b.accepted?'testReady':null;
     if (kind) items.push({kind,id:b.id,ref:b.revision,build:b.name,affected:[]});

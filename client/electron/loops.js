@@ -757,7 +757,9 @@ async function api(action, data = {}) {
       catch { board.inspection=null; }
       return { ...board, timezone:Intl.DateTimeFormat().resolvedOptions().timeZone };
     })();
-    case 'buildSave': return builds.save(s,data);
+    case 'buildSave':
+      if (data.plan?.steps?.length>1) throw fail('请逐条建设 Loop，现有联合草稿可分别复制',409);
+      return builds.save(s,data);
     case 'buildGet': return builds.refresh(s,data.id);
     case 'buildTrial': return builds.trial(s,data);
     case 'buildAccept': return builds.accept(s,data);
@@ -770,6 +772,7 @@ async function api(action, data = {}) {
     case 'workLog': return scenes.workLog(s.db,data);
     case 'handoffInspect': return handoffs.inspect(s,data);
     case 'handoffDecide': return handoffs.decide(s,data);
+    case 'productCreate': return scenes.product(s,data);
     case 'sceneGroup': return scenes.group(s,data);
     case 'boardResults': return scenes.results(s.db,data);
     case 'scenePlan': return scenes.create(s,data);

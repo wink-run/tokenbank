@@ -59,7 +59,7 @@ function summarize(db,scenes,now) {
     }
   }
   for (const scene of scenes) {
-    scene.accounting=compact(byLoop.get(scene.loops[0].id)[1]);
+    scene.accounting=compact(scene.loops.length?byLoop.get(scene.loops[0].id)[1]:fresh());
     for (const loop of scene.loops) loop.accounting=compact(byLoop.get(loop.id)[0]);
   }
 }

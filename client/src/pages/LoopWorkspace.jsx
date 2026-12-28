@@ -118,6 +118,24 @@ function Sheet({title,children,onClose,busy,t}) {
     </div>
   </dialog>,document.body);
 }
+function ProductForm({initial,edit,busy,t}) {
+  const [requestId]=useState(()=>draftFor('',null,{agents:[]}).requestId);
+  const [name,setName]=useState(''),[goal,setGoal]=useState(initial),[problem,setProblem]=useState('');
+  const [error,setError]=useState('');
+  return <form className="space-y-3 text-sm" onSubmit={async e=>{
+    e.preventDefault();setError('');
+    try {await edit('productCreate',{requestId,name,goal,problem});} catch(e){setError(e.message);}
+  }}>
+    <p className={muted}>{t('single.vision')}</p>
+    <label className="block">{t('board.name')}<input className={field} autoFocus maxLength={60} required value={name} onChange={e=>setName(e.target.value)}/></label>
+    <label className="block">{t('board.goal')}<textarea className={field} rows={3} required maxLength={300} placeholder={t('board.goalHint')} value={goal} onChange={e=>setGoal(e.target.value)}/></label>
+    <label className="block">{t('board.problem')}<textarea className={field} rows={1} maxLength={500} placeholder={t('build.hint.problem')} value={problem} onChange={e=>setProblem(e.target.value)}/></label>
+    {error && <p role="alert" className="text-red-600">{error}</p>}
+    <button className={primary} disabled={busy||!name.trim()||!goal.trim()||goal.length>300}>{t('single.create')}</button>
+    {goal.length>300 && <p role="alert">{t('single.limit')}</p>}
+  </form>;
+}
+
 function GroupForm({unassigned,edit,busy,t}) {
   const [ids,setIds]=useState([]);
   const [name,setName]=useState(''), [goal,setGoal]=useState('');
@@ -569,34 +587,30 @@ function ResourceCount({steps,t}) {
     {!!routes && (agents?' · ':'')+t('manager.routes',{n:routes})}</>;
 }
 
-function BuildCard({build,t,pinned,select,open,offline}) {
+function BuildCard({build,groupName,t,pinned,select,open,offline}) {
   const stage=buildQuestion(build);
   return <article className={panel+' min-w-0 px-4 sm:px-5 pt-5 pb-2 flex flex-col shadow-sm '+(pinned?'ring-2 ring-teal-500/60':'')}>
     <button className="flex items-center gap-3 text-left" disabled={offline} onClick={open}>
       <span className="w-11 h-11 shrink-0 grid place-items-center rounded-xl bg-blue-500/10 text-blue-600"><Icon name="branch" size={22}/></span>
       <span className="flex-1 min-w-0">
         <strong className="block break-words text-[17px]">{build.name}</strong>
-        <span className={muted}>{t('build.total',{n:build.total})} · <ResourceCount steps={build.steps} t={t}/></span>
+        <span className={muted}>{build.single?groupName:t('build.total',{n:build.total})} · <ResourceCount steps={build.steps} t={t}/></span>
       </span>
       <span className="text-xs text-blue-600 dark:text-blue-400">{t('build.draft')}</span>
     </button>
     <p className="text-[13px] mt-3 break-words line-clamp-2">{build.goal}</p>
-    <div className="my-4"><PhaseBar phase={build.phase} t={t}/></div>
-    <div className="space-y-2 mb-4">{build.steps.slice(0,4).map((s,i)=><div className="flex gap-2 items-center text-[13px]" key={i}>
-      <span className={muted}>Loop {i+1}</span><span className="truncate flex-1">{s.name||t('build.task')}</span>
-      <span className={muted+' max-w-[42%] truncate'}>{s.target||t('manager.unassigned')}</span>
-    </div>)}</div>
+    <div className="my-4"><PhaseBar phase={build.phase} single={build.single} t={t}/></div>
     <div className="mt-auto">
-      {!offline && <ManagerNote scope={build} text={t('manager.stage.'+stage,{n:build.accepted+1})} {...{select,t}}/>}
+      {!offline && <ManagerNote scope={build} text={build.total>1?t('single.legacy'):t('manager.stage.'+stage,{n:build.accepted+1})} {...{select,t}}/>}
       <div className="flex items-center justify-between mt-2">
-        <span className={muted}>{t('build.progress',{n:build.accepted,total:build.total})}</span>
+        <span className={muted}>{build.single?t('build.'+build.phase):t('build.progress',{n:build.accepted,total:build.total})}</span>
         <button className={link+' !text-blue-600 dark:!text-blue-400'} disabled={offline} onClick={open}>{t('build.continue')} ›</button>
       </div>
     </div>
   </article>;
 }
 
-function SceneCard({pinned,activity,scene,index,t,date,show,select,hasLog,item,offline}) {
+function SceneCard({begin,pinned,activity,scene,index,t,date,show,select,hasLog,item,offline}) {
   const {loops}=scene;
   const staff=workforce(activity,loops);
   const fallback=scene.id===DEFAULT_SCENE;
@@ -605,6 +619,19 @@ function SceneCard({pinned,activity,scene,index,t,date,show,select,hasLog,item,o
   const awaiting=loops.find(l=>l.pendingCount);
   const inlineReview=awaiting && !fallback && workOrder(loops).slice(0,4).includes(awaiting) && loops.some(l=>l.id===awaiting.trigger.loopId);
 
+  if (!loops.length) return <article className={panel+' p-5 space-y-3 self-start shadow-sm'}>
+    <button onClick={()=>show('more',scene)} className="w-full flex items-center gap-3 text-left">
+      <span className="w-11 h-11 shrink-0 grid place-items-center rounded-xl bg-emerald-500/10 text-teal-700"><Icon name="branch" size={22}/></span>
+      <strong className="break-words min-w-0 flex-1 text-[17px]">{scene.name}</strong>
+      <span className={muted}>0 Loop</span>
+    </button>
+    <p className="text-sm break-words">{scene.goal}</p>
+    <p className={muted}>{t('single.empty')}</p>
+    <div className="flex items-center justify-between flex-wrap">
+      <button className={primary} disabled={offline} onClick={()=>begin(scene,'create')}>＋ {t('board.add')}</button>
+      <button className={link} onClick={()=>show('more',scene)}>{t('board.more')} ›</button>
+    </div>
+  </article>;
   const color=fallback?'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300':index%2?'bg-violet-500/10 text-violet-700 dark:text-violet-300':'bg-emerald-500/10 text-teal-700 dark:text-teal-300';
   return <article className={panel+' min-w-0 px-4 sm:px-5 pt-5 pb-2 flex flex-col shadow-sm '+(pinned?'ring-2 ring-teal-500/60':'')}>
     <button className="flex items-center gap-3 w-full text-left" onClick={()=>show('more',scene)}>
@@ -644,6 +671,7 @@ function SceneCard({pinned,activity,scene,index,t,date,show,select,hasLog,item,o
       {!offline && <ManagerNote scope={scene} {...{item,select,t}} text={item?report(item,t,date,true):
         t(enabled?'board.focus.onDemand':'board.focus.paused',{n:enabled})}/>}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2">
+        <button className={link} disabled={offline} onClick={()=>begin(scene,'create')}><Icon name="plus"/>{t('board.add')}</button>
         {hasLog && <button className={link} onClick={()=>show('log',scene)}><Icon name="results"/>{t('board.log')}</button>}
         <button className={link+' !text-blue-600 dark:!text-blue-400'} onClick={()=>show('more',scene)}>{t('board.more')}</button>
       </div>
@@ -960,6 +988,10 @@ export default function LoopWorkspace() {
   const openLoop=id=>{close();navigate('/loops',{state:id ? {openLoop:id} : {workFilter:'all'}});};
   const begin=(group,nextMode='',example,replyKey=null)=>{
     fromReply.current=replyKey;
+    if (board?.singleLoop && (nextMode==='create'||nextMode==='event')) {
+      close();setMode('');setNotice('');setError('');
+      setBuilder(buildSeed(example||'',group,nextMode));return;
+    }
     if (nextMode) previousScope.current=scopeId;
     close();setMode(nextMode);setScopeId(group?.id || '');setError('');setNotice('');
     setPrompt(example || draftText.current.get(nextMode+':'+(group?.id||'')) || '');
@@ -1019,6 +1051,11 @@ export default function LoopWorkspace() {
       const saved=await loopApi(op,data);
       setRevision(v=>v+1);
       await load();
+      if (op==='productCreate') {
+        if (fromReply.current) draftText.current.delete(fromReply.current);
+        setMode('');setPrompt('');setScopeId(saved.id);changeView(false);close();
+        setNotice(t('single.created'));
+      }
       if (op==='archive') { close();setScopeId('');setNotice(t('board.archived')); }
       if (op==='sceneGroup') { close();setScopeId('');setNotice(t('board.groupSaved')); }
       if (op==='handoffDecide') {
@@ -1048,10 +1085,7 @@ export default function LoopWorkspace() {
     setError('');setNotice('');
     if (scopeId && !scope) {setError(t('board.changed'));return;}
     if (failure || !board) {setError(t('board.offline'));return;}
-    if (mode==='goal' && !quick && Array.isArray(board.builds)) {
-      if (!board.loopObjectives) {setError(t('objective.upgrade'));return;}
-      setBuilder(buildSeed(goal));return;
-    }
+    if (mode==='goal' && !quick && Array.isArray(board.builds) && !board.singleLoop) {setError(t('objective.upgrade'));return;}
     const matches=groups.filter(s=>!scope || s.id===scope.id).flatMap(s=>s.loops).filter(l=>l.name===goal);
     if (matches.length===1) { openLoop(matches[0].id);return; }
     if (matches.length>1) { setError(t('board.chooseGroup'));return; }
@@ -1109,15 +1143,15 @@ export default function LoopWorkspace() {
           <p className="text-sm mt-2 mb-4">{t('board.guide')}</p>
           <button className={primary+' mb-3'} onClick={()=>begin(null,'goal')}>{t('board.start')}</button>
           <button className={action+' ml-2'} onClick={()=>begin(null,'create')}>{t('loops.new')}</button>
-          {['news',board.handoffs?'reviewSample':'weekly'].map(key=><button key={key} className={link+' w-full !justify-start text-left'} onClick={()=>begin(null,'goal',t('board.'+key))}><Icon name="schedule"/>{t('board.'+key)} ↘</button>)}
+          {!board.singleLoop && ['news',board.handoffs?'reviewSample':'weekly'].map(key=><button key={key} className={link+' w-full !justify-start text-left'} onClick={()=>begin(null,'goal',t('board.'+key))}><Icon name="schedule"/>{t('board.'+key)} ↘</button>)}
         </div>}
         {conversation && !failure && populated && <BusinessConversation messages={thread.scopeId===scopeId?thread.messages:[]} {...{groups,builds,updates,scopeId,setScopeId,show,openLoop,openBuild,suggest,t,date,revision}} inspection={board.inspection}/>}
         {conversation && !populated && !failure && <div className="max-w-3xl mx-auto flex flex-col gap-3 mt-4">
           <ReplyMessages messages={thread.scopeId===scopeId?thread.messages:[]} {...{t,date}}/>
         </div>}
         {!conversation && populated && <div className="grid gap-4 mb-4" style={{gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 328px),1fr))'}}>
-          {builds.map(build=><BuildCard key={build.id} {...{t,select,build}} offline={!!failure} pinned={scopeId===build.id} open={()=>setBuilder({id:build.id})}/>)}
-          {groups.map((scene,index)=><SceneCard item={updates.find(u=>u.group===scene)} offline={!!failure} pinned={scopeId===scene.id} activity={activity} hasLog={board?.handoffs} key={scene.id} {...{scene,index,t,date,show,select}}/>)}
+          {builds.map(build=><BuildCard groupName={groups.find(g=>g.id===build.groupId)?.name||t('board.default')} key={build.id} {...{t,select,build}} offline={!!failure} pinned={scopeId===build.id} open={()=>setBuilder({id:build.id})}/>)}
+          {groups.map((scene,index)=><SceneCard begin={begin} item={updates.find(u=>u.group===scene)} offline={!!failure} pinned={scopeId===scene.id} activity={activity} hasLog={board?.handoffs} key={scene.id} {...{scene,index,t,date,show,select}}/>)}
         </div>}
         {!conversation && board && !!groups.length && <div className="flex items-center gap-x-5 flex-wrap mt-3 px-1">
           {['results','schedule','factory'].map(key=><button key={key} className={link} onClick={()=>show(key)}><Icon name={key==='factory'?'group':key}/>{t('board.'+key)}</button>)}
@@ -1131,7 +1165,10 @@ export default function LoopWorkspace() {
       disabled={busy||!!failure||!!(scopeId&&!scope&&!activeBuild)}
       canSuggest={!activeBuild && (scope?.loops||rows).some(l=>l.controlKey)}
       begin={(value,key)=>begin(null,'goal',value,key)} suggest={(value,key)=>suggest(scope,value,key)}/>}
-    {active && mode && !builder && !plan && <Sheet title={[scope?.name,formLabel].filter(Boolean).join(' · ')} busy={busy} t={t} onClose={hideForm}>
+    {active && mode==='goal' && board?.singleLoop && <Sheet title={formLabel} busy={busy} t={t} onClose={hideForm}>
+      <ProductForm initial={prompt} {...{edit,busy,t}}/>
+    </Sheet>}
+    {active && mode && !(mode==='goal' && board?.singleLoop) && !builder && !plan && <Sheet title={[scope?.name,formLabel].filter(Boolean).join(' · ')} busy={busy} t={t} onClose={hideForm}>
       <form onSubmit={submit} className="space-y-3 text-sm">
         <label className="block">{t(mode==='goal'?'board.defineHint':'board.write')}
           <textarea autoFocus rows={4} disabled={busy} maxLength={20000} className={field}
@@ -1145,8 +1182,8 @@ export default function LoopWorkspace() {
         </div>
       </form>
     </Sheet>}
-    {active && builder && <Sheet title={t('build.title')} busy={buildBusy} t={t} onClose={()=>{setBuilder(null);load();}}>
-      <LoopBuilder seed={builder} t={t} date={date} busy={buildBusy} setBusy={setBuildBusy} update={id=>{
+    {active && builder && <Sheet title={t(builder.id?'build.continue':'build.title')} busy={buildBusy} t={t} onClose={()=>{setBuilder(null);load();}}>
+      <LoopBuilder groups={groups} seed={builder} t={t} date={date} busy={buildBusy} setBusy={setBuildBusy} update={id=>{
         if (id && builder.plan) {if (fromReply.current) draftText.current.delete(fromReply.current);draftText.current.delete('goal:');setPrompt('');setScopeId(id);setMode('');}
         load();
       }} finish={finishBuild}/>

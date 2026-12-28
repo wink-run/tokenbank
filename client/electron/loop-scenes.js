@@ -116,6 +116,9 @@ function workLog(db,{id,version,all=false}) {
     NULL,NULL,NULL,NULL,run_id,NULL,version,NULL,scene_id FROM loop_goal_reviews WHERE scene_id IN (SELECT scope FROM members)
   UNION ALL SELECT created_at,'plan','changed',NULL,NULL,name,NULL,NULL,NULL,version,goal,scene_id
     FROM loop_scene_goals WHERE scene_id IN (SELECT scope FROM members)
+  UNION ALL SELECT created_at,'plan','changed',NULL,NULL,name,NULL,NULL,NULL,version,goal,scene_id
+    FROM loop_scene_goals WHERE scene_id GLOB 'product_*' AND (@factory=1 OR scene_id=@id)
+      AND scene_id NOT IN (SELECT scope FROM members)
   ORDER BY at DESC LIMIT 30`).all({id:factory?null:id,factory:Number(factory)});
   return {items};
 }
@@ -131,6 +134,22 @@ function verifyControl(db,id,key) {
   const row=boardRows(db,id)[0];
   if (!row || controlKey(row)!==key) fail('例程或执行状态已变化，请刷新后重新确认');
   return row;
+}
+
+// Products have stable IDs of their own. They can exist before the first
+// Loop and stay available while the last member is archived or replaced.
+function product(service,{requestId,name,goal,problem}) {
+  if (typeof requestId!=='string'||!/^[0-9a-f]{32}$/.test(requestId)) fail('请重新创建业务',400);
+  const id='product_'+requestId;
+  name=field(name,60);goal=field(goal,300);problem=problem?field(problem,500):'';
+  return service.db.transaction(()=>{
+    const existing=service.db.prepare(`SELECT name,goal,problem FROM loop_scene_goals
+      LEFT JOIN loop_scene_briefs USING(scene_id,version) WHERE scene_id=? AND version=1`).get(id);
+    if (!existing) writeGoal(service,id,0,name,goal,{problem});
+    else if (existing.name!==name||existing.goal!==goal||(existing.problem||'')!==problem)
+      fail('该请求已处理，请重新创建业务');
+    return {id};
+  }).immediate();
 }
 
 function board(db,withActivity=true,now=Date.now()) {
@@ -200,7 +219,12 @@ function readBoard(db,withActivity,now) {
     const sources=new Set(scene.loops.map(l=>l.trigger.loopId).filter(Boolean));
     for (const loop of scene.loops) if ((perLoop || sources.has(loop.id)) && loop.lastRun) loop.lastRun.forGoal=false;
   }
-  const snapshot={ loopObjectives:true, scenes:[...scenes.values()], handoffs:true };
+  const products=db.prepare(`SELECT g.scene_id id,g.name,g.goal,g.version,b.problem FROM loop_scene_goals g
+    LEFT JOIN loop_scene_briefs b USING(scene_id,version)
+    WHERE g.scene_id GLOB 'product_*' AND g.version=(SELECT max(version) FROM loop_scene_goals WHERE scene_id=g.scene_id)
+    ORDER BY g.created_at DESC`).all();
+  for (const p of products) if (!scenes.has(p.id)) scenes.set(p.id,{...p,problem:p.problem||'',criteria:'',loops:[]});
+  const snapshot={ singleLoop:true,loopObjectives:true, scenes:[...scenes.values()], handoffs:true };
   if (withActivity) {
     try { require('./loop-accounting').summarize(db,snapshot.scenes,now); }
     catch { for (const scene of snapshot.scenes) scene.accounting=null; }
@@ -213,10 +237,11 @@ function readBoard(db,withActivity,now) {
 function current(db, id, version) {
   const row = db.prepare(`SELECT l.name FROM loops l LEFT JOIN loop_scene_members m ON l.id=m.loop_id
     WHERE coalesce(m.scene_id,l.id)=? AND l.archived=0 LIMIT 1`).get(id);
-  if (!row) fail('例程组已不可用，请刷新');
+
   const goal = db.prepare(`SELECT g.name,g.goal,g.version,coalesce(b.problem,'') problem,coalesce(b.criteria,'') criteria
     FROM loop_scene_goals g LEFT JOIN loop_scene_briefs b USING(scene_id,version)
     WHERE g.scene_id=? ORDER BY g.version DESC LIMIT 1`).get(id);
+  if (!row && !(goal && id.startsWith('product_'))) fail('例程组已不可用，请刷新');
   if ((goal?.version || 0) !== version) fail('例程组目标已更改，请刷新后重新确认');
   return goal || { name:row.name, goal:'', version:0 };
 }
@@ -318,7 +343,7 @@ function beforeArchive(db, id) {
 function remove(db, id) {
   const sceneId = db.prepare('SELECT scene_id FROM loop_scene_members WHERE loop_id=?').get(id)?.scene_id || id;
   db.prepare('DELETE FROM loop_scene_members WHERE loop_id=?').run(id);
-  if (!db.prepare('SELECT 1 FROM loops WHERE id=?').get(sceneId)
+  if (!sceneId.startsWith('product_') && !db.prepare('SELECT 1 FROM loops WHERE id=?').get(sceneId)
       && !db.prepare('SELECT 1 FROM loop_scene_members WHERE scene_id=?').get(sceneId)) {
     db.prepare('DELETE FROM loop_scene_briefs WHERE scene_id=?').run(sceneId);
     db.prepare('DELETE FROM loop_goal_reviews WHERE scene_id=?').run(sceneId);
@@ -376,4 +401,4 @@ function resources(db, agents, now) {
   };
 }
 
-module.exports = { failureKind, verifyControl, workLog, group, results, review, resources, install, board, create, join, edit, beforeArchive, remove };
+module.exports = { product, failureKind, verifyControl, workLog, group, results, review, resources, install, board, create, join, edit, beforeArchive, remove };

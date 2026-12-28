@@ -944,7 +944,7 @@ test('duplicate second step rolls back the whole release',async t=>{
 
 test('Guardian asks for test acceptance and launch once per decision and clears resolved notices',async t=>{
   const f=setup(t),convo=require('../guardian/convo');
-  const draft=draftBuild(f);
+  const draft=solo(f,'@default',1);
   const started=await builds.trial(f.s,{...draft,index:0,confirm:true});
   watch.check(f.s);
   assert.equal(convo.unread(),0);
@@ -956,16 +956,25 @@ test('Guardian asks for test acceptance and launch once per decision and clears 
   assert.match(message.text,/验收标准吗/);
   assert.equal(message.replies[0].nav.state.loopBuild,draft.id);
   assert.doesNotMatch(JSON.stringify(message),/secret-test-data|Find sources|sample article/);
-  const accepted=builds.accept(f.s,finished);
-  watch.check(f.s);
-  assert.equal(convo.unread(),0);
-  const release=await checkedStep(f,accepted,1);
-  watch.check(f.s);
+  const release=builds.accept(f.s,finished);
+  assert.equal(release.phase,'release');
+  watch.check(f.s);watch.check(f.s);
+  assert.equal(convo.unread(),1);
+  assert.equal(convo.list().at(-1).replies[0].nav.state.loopBuild,draft.id);
   assert.match(convo.list().at(-1).text,/投产吗/);
   assert.equal(scenes.board(f.db).scenes.length,0);
   await builds.publish(f.s,{...release,confirm:true});
   watch.check(f.s);
   assert.equal(convo.unread(),0);
+});
+
+test('a saved legacy joint plan is preserved without asking to launch every Loop at once',async t=>{
+  const f=setup(t),b=draftBuild(f);
+  const ready=await checkedStep(f,await checkedStep(f,b,0),1);
+  watch.check(f.s);
+  assert.equal(require('../guardian/convo').unread(),0);
+  assert.equal(builds.list(f.db).find(item=>item.id===ready.id).total,2);
+  assert.equal(f.s.list().length,0);
 });
 
 test('factory conversation uses one bounded log of current scenes and preserves human receipts',async t=>{
@@ -1134,4 +1143,85 @@ test('independent build isolates samples and publishes independent triggers plus
   f.s.finish(run.id,'completed','New sources','');await f.s.tick();
   assert.equal(f.calls.length,4);
   assert.equal(scenes.board(f.db).scenes[0].loops.find(l=>l.name==='Release').pendingCount,0);
+});
+
+function solo(f,groupId,n,trigger={kind:'manual'}) {
+  f.s.buildTargets=async()=>({agents:[{id:'codex'}],routes:[]});
+  return builds.save(f.s,{requestId:String(n).repeat(32),phase:'debug',plan:{single:true,groupId,trigger,
+    sample:'isolated example '+n,steps:[{name:'News '+n,prompt:'Complete delivery '+n,target:'codex',objective:contract}]}});
+}
+const productInput={requestId:'e'.repeat(32),name:'Wink Pings',goal:'Trusted news'};
+test('a product vision can exist before its first Loop and survive retirement of the last one',async t=>{
+  const f=setup(t);
+  const {id}=scenes.product(f.s,productInput);
+  assert.deepEqual(scenes.product(f.s,productInput),{id});
+  assert.throws(()=>scenes.product(f.s,{...productInput,name:'Not this project'}));
+  const board=()=>scenes.board(f.db);
+  assert.equal(board().scenes.length,1);
+  assert.equal(board().scenes[0].loops.length,0);
+  assert.equal(board().scenes[0].accounting.tokens,0);
+  assert.equal(scenes.workLog(f.db,{id,version:1}).items[0].summary,productInput.goal);
+  const a=f.create();
+  scenes.join(f.s,{id,version:1,loopId:a.id});
+  assert.equal(board().scenes[0].loops[0].id,a.id);
+  f.s.archive(a.id,true);
+  assert.equal(board().scenes[0].loops.length,0);
+  f.s.remove(a.id);
+  assert.equal(board().scenes[0].goal,productInput.goal);
+  assert.equal(f.calls.length,0);
+});
+test('single drafts publish independently, with no new groups, shared trials, or rescheduling',async t=>{
+  const f=setup(t),{id}=scenes.product(f.s,productInput);
+  let a=solo(f,id,1,{kind:'daily',time:'08:00'}), b=solo(f,id,2,{kind:'event'});
+  assert.equal(builds.list(f.db).length,2);
+  assert.throws(()=>builds.save(f.s,{...a,phase:'debug',plan:{...a.plan,steps:[...a.plan.steps,...b.plan.steps]}}),/一条 Loop/);
+  assert.throws(()=>builds.save(f.s,{...a,phase:'debug',plan:{...a.plan,single:false}}));
+  assert.throws(()=>solo(f,'missing',3));
+  a=await checkedStep(f,a,0);
+  const live=await builds.publish(f.s,{...a,confirm:true});
+  assert.equal(live.id,id);
+  assert.deepEqual(await builds.publish(f.s,{...a,confirm:true}),live);
+  const before=f.s.row(live.loopId);
+  assert.equal(builds.list(f.db)[0].id,b.id);
+  assert.equal(builds.list(f.db)[0].tested,0);
+  assert.equal(f.s.list().length,1);
+  b=await checkedStep(f,b,0);
+  assert.match(f.calls[1].prompt,/isolated example 2/);
+  assert.doesNotMatch(f.calls[1].prompt,/test output 0/);
+  scenes.edit(f.s,{id,version:1,name:'Wink',goal:'Better news'});
+  const second=await builds.publish(f.s,{...b,confirm:true});
+  assert.equal(second.id,id);
+  assert.notEqual(second.loopId,live.loopId);
+  assert.equal(f.s.get(second.loopId).trigger.kind,'event');
+  assert.deepEqual(f.s.row(live.loopId),before);
+  const groups=scenes.board(f.db).scenes;
+  assert.equal(groups.length,1);
+  assert.equal(groups[0].loops.length,2);
+  assert.equal(groups[0].goal,'Better news');
+});
+test('one draft can select an existing source without executing it, then await actual human approval',async t=>{
+  const f=setup(t),{id}=scenes.product(f.s,productInput);
+  const upstream=f.create({enabled:true});
+  const b=await checkedStep(f,solo(f,id,1,{kind:'loopApproved',loopId:upstream.id}),0);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.s.get(upstream.id).lastRun,null);
+  assert.match(f.calls[0].prompt,/isolated example 1/);
+  const live=await builds.publish(f.s,{...b,confirm:true});
+  assert.equal(f.s.get(live.loopId).trigger.loopId,upstream.id);
+  const run=await f.s.run(upstream.id);await drain();
+  f.s.finish(run.id,'completed','source','');
+  await f.s.tick();
+  assert.equal(f.calls.length,2);
+  const group=scenes.board(f.db).scenes.find(g=>g.id===id);
+  assert.equal(group.loops[0].pendingCount,1);
+});
+test('discarding a draft leaves the other intact, including in the virtual default group',async t=>{
+  const f=setup(t);
+  const a=solo(f,'@default',1),b=solo(f,'@default',2);
+  builds.discard(f.s,a);
+  const published=await builds.publish(f.s,{...await checkedStep(f,b,0),confirm:true});
+  assert.equal(published.id,'@default');
+  assert.equal(f.s.list().length,1);
+  assert.equal(scenes.board(f.db).scenes[0].loops[0].name,'News 2');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM loop_scene_goals').get().n,0);
 });

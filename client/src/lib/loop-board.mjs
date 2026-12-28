@@ -122,14 +122,6 @@ export function workOrder(loops) {
   return order;
 }
 
-// Only split an explicit handoff in a single instruction. Never infer approval,
-// a recipient, an executor or a permission from prose.
-export function reviewedSteps(text) {
-  const parts=text.split(/[,，。;；]\s*(?:等我|经我|由我|我|人工|编辑)(?:确认|审核|批准)(?:通过)?后(?:再)?\s*|[,;.]\s*after my approval[, ]+/i);
-  if (parts.length!==2 || !parts.every(part=>part.trim()) || text.includes('\n')) return null;
-  return {before:parts[0].trim(), after:parts[1].trim()};
-}
-
 // Same agent on one device can run several tasks, even across different loops.
 // Keep task rows for drill-down, count unique device-qualified executor IDs.
 export function workforce(activity,loops) {
@@ -183,17 +175,14 @@ export function productionCounts(loops) {
   }),{completed:0,failed:0,queued:0,pending:0});
 }
 
-// Only an explicit human gate suggests two deliveries. Arrows can name internal operations.
-// An unstructured requirement stays intact until the owner edits the plan.
-export function buildSeed(text) {
-  const base=draftFor(text,null,{agents:[]});
-  const reviewed=reviewedSteps(text);
-  const parts=reviewed?[reviewed.before,reviewed.after]:[text];
-  return {requestId:base.requestId,phase:'goal',trials:[],plan:{
-    independent:true,name:base.sceneName,goal:base.sceneGoal,problem:'',criteria:'',sample:'',trigger:base.trigger,
-    steps:parts.map((prompt,i)=>({name:prompt.split('\n')[0].slice(0,50),prompt,target:'',
-      linked:!!reviewed && i===1,trigger:i?{kind:'manual'}:base.trigger,objective:{business:'',technical:''},
-      approval:!!reviewed && i===1,collaboration:''})),
+// One requirement is one draft. Punctuation and human review instructions
+// never create additional production definitions or implicit dependencies.
+export function buildSeed(text='',scene=null,kind) {
+  const base=draftFor(text,scene,{agents:[]});
+  return {requestId:base.requestId,phase:'split',trials:[],plan:{
+    single:true,independent:true,groupId:base.sceneId,name:base.name,goal:'',sample:'',
+    trigger:kind==='event'?{kind:'event'}:base.trigger,
+    steps:[{name:base.name,prompt:text,target:'',objective:{business:'',technical:''},collaboration:''}],
   }};
 }
 
