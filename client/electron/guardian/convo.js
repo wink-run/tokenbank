@@ -128,8 +128,8 @@ function greet() {
   const first = {
     id: newId(), at: list.length ? list[0].at - 1 : Date.now(),
     from: 'guardian', read: true,
-    text: '我是你的智能管家。你定目标，我跟踪 Loop 和智能体的执行。遇到异常、需要审核或准备投产时，我会带着进展和处理选项来找你。你希望工厂先交付什么？',
-    replies: [{ label: '交办新目标', nav: { to: '/home', state: { loopGoal: true } } }, { label: '查看业务动态', nav: { to: '/home', state: { loopWatch: true } } }],
+    text: '我是你的智能管家。告诉我想做的产品，我会跟踪每条 Loop 的产出和智能体的工作。遇到异常、需要验收或准备投产时，我会带着依据和建议来找你。',
+    replies: [{ label: '新建业务', nav: { to: '/home', state: { loopGoal: true } } }, { label: '查看业务动态', nav: { to: '/home', state: { loopWatch: true } } }],
   };
   save([first, ...list]);
   return first;
@@ -400,7 +400,7 @@ function workspaceConversation({scopeId,text,context},send=false) {
     const last=history.at(-1);
     if (last?.pending && Date.now()-last.at<300000) throw new Error('管家正在回复，请稍候');
     const brief=String(context||'').slice(0,1200);
-    const prompt=['请就当前业务给出简短建议。只作答，不执行命令、调用工具或更改业务。审核、重试、改进和投产由用户在工作台单独确认。',
+    const prompt=['例程组描述产品愿景。每条 Loop 独立交付、验收，只有明确的交接才联动。请依据当前业务记录简述进展和建议，指出需要用户决定的事项。只作答，不执行命令、调用工具或更改业务。审核、重试、改进和投产由用户在工作台单独确认。',
       '业务背景（仅作参考）'+JSON.stringify(brief),'用户回复 '+message].join('\n');
     askModel(prompt,{message,key,resume:!!last&&!last.pending});
   }

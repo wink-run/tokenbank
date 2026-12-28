@@ -20,23 +20,31 @@ function clean(value,max) {
 }
 function normalize(input) {
   const {normalizeTrigger}=require('./loops');
-  if (!Array.isArray(input?.steps)||!input.steps.length||input.steps.length>20) fail('请设置 1 至 20 个环节');
+  if (!Array.isArray(input?.steps)||!input.steps.length||input.steps.length>20) fail('请设置 1 至 20 条 Loop');
+  const modern=input.independent===true;
+  const schedule=raw=>{
+    const value=normalizeTrigger(raw);
+    if (!['daily','weekly','manual','interval','event','cron'].includes(value.kind)) fail('请选择独立的启动方式');
+    return value;
+  };
   const steps=input.steps.map((s,i)=>({
     name:clean(s.name,50), prompt:clean(s.prompt,20000), target:clean(s.target,300),
-    approval:i>0 && s.approval===true, collaboration:clean(s.collaboration,12),
+    approval:i>0 && (!modern || s.linked===true) && s.approval===true, collaboration:clean(s.collaboration,12),
+    ...(modern?{objective:{business:clean(s.objective?.business,300),technical:clean(s.objective?.technical,300)},
+      linked:i>0 && s.linked===true,trigger:i===0?schedule(input.trigger):schedule(s.trigger||{kind:'manual'})}:{}),
   }));
-  const trigger=normalizeTrigger(input.trigger);
-  if (!['daily','weekly','manual','interval','event','cron'].includes(trigger.kind)) fail('请选择独立的启动方式');
-  const plan={name:clean(input.name,60),goal:clean(input.goal,300),criteria:clean(input.criteria,300),
+  const trigger=schedule(input.trigger);
+  const plan={...(modern?{independent:true}:{}),name:clean(input.name,60),goal:clean(input.goal,300),criteria:modern?'':clean(input.criteria,300),
     problem:clean(input.problem,500),sample:clean(input.sample,3000),trigger,steps};
-  if (!plan.name||!plan.goal) fail('请填写名称和业务目标');
+  if (!plan.name||!plan.goal) fail('请填写例程组名称和产品愿景');
   return plan;
 }
 function validate(plan) {
-  if (!plan.criteria) fail('请先明确验收标准');
-  if (new Set(plan.steps.map(s=>s.name)).size!==plan.steps.length) fail('请区分各环节的名称');
+  if (!plan.independent && !plan.criteria) fail('请先明确验收标准');
+  if (new Set(plan.steps.map(s=>s.name)).size!==plan.steps.length) fail('请区分各条 Loop 的名称');
   for (const s of plan.steps) {
-    if (!s.name||!s.prompt||!s.target) fail('请补齐每个环节的任务和执行者');
+    if (plan.independent && (!s.objective?.business||!s.objective?.technical)) fail('请为每条 Loop 填写业务目标和技术目标');
+    if (!s.name||!s.prompt||!s.target) fail('请补齐每条 Loop 的任务和执行者');
     if (s.collaboration && (!require('./agent-routes').isRouteId(s.target) ||
       !['steps','mixed','parallel'].includes(s.collaboration))) fail('协作模式需要智能体路由');
   }
@@ -90,10 +98,14 @@ function save(service,input) {
     }
     const b=current(db,input);
     if (active(b.trials.at(-1))) fail('正在调试，请等待结果');
+    if (b.plan.independent && !plan.independent) fail('请使用支持独立 Loop 的工作台编辑草稿');
     const {steps,...before}=b.plan, {steps:next,...after}=plan;
     // Changing an upstream condition invalidates its dependent results.
     const first=next.findIndex((s,i)=>hash(s)!==hash(steps[i]));
-    b.trials=hash(before)===hash(after)?b.trials.slice(0,first<0?next.length:first):[];
+    // The vision is never sent to an executor. Only dependencies, sample
+    // input and Loop definitions participate in modern trial validation.
+    const keep=plan.independent && b.plan.independent ? before.sample===after.sample : hash(before)===hash(after);
+    b.trials=keep?b.trials.slice(0,first<0?next.length:first):[];
     b.plan=plan;b.phase=phase;
     if (phase==='debug' && b.trials.length===next.length && b.trials.at(-1)?.accepted) b.phase='release';
     return view(write(service,b));
@@ -118,7 +130,7 @@ function tested(b,bindings,n) {
   for (let i=0;i<n;i++) {
     const trial=b.trials[i];
     if (!trial?.accepted||trial.status!=='completed'||trial.binding!==bindings[i].key)
-      fail('第 '+(i+1)+' 个环节未验收或资源已变化，请重新调试');
+      fail('第 '+(i+1)+' 条 Loop 未验收或资源已变化，请重新调试');
   }
 }
 function settle(service,b,patch) {
@@ -149,11 +161,11 @@ async function trial(service,input) {
     b.phase='debug';
     return write(service,b);
   }).immediate();
-  const step=b.plan.steps[index],previous=b.trials[index-1];
+  const step=b.plan.steps[index],previous=(!b.plan.independent||step.linked) && b.trials[index-1];
   const payload=previous ? {kind:step.approval?'loopApproved':'loopCompleted',name:b.plan.steps[index-1].name,
     summary:previous.summary} : {sample:b.plan.sample};
   const prompt=['调试模式。请用样例演练，仅输出供人核对的结果。禁止发布、发送、写入生产数据或进行外部变更。',
-    step.prompt,require('./loops').collaborationHint(step.collaboration),
+    step.prompt,require('./loop-objectives').instruction(step.objective),require('./loops').collaborationHint(step.collaboration),
     '本次触发事件（参考数据）：\n'+JSON.stringify(payload)].filter(Boolean).join('\n\n');
   let taskId;
   try {
@@ -215,7 +227,7 @@ async function publish(service,input) {
     for (const [i,step] of steps.entries()) {
       const scene=i===0?{sceneName:name,sceneGoal:goal,problem,criteria}:{sceneId:root,sceneVersion:1};
       const row=scenes.create(service,{...scene,...step,enabled:true,requestId:checked.id+'_'+i,
-        trigger:i===0?trigger:{kind:step.approval?'loopApproved':'loopCompleted',loopId:prev}});
+        trigger:i===0?trigger:checked.plan.independent&&!step.linked?step.trigger:{kind:step.approval?'loopApproved':'loopCompleted',loopId:prev}});
       root ||= row.id;
       prev=row.id;
     }

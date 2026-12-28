@@ -46,10 +46,8 @@ function inspect(service,groups) {
       findings.push({kind,id:row.id,ref:row.pendingRun,affected:affected()});
     }
   }
-  for (const group of groups) {
-    if (!group.goal || group.review.confirmed || group.loops.some(l=>l.pendingCount)) continue;
-    const ready=group.loops.find(l=>l.lastRun?.forGoal && l.lastRun.status==='completed');
-    if (ready) findings.push({kind:'review',id:ready.id,ref:group.version,affected:[]});
+  for (const row of rows) {
+    if (row.objective?.ready) findings.push({kind:'review',id:row.id,ref:row.objective.version+'-'+row.objective.revision,affected:[]});
   }
   return findings.sort((a,b)=>priority.indexOf(a.kind)-priority.indexOf(b.kind));
 }
@@ -63,7 +61,7 @@ const advice={
   approval:'的上游交付已就绪。要放行还是退回修改？',
   resume:'重试完成。现在恢复后续调度吗？',
   upstream:'已暂停。要恢复下游供给吗？',
-  review:'有新成果。达到验收标准了吗？',
+  review:'已交付。业务和技术目标都达标了吗？',
   testReady:'已返回试跑结果。这个环节符合验收标准吗？',
   testFailed:'调试失败。要修改要求还是重新试跑？',
   launch:'的调试结果均已验收。按当前安排投产吗？',

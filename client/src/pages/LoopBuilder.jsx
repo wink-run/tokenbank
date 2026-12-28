@@ -2,6 +2,7 @@ import React, {useEffect,useRef,useState} from 'react';
 import {loopApi} from '../api/loops';
 import {useDisplayPolling} from '../hooks/usePageActivity';
 import {buildQuestion} from '../lib/loop-board.mjs';
+import {ObjectiveFields} from './LoopObjectives';
 import {TriggerText} from './Loops';
 
 const phases=['goal','split','resources','assemble','debug','release'];
@@ -88,7 +89,12 @@ export default function LoopBuilder({seed,t,date,busy,setBusy,update,finish}) {
     return ()=>{ignore=true;clearTimeout(timer);};
   },[phase,plan?.trigger]);
   if (!state) return <p role="status">{error||t('loops.working')}</p>;
-  const {steps,trigger}=plan;
+  const {steps,trigger,independent}=plan;
+  function remove(i) {
+    const remaining=steps.filter((_,j)=>j!==i);
+    if (remaining[i] && independent) remaining[i]={...remaining[i],linked:false,approval:false};
+    patch({steps:remaining,...(!i && independent?{trigger:remaining[0].trigger}:{})});
+  }
   const index=phases.indexOf(phase);
   const accepted=trials.filter(v=>v.accepted).length;
   const patch=values=>setState({...state,plan:{...plan,...values}});
@@ -107,8 +113,8 @@ export default function LoopBuilder({seed,t,date,busy,setBusy,update,finish}) {
     finally {lock.current=false;setBusy(false);}
   }
   const save=(to,close=false)=>run('buildSave',{phase:to,plan,requestId:state.requestId},close);
-  const ready=phase==='goal'?plan.name.trim()&&plan.goal.trim()&&plan.criteria.trim():
-    phase==='split'?steps.every(s=>s.name.trim()&&s.prompt.trim()):
+  const ready=phase==='goal'?plan.name.trim()&&plan.goal.trim()&&(independent||plan.criteria.trim()):
+    phase==='split'?steps.every(s=>s.name.trim()&&s.prompt.trim()&&(!independent||(s.objective.business.trim()&&s.objective.technical.trim()))):
     phase==='resources'?steps.every(s=>[...(targets?.agents||[]),...(targets?.routes||[])].some(a=>a.id===s.target&&!a.offline)):
     preview&&!preview.error;
   const ask=question({phase:phase==='debug' && accepted===steps.length?'release':phase,total:steps.length,accepted,tested:trials.length,status:last?.status},t);
@@ -117,19 +123,24 @@ export default function LoopBuilder({seed,t,date,busy,setBusy,update,finish}) {
     <p className="text-teal-800 dark:text-teal-200 bg-teal-500/10 rounded-xl p-3 leading-5"><b>{t('board.guardian')} · </b>{ask}</p>
     {phase==='goal' && <>
       <label className="block">{t('build.name')}<input className={field} maxLength={60} value={plan.name} onChange={e=>patch({name:e.target.value})}/></label>
-      {['goal','criteria','problem'].map(k=><label className="block" key={k}>{t(k==='goal'?'build.objective':'board.'+k)}
+      {(independent?['goal','problem']:['goal','criteria','problem']).map(k=><label className="block" key={k}>{t(k==='goal'?'build.objective':'board.'+k)}
         <textarea className={field} rows={k==='problem'?1:2} value={plan[k]} maxLength={k==='problem'?500:300} placeholder={t('build.hint.'+k)} onChange={e=>patch({[k]:e.target.value})}/></label>)}
     </>}
     {phase==='split' && <>
       {steps.map((s,i)=><div key={i} className={card}>
         <div className="flex items-center gap-2"><b className="shrink-0">Loop {i+1}</b>
           <input className={field} aria-label={t('loops.name')} maxLength={50} value={s.name} onChange={e=>step(i,{name:e.target.value})}/>
-          {steps.length>1 && <button className={action+' shrink-0'} onClick={()=>patch({steps:steps.filter((_,j)=>j!==i)})}>{t('build.remove')}</button>}
+          {steps.length>1 && <button className={action+' shrink-0'} onClick={()=>remove(i)}>{t('build.remove')}</button>}
         </div>
         <textarea className={field} aria-label={t('build.task')} placeholder={t('build.task')} maxLength={20000} rows={2} value={s.prompt} onChange={e=>step(i,{prompt:e.target.value})}/>
-        {i>0 && <label className="flex gap-2 items-center"><input type="checkbox" checked={s.approval} onChange={e=>step(i,{approval:e.target.checked})}/>{t('build.gate')}</label>}
+        {independent && <ObjectiveFields value={s.objective} onChange={objective=>step(i,{objective})} t={t}/>}
+        {i>0 && independent && <label className="block">{t('objective.relation')}
+          <select className={field} value={s.linked?s.approval?'gate':'auto':'solo'} onChange={e=>step(i,{linked:e.target.value!=='solo',approval:e.target.value==='gate'})}>
+            {['solo','auto','gate'].map(key=><option key={key} value={key}>{t('objective.'+key,{name:steps[i-1].name||'Loop '+i})}</option>)}
+          </select></label>}
+        {i>0 && !independent && <label className="flex gap-2 items-center"><input type="checkbox" checked={s.approval} onChange={e=>step(i,{approval:e.target.checked})}/>{t('build.gate')}</label>}
       </div>)}
-      {steps.length<20 && <button className={action} onClick={()=>patch({steps:[...steps,{name:'',prompt:'',target:'',approval:false,collaboration:''}]})}>＋ {t('build.add')}</button>}
+      {steps.length<20 && <button className={action} onClick={()=>patch({steps:[...steps,{name:'',prompt:'',target:'',approval:false,collaboration:'',linked:false,trigger:{kind:'manual'},objective:{business:'',technical:''}}]})}>＋ {t('build.add')}</button>}
     </>}
     {phase==='resources' && <>
       <p className={muted}>{t('build.inherit')}</p>
@@ -154,10 +165,10 @@ export default function LoopBuilder({seed,t,date,busy,setBusy,update,finish}) {
       </>}
     </>}
     {index>=3 && <>
-      {phase==='assemble' && <Schedule value={trigger} set={trigger=>patch({trigger})} t={t}/>}
-      {phase==='release' && <p className="font-semibold break-words">{plan.name} · <TriggerText trigger={trigger} t={t}/></p>}
-      {phase!=='debug' && preview && <p className={muted}>{preview.error || [preview.timezone,preview.next?t('board.next')+' '+date(preview.next):t('loops.'+trigger.kind+'Ready')].join(' · ')}</p>}
-      <p className="break-words">{t('board.criteria')} · {plan.criteria}</p>
+      {!independent && phase==='assemble' && <Schedule value={trigger} set={trigger=>patch({trigger})} t={t}/>}
+      {!independent && phase==='release' && <p className="font-semibold break-words">{plan.name} · <TriggerText trigger={trigger} t={t}/></p>}
+      {!independent && phase!=='debug' && preview && <p className={muted}>{preview.error || [preview.timezone,preview.next?t('board.next')+' '+date(preview.next):t('loops.'+trigger.kind+'Ready')].join(' · ')}</p>}
+      {!independent && <p className="break-words">{t('board.criteria')} · {plan.criteria}</p>}
       {steps.map((s,i)=>{
         const trial=phase==='assemble'?null:trials[i];
         return <div key={i} className={card}>
@@ -165,7 +176,14 @@ export default function LoopBuilder({seed,t,date,busy,setBusy,update,finish}) {
             <strong>Loop {i+1} · {s.name}</strong>
             {trial && <span className="text-teal-700 dark:text-teal-300 shrink-0">{t(trial.accepted?'build.pass':'loops.'+trial.status)}</span>}
           </div>
-          <p className={muted}>{i>0 && t(s.approval?'build.human':'build.auto')+' · '}{s.target}{s.collaboration && ' · '+t('board.'+s.collaboration)}</p>
+          {independent && <>
+            <p className={muted}>{t('objective.business')} · {s.objective.business}</p>
+            <p className={muted}>{t('objective.technical')} · {s.objective.technical}</p>
+            {!s.linked && (phase==='assemble'?<Schedule value={i?s.trigger:trigger} set={v=>i?step(i,{trigger:v}):patch({trigger:v})} t={t}/>:
+              <p><TriggerText trigger={i?s.trigger:trigger} t={t}/></p>)}
+            {!i && phase!=='debug' && preview && <p className={muted}>{preview.error || [preview.timezone,preview.next&&date(preview.next)].filter(Boolean).join(' · ')}</p>}
+          </>}
+          <p className={muted}>{i>0 && (!independent||s.linked) && t(s.approval?'build.human':'build.auto')+' · '}{s.target}{s.collaboration && ' · '+t('board.'+s.collaboration)}</p>
           {trial?.summary && <p className="select-text whitespace-pre-wrap">{trial.summary}</p>}
           {trial?.issue && <p className="text-amber-700 dark:text-amber-300">{t(trial.issue==='empty'?'build.empty':'board.fix.'+trial.issue)}</p>}
           {phase==='debug' && i<=accepted && !running && choice==null && <div className="flex gap-4">
@@ -180,7 +198,7 @@ export default function LoopBuilder({seed,t,date,busy,setBusy,update,finish}) {
         </div>;
       })}
       {phase==='assemble' && <label className="block">{t('build.sample')}<textarea className={field} maxLength={3000} value={plan.sample} onChange={e=>patch({sample:e.target.value})}/></label>}
-      {phase==='release' && <p className={muted}>{t('build.scope')}</p>}
+      {!independent && phase==='release' && <p className={muted}>{t('build.scope')}</p>}
     </>}
     {error && <p role="alert" className="text-red-600 break-words">{error}</p>}
     <div className="flex items-center flex-wrap gap-x-4 gap-y-1 pt-1 border-t border-slate-200 dark:border-zinc-700">

@@ -70,7 +70,7 @@ export function partitionScenes(scenes, defaultName) {
     else groups.push(scene);
   }
   if (unassigned.length) groups.push({
-    id:DEFAULT_SCENE, name:defaultName, goal:'', version:0, loops:unassigned,
+    accounting:scenes.find(s=>s.id===DEFAULT_SCENE)?.accounting, id:DEFAULT_SCENE, name:defaultName, goal:'', version:0, loops:unassigned,
   });
   return {groups,unassigned};
 }
@@ -97,7 +97,7 @@ export function workspaceFocus(groups) {
   }
   const waiting=rows.find(l=>l.pendingCount);
   if (waiting) return {kind:'approval',row:waiting,count:rows.reduce((sum,l)=>sum+(l.pendingCount||0),0)};
-  const ready=groups.find(g=>g.goal && g.review && !g.review.confirmed && goalEvidence(g));
+  const ready=groups.find(g=>!g.loops.some(l=>'objective' in l) && g.goal && g.review && !g.review.confirmed && goalEvidence(g));
   if (ready) return {kind:'review',scene:ready};
   if (health.running) return {kind:'running',count:health.running};
   if (groups.every(g=>g.id===DEFAULT_SCENE)) return {kind:'organize',count:rows.length};
@@ -150,10 +150,10 @@ export function businessFeed(groups, inspection, scopeId='') {
   for (const finding of inspection || []) {
     const job=jobs.get(finding.id);
     if (!visible(job)) continue;
-    const row=finding.kind==='review' ? goalEvidence(job.group) : job.row;
+    const row=finding.kind==='review' && !('objective' in job.row) ? goalEvidence(job.group) : job.row;
     if (!row) continue;
     const gate=['approval','empty','stale','paused'].includes(finding.kind);
-    const target=finding.kind==='review'?'more':gate?'approval':'control';
+    const target=finding.kind==='review'&&!row.objective?'more':gate?'approval':'control';
     const affected=finding.affected.map(id=>jobs.get(id)?.row.name).filter(Boolean);
     items.push({kind:finding.kind,row,group:job.group,target,affected,alert:true});
     covered.add(row.id);
@@ -183,16 +183,16 @@ export function productionCounts(loops) {
   }),{completed:0,failed:0,queued:0,pending:0});
 }
 
-// Infer boundaries only from an explicit handoff or a sequence of arrows.
+// Only an explicit human gate suggests two deliveries. Arrows can name internal operations.
 // An unstructured requirement stays intact until the owner edits the plan.
 export function buildSeed(text) {
   const base=draftFor(text,null,{agents:[]});
   const reviewed=reviewedSteps(text);
-  let parts=reviewed?[reviewed.before,reviewed.after]:text.split(/\s*→\s*/);
-  if (parts.length>20 || parts.some(part=>!part.trim())) parts=[text];
+  const parts=reviewed?[reviewed.before,reviewed.after]:[text];
   return {requestId:base.requestId,phase:'goal',trials:[],plan:{
-    name:base.sceneName,goal:base.sceneGoal,problem:'',criteria:'',sample:'',trigger:base.trigger,
+    independent:true,name:base.sceneName,goal:base.sceneGoal,problem:'',criteria:'',sample:'',trigger:base.trigger,
     steps:parts.map((prompt,i)=>({name:prompt.split('\n')[0].slice(0,50),prompt,target:'',
+      linked:!!reviewed && i===1,trigger:i?{kind:'manual'}:base.trigger,objective:{business:'',technical:''},
       approval:!!reviewed && i===1,collaboration:''})),
   }};
 }

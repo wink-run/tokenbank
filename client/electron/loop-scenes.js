@@ -99,7 +99,7 @@ function workLog(db,{id,version,all=false}) {
     SELECT * FROM live WHERE @factory=1 OR scope=@id
   )
   SELECT coalesce(r.finished_at,r.created_at) AS at, 'run' AS kind,r.status,r.id,r.loop_id,l.name,
-    r.executor_ref AS executor,r.source_run AS source,r.retry_of,r.goal_version AS version,substr(r.summary,1,500) AS summary,l.scope AS sceneId
+    r.executor_ref AS executor,r.source_run AS source,r.retry_of,coalesce(r.objective_version,r.goal_version) AS version,substr(r.summary,1,500) AS summary,l.scope AS sceneId
     FROM members l JOIN loop_runs r ON r.loop_id=l.id AND r.history_epoch=l.history_epoch
   UNION ALL SELECT c.at,'control',c.action,NULL,l.id,l.name,NULL,NULL,NULL,NULL,NULL,l.scope
     FROM members l JOIN loop_controls c ON c.loop_id=l.id AND c.history_epoch=l.history_epoch
@@ -107,6 +107,11 @@ function workLog(db,{id,version,all=false}) {
     NULL,h.run_id,NULL,r.goal_version,NULL,l.scope FROM loop_handoffs h JOIN members l ON l.id=h.destination
     JOIN loop_runs r ON r.id=h.run_id JOIN loops src ON r.loop_id=src.id AND r.history_epoch=src.history_epoch
     WHERE h.decided_at IS NOT NULL
+  UNION ALL SELECT o.at,'objective','defined',NULL,l.id,l.name,NULL,NULL,NULL,o.version,NULL,l.scope
+    FROM loop_objectives o JOIN members l ON l.id=o.loop_id
+  UNION ALL SELECT v.at,'objective',CASE v.accepted WHEN 1 THEN 'accepted' ELSE 'recheck' END,
+    NULL,l.id,l.name,NULL,v.run_id,NULL,v.version,NULL,l.scope
+    FROM loop_verdicts v JOIN members l ON l.id=v.loop_id AND l.history_epoch=v.epoch
   UNION ALL SELECT reviewed_at,'goal',CASE confirmed WHEN 1 THEN 'confirmed' ELSE 'reopened' END,
     NULL,NULL,NULL,NULL,run_id,NULL,version,NULL,scene_id FROM loop_goal_reviews WHERE scene_id IN (SELECT scope FROM members)
   UNION ALL SELECT created_at,'plan','changed',NULL,NULL,name,NULL,NULL,NULL,version,goal,scene_id
@@ -120,7 +125,7 @@ function workLog(db,{id,version,all=false}) {
 function controlKey(row) {
   return createHash('sha256').update(JSON.stringify([row.id,row.updated_at,row.history_epoch,
     row.enabled,row.scene_id,row.version,row.run_id,row.status,row.waiting,row.stop_kind,
-    row.pendingRun,row.controlSeq,row.queued])).digest('hex');
+    row.pendingRun,row.objectiveVersion,row.controlSeq,row.queued])).digest('hex');
 }
 function verifyControl(db,id,key) {
   const row=boardRows(db,id)[0];
@@ -142,12 +147,16 @@ function boardRows(db,id) {
       (SELECT run_id FROM loop_handoffs WHERE destination=l.id AND state='pending' ORDER BY rowid LIMIT 1) AS pendingRun,
       (SELECT state FROM loop_handoffs WHERE destination=l.id AND decided_at IS NOT NULL ORDER BY decided_at DESC,rowid DESC LIMIT 1) AS decision,
       (SELECT max(decided_at) FROM loop_handoffs WHERE destination=l.id) AS decidedAt,
-      r.finished_at, r.retry_of, r.sent_feedback,
+      o.version objectiveVersion,o.business,o.technical,d.revision verdictRevision,d.accepted,d.run_id evidence,
+      r.objective_version AS runObjective,r.finished_at, r.retry_of, r.sent_feedback,
       r.source_run AS sourceRun,r.executor_ref,r.task_id,r.stop_kind,
       r.id AS run_id,r.goal_version,r.scene_id AS run_scene,r.status,r.created_at,r.waiting,r.error,substr(r.summary,1,160) AS summary,
       (SELECT count(*) FROM loop_inbox WHERE loop_id=l.id) AS queued
     FROM loops l
     LEFT JOIN loop_scene_members m ON m.loop_id=l.id
+    LEFT JOIN loop_objectives o ON o.loop_id=l.id AND o.version=(SELECT max(version) FROM loop_objectives WHERE loop_id=l.id)
+    LEFT JOIN loop_verdicts d ON d.loop_id=l.id AND d.version=o.version AND d.epoch=l.history_epoch
+      AND d.revision=(SELECT max(revision) FROM loop_verdicts WHERE loop_id=l.id AND version=o.version AND epoch=l.history_epoch)
     LEFT JOIN loop_scene_goals g ON g.scene_id=coalesce(m.scene_id,l.id)
       AND g.version=(SELECT max(version) FROM loop_scene_goals WHERE scene_id=coalesce(m.scene_id,l.id))
     LEFT JOIN loop_scene_briefs b ON b.scene_id=g.scene_id AND b.version=g.version
@@ -172,11 +181,13 @@ function readBoard(db,withActivity,now) {
   }
   const scenes = new Map();
   for (const row of rows) {
-    const { updated_at, history_epoch, controlSeq, scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, finished_at, retry_of, sourceRun, executor_ref, task_id, stop_kind, sent_feedback, problem, criteria, waiting, error, summary, ...loop } = row;
+    const { objectiveVersion,business,technical,verdictRevision,accepted,evidence,runObjective,updated_at, history_epoch, controlSeq, scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, finished_at, retry_of, sourceRun, executor_ref, task_id, stop_kind, sent_feedback, problem, criteria, waiting, error, summary, ...loop } = row;
     const id = version ? storedId : DEFAULT_SCENE;
     if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || '默认组', goal:goal || '', problem:problem || '', criteria:criteria || '', version:version || 0,
       review:{ revision:revision || 0, confirmed:!!confirmed, at:reviewed_at }, loops:[] });
     scenes.get(id).loops.push({
+      objective:objectiveVersion ? {version:objectiveVersion,business,technical,revision:verdictRevision||0,
+        accepted:!!accepted,evidence,ready:!accepted && runObjective===objectiveVersion && status==='completed' && !!summary?.trim()} : null,
       ...loop, ...(withActivity ? {controlKey:controlKey(row),day:totals.get(row.id) || {completed:0,failed:0}} : {}),
       enabled:!!loop.enabled, needs_attention:!!loop.needs_attention,
       trigger:JSON.parse(trigger_json), lastRun:status ? { id:run_id, status, created_at, finished_at, retry_of, sourceRun, executor:executor_ref, stopping:!!stop_kind, sentFeedback:!!sent_feedback, waiting, summary,
@@ -184,11 +195,15 @@ function readBoard(db,withActivity,now) {
     });
   }
   for (const scene of scenes.values()) {
+    const perLoop=scene.loops.some(l=>l.objective);
+    if (perLoop) scene.review=null;
     const sources=new Set(scene.loops.map(l=>l.trigger.loopId).filter(Boolean));
-    for (const loop of scene.loops) if (sources.has(loop.id) && loop.lastRun) loop.lastRun.forGoal=false;
+    for (const loop of scene.loops) if ((perLoop || sources.has(loop.id)) && loop.lastRun) loop.lastRun.forGoal=false;
   }
-  const snapshot={ scenes:[...scenes.values()], handoffs:true };
+  const snapshot={ loopObjectives:true, scenes:[...scenes.values()], handoffs:true };
   if (withActivity) {
+    try { require('./loop-accounting').summarize(db,snapshot.scenes,now); }
+    catch { for (const scene of snapshot.scenes) scene.accounting=null; }
     try { snapshot.activity=require('./loop-activity').activity(db,rows,now); }
     catch { snapshot.activity=null; } // An unavailable ledger must not show a false zero or break controls.
   }
@@ -272,6 +287,7 @@ function create(service, input) {
     if (duplicate) fail('已有同名或相同任务的例程，请复用或修改方案');
     const result = service.saveLocked({ name, prompt, target:input.target, trigger:input.trigger,
       working_dir:input.working_dir, collaboration:input.collaboration, enabled:input.enabled === true });
+    if (input.objective) require('./loop-objectives').save(service,{...input.objective,id:result.id,version:0});
     if (scene) attach(service,scene,result.id);
     else if (!unassigned) writeGoal(service,result.id,0,field(input.sceneName || name,60),field(input.sceneGoal || name,300),input);
     if (input.afterReview) {
@@ -281,6 +297,7 @@ function create(service, input) {
         name:field(after.name,50),prompt:field(after.prompt,20000),target:field(after.target,300),
         trigger:{kind:'loopApproved',loopId:result.id},enabled:input.enabled===true,
       });
+      if (after.objective) require('./loop-objectives').save(service,{...after.objective,id:next.id,version:0});
       attach(service,{id:result.id,version:1},next.id);
     }
     db.prepare('INSERT INTO loop_scene_requests(request_id,fingerprint,loop_id) VALUES(?,?,?)')
@@ -315,6 +332,10 @@ function review(service, {id, version, revision, runId, confirmed}) {
   const {db} = service;
   return db.transaction(() => {
     const goal = current(db,id,version);
+    // Older clients can review legacy scopes only, never a new product vision.
+    if (db.prepare(`SELECT 1 FROM loop_objectives o JOIN loops l ON l.id=o.loop_id
+      LEFT JOIN loop_scene_members m ON m.loop_id=l.id
+      WHERE coalesce(m.scene_id,l.id)=? AND l.archived=0 LIMIT 1`).get(id)) fail('请分别验收每条 Loop');
     const prev = db.prepare(`SELECT * FROM loop_goal_reviews WHERE scene_id=? AND version=?
       ORDER BY revision DESC LIMIT 1`).get(id,version);
     if (!goal.goal || typeof confirmed!=='boolean' || revision!==(prev?.revision || 0)

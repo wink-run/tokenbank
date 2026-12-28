@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
 import { useDisplayPolling } from '../hooks/usePageActivity';
 import { useMeshDevices } from '../api/meshDevices';
+import {ObjectiveFields} from './LoopObjectives';
 import { DEFAULT_SCENE, reviewedSteps } from '../lib/loop-board.mjs';
 import { loopApi } from '../api/loops';
 import { getGateway } from '../api/adapter';
@@ -79,7 +80,7 @@ export function LoopForm({ rows, initial, targets, busy, error, onSave, onClose,
   const [value, setValue] = useState(() => ({ ...blank, ...initial, trigger: { ...blank.trigger, ...initial?.trigger } }));
   const {kind,agentId,loopId} = value.trigger;
   const newGoal = workspace && !value.sceneId;
-  const [separateTask,setSeparateTask] = useState(() => (initial?.prompt?.length || 0) > 300);
+  const [separateTask,setSeparateTask] = useState(() => !!initial?.loopObjectives || (initial?.prompt?.length || 0) > 300);
   const [steps] = useState(()=>initial?.canPlan && newGoal ? reviewedSteps(value.prompt) : null);
   const [checkpoint,setCheckpoint] = useState(!!steps);
   const [after,setAfter] = useState(()=>({name:steps?.after.slice(0,50) || '',prompt:steps?.after || '',target:''}));
@@ -162,20 +163,25 @@ export function LoopForm({ rows, initial, targets, busy, error, onSave, onClose,
             <details className="text-sm">
               <summary className="cursor-pointer text-blue-600">{t('board.brief')}</summary>
               <label className="block my-2">{t('board.problem')}<textarea className={field} maxLength={500} value={value.problem || ''} onChange={e=>set('problem',e.target.value)} /></label>
-              <label className="block">{t('board.criteria')}<textarea className={field} maxLength={300} value={value.criteria || ''} onChange={e=>set('criteria',e.target.value)} /></label>
               <p className="text-xs text-zinc-500">{t('board.scopeHint')}</p>
             </details>
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={checkpoint} onChange={e=>setCheckpoint(e.target.checked)}/>{t('board.checkpoint')}
             </label>
           </>}
-          {!gated && <label className="flex items-center gap-2 text-sm">
+          {!gated && !initial.loopObjectives && <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={separateTask} onChange={e=>setSeparateTask(e.target.checked)}/>
             {t('board.separateTask')}
           </label>}
         </>}
         {!newGoal && <p className="text-xs text-zinc-500">{t('board.review')}</p>}
       </section>}
+      {workspace && initial.loopObjectives && <>
+        <p className="text-sm font-medium">{gated?draft.slice(0,50):t('objective.title')}</p>
+        <ObjectiveFields t={t} value={value.objective} onChange={v=>set('objective',v)}/>
+        {gated && <><p className="text-sm font-medium">{after.name||'Loop 2'}</p>
+          <ObjectiveFields t={t} value={after.objective} onChange={v=>setAfter({...after,objective:v})}/></>}
+      </>}
       {workspace && !entries.length && <p role="alert" className="text-amber-700 text-sm">{t('board.noTargets')}</p>}
       <label className="block text-sm font-medium space-y-2"><span>{t('loops.who')}</span><select className={field} value={value.target} required onChange={e => setValue({...value,target:e.target.value,collaboration:''})}>
         <option value="">{t('loops.chooseAgent')}</option>

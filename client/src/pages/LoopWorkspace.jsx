@@ -2,9 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { loopApi } from '../api/loops';
+import {Accounting,ObjectivePanel} from './LoopObjectives';
 import LoopBuilder, {PhaseBar,question} from './LoopBuilder';
 import { useDisplayPolling, usePageActive } from '../hooks/usePageActivity';
-import { DEFAULT_SCENE, draftFor, sceneHealth, partitionScenes, assignments, buildSeed, buildQuestion, operationsBrief, workspaceFocus, workOrder, goalEvidence, workforce, businessFeed, productionCounts } from '../lib/loop-board.mjs';
+import { DEFAULT_SCENE, draftFor, sceneHealth, partitionScenes, assignments, buildSeed, buildQuestion, operationsBrief, workspaceFocus, workOrder, workforce, businessFeed, productionCounts } from '../lib/loop-board.mjs';
 import WorkHome from '../mobile/WorkHome';
 import { isNativeApp } from '../platform/native';
 import { useLang } from '../store/lang';
@@ -22,11 +23,11 @@ function FactorySummary({scenes,t}) {
     try { setData(await loopApi('factoryResources')); }
     catch { setData({}); }
   },120000);
-  const goals = scenes.filter(s=>s.goal);
+  const goals = scenes.flatMap(s=>s.loops);
   const metric = n => !data ? '…' : n==null ? t('board.unknown') : n.toLocaleString();
   const items = [
     ['loopCount',scenes.reduce((n,s)=>n+s.loops.length,0)],
-    ['goals',goals.length ? goals.filter(s=>s.review?.confirmed).length+' / '+goals.length : t('board.noGoals')],
+    ['goals',goals.length ? goals.filter(s=>s.objective?.accepted).length+' / '+goals.length : t('board.noGoals')],
     ['agents',metric(data?.agents)],['usage',metric(data?.tokens)],
   ];
   return <dl className="grid grid-cols-2 gap-4 py-2">
@@ -37,41 +38,19 @@ function FactorySummary({scenes,t}) {
   </dl>;
 }
 
-function GoalReview({scene,edit,busy,t}) {
-  const [error,setError] = useState('');
-  const confirmed = scene.review.confirmed;
-  const evidence = goalEvidence(scene);
-  async function submit() {
-    setError('');
-    try {
-      await edit('sceneReview',{id:scene.id,version:scene.version,revision:scene.review.revision,
-        runId:evidence?.lastRun.id,confirmed:!confirmed});
-    } catch(e) { setError(e.message); }
-  }
-  return <div className="mt-3 text-sm">
-    <span>{t(confirmed?'board.met':'board.pending')}</span>
-    {(confirmed || evidence) && <button disabled={busy} className={action} onClick={submit}>{t(confirmed?'board.undo':'board.confirm')}</button>}
-    {!confirmed && <p className={subtle+' break-words'}>{evidence
-      ? t('board.basis',{name:evidence.name})+' · '+(evidence.lastRun.summary || evidence.lastRun.id)
-      : t('board.wait')}</p>}
-    {error && <p role="alert" className="text-red-600">{error}</p>}
-  </div>;
-}
-
 function SceneEditor({ scene, candidates, onSubmit, onClose, busy, error, t }) {
   const [name,setName] = useState(scene.name);
   const [goal,setGoal] = useState(scene.goal);
   const [problem,setProblem] = useState(scene.problem || '');
-  const [criteria,setCriteria] = useState(scene.criteria || '');
+
   const [loopId,setLoopId] = useState('');
   const ref = {id:scene.id, version:scene.version};
   return <div className="mt-3 border-t border-zinc-200 dark:border-zinc-700 pt-3 space-y-3 text-sm">
-    <form className="space-y-2" onSubmit={e=>{ e.preventDefault(); onSubmit('sceneEdit',{...ref,name,goal,problem:problem.trim(),criteria:criteria.trim()}); }}>
+    <form className="space-y-2" onSubmit={e=>{ e.preventDefault(); onSubmit('sceneEdit',{...ref,name,goal,problem:problem.trim()}); }}>
       <label className="block">{t('board.name')}<input className={field} value={name} maxLength={60} required onChange={e=>setName(e.target.value)} /></label>
       <label className="block">{t('board.goal')}<textarea className={field} value={goal} maxLength={300} required onChange={e=>setGoal(e.target.value)} /></label>
       {scene.criteria!=null && <>
         <label className="block">{t('board.problem')}<textarea className={field} value={problem} maxLength={500} onChange={e=>setProblem(e.target.value)}/></label>
-        <label className="block">{t('board.criteria')}<textarea className={field} value={criteria} maxLength={300} onChange={e=>setCriteria(e.target.value)}/></label>
         <p className={subtle}>{t('board.scopeHint')}</p>
       </>}
       <button className={primary} disabled={busy || !name.trim() || !goal.trim()}>{t('loops.save')}</button>
@@ -83,7 +62,7 @@ function SceneEditor({ scene, candidates, onSubmit, onClose, busy, error, t }) {
         {candidates.map(row=><option key={row.id} value={row.id}>{row.name} · {row.target} · {row.id.slice(-6)}</option>)}
       </select></label>
       <p className={subtle}>{t('board.linkHint')}</p>
-      <button className={action} disabled={busy || !loopId || name!==scene.name || goal!==scene.goal || problem!==(scene.problem||'') || criteria!==(scene.criteria||'')}>{t('board.link')}</button>
+      <button className={action} disabled={busy || !loopId || name!==scene.name || goal!==scene.goal || problem!==(scene.problem||'')}>{t('board.link')}</button>
     </form>}
     <details className="pt-2">
       <summary className="cursor-pointer">{t('board.retire')}</summary>
@@ -260,6 +239,8 @@ function LoopLine({row,rows,t,date,edit,busy,openLoop,schedule=false,show}) {
     </button>
     <div className="flex items-center flex-wrap gap-3">
       {!!row.pendingCount && <button className={action} onClick={()=>show('approval',row)}>{t('board.waitingCount',{n:row.pendingCount})}</button>}
+      {!schedule && 'objective' in row && <button className={link+' !text-blue-600'} onClick={()=>show('control',row)}>
+        {t(!row.objective?'objective.add':row.objective.accepted?'objective.pass':row.objective.ready?'board.inspectGoal':'objective.title')} ›</button>}
       {failed && !schedule && <button className={action} onClick={()=>show('control',row)}>{t('board.resolve')}</button>}
       {failed && !schedule && <button className={link+' !text-blue-600'} disabled={busy} onClick={()=>act(true)}>{t('board.retry')}</button>}
       {row.trigger.kind!=='manual' && <button className={link} disabled={busy||running} onClick={()=>act(false)}>{t(row.enabled?'board.pause':'board.resume')}</button>}
@@ -317,13 +298,14 @@ function Update({item,t,date,show,openLoop,compact=false}) {
   const message=report(item,t,date);
   const evidence=compact && kind==='approval' && upstreamSummary(group,row);
   const impact=affected?.length?t(affected.length===1?'board.impactOne':'board.impact',{name:affected[0],n:affected.length}):'';
-  const label=target==='approval'?'checkNow':target==='more'?'inspectGoal':kind==='failure'?'resolve':'control';
+  const label=kind==='review'||target==='more'?'inspectGoal':target==='approval'?'checkNow':kind==='failure'?'resolve':'control';
   const open=()=>target==='control' && !row.controlKey?openLoop(row.id):show(target,target==='more'?group:row);
   return <button type="button" className={'w-full flex gap-3 items-center text-left hover:bg-slate-500/5 '+(compact?'py-2 rounded-lg':'py-3')} onClick={open}>
     <span className={'shrink-0 '+dot+' '+(alert?'text-amber-500':'text-teal-600')}/>
     <span className="flex-1 min-w-0 text-[13px] leading-5 break-words">
       <span className={compact?'line-clamp-3':'block'}>
         {target!=='more' && <strong className="font-medium">{group.name} · </strong>}{message}
+        {kind==='review' && row.objective && <span className={muted+' block truncate'}>{row.objective.business}</span>}
         {evidence && <span className={muted+' block truncate'}>{evidence}</span>}
         {kind==='completed' && row.lastRun?.summary && <span> · {row.lastRun.summary.split('\n')[0]}</span>}
         {impact && <span className="text-amber-700 dark:text-amber-300"> · {impact}</span>}
@@ -366,7 +348,7 @@ function Intervention({row,group,activity,impact,edit,show,t,date,openLoop,busy,
       <span className={muted}>{t(row.enabled?'loops.enabled':'loops.paused')}</span>
       {row.next_run && row.enabled && <span className={muted}>{t('board.next')} · {date(row.next_run)}</span>}
     </div>
-    {group.goal && <p className={muted+' break-words'}>{group.goal}</p>}
+    {'objective' in row && <ObjectivePanel key={row.id} {...{row,edit,t,busy,offline}}/>}
     <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-800 space-y-1">
       <p className="flex flex-wrap items-center justify-between gap-1">
         <b className={run?.waiting || run?.status==='failed'?'text-amber-700 dark:text-amber-300':'font-medium'}>
@@ -519,6 +501,7 @@ function WorkTrace({scene,t,date,show,staff}) {
               {parent && row.trigger.kind==='loopApproved' && ' · '+t('board.afterHuman',{name:parent.name})}
               {run?' · '+date(run.finished_at || run.created_at):!parent && ' · '+t('loops.noRuns')}
             </span>
+            {row.objective && <span className={muted+' block truncate'}>{t(row.objective.accepted?'objective.pass':row.objective.ready?'objective.ready':'objective.business')} · {row.objective.business}</span>}
             {run?.status==='completed' && run.summary && <span className="block truncate text-sm mt-1">{run.summary.split('\n')[0]}</span>}
           </span>
         </button>
@@ -632,10 +615,14 @@ function SceneCard({pinned,activity,scene,index,t,date,show,select,hasLog,item,o
       </span>
       <Status loops={loops} t={t}/>
     </button>
-    {totals && <div className="flex flex-wrap gap-x-3 items-center text-xs text-slate-500 dark:text-zinc-400 mt-3 text-left py-1">
+    {scene.goal && <p className="mt-2 text-[13px] leading-5 text-slate-600 dark:text-zinc-300 line-clamp-2 break-words" title={scene.goal}>{scene.goal}</p>}
+    <button className="text-left mt-3 rounded-xl bg-slate-50 dark:bg-zinc-800 p-3" onClick={()=>show('more',scene)}>
+      <Accounting data={scene.accounting} t={t} loops={loops}/>
+    </button>
+    {totals && <div className="flex flex-wrap gap-x-3 items-center text-xs text-slate-500 dark:text-zinc-400 mt-1 text-left py-1">
       <button className="flex flex-wrap items-center gap-x-3 hover:underline" onClick={()=>show('log',scene)}>
-      <span>{t('board.day')}</span>
-      <span className="text-slate-700 dark:text-zinc-200">{t('board.finished',{n:totals.completed})}</span>
+
+      <span className="text-slate-700 dark:text-zinc-200">{t('board.day')} · {t('board.finished',{n:totals.completed})}</span>
       {!!totals.failed && <span className="text-amber-700 dark:text-amber-400">{t('board.faults',{n:totals.failed})}</span>}
       </button>
       {!!totals.queued && <button onClick={()=>show('inspection',scene)}>{t('loops.queued',{count:totals.queued})}</button>}
@@ -646,7 +633,6 @@ function SceneCard({pinned,activity,scene,index,t,date,show,select,hasLog,item,o
       <span className="truncate">· {scene.id===DEFAULT_SCENE?staff.agents.join(' · '):t('board.tasks',{n:staff.work.length})}</span><span className="ml-auto">›</span>
     </button>}
     {fallback ? <DefaultMembers {...{loops,date,show,t}}/> : <>
-    {scene.goal!==scene.name && <p className="mt-1 text-[13px] leading-5 text-slate-600 dark:text-zinc-300 line-clamp-2 break-words" title={scene.goal}>{scene.goal || t('board.noGoal')}</p>}
     <WorkTrace {...{scene,t,date,show,staff}}/>
     {next && loops.some(l=>l.lastRun) && <button className={muted+' text-left pt-2 mb-3 border-t border-zinc-200 dark:border-zinc-700 hover:underline truncate'} onClick={()=>show('schedule',scene)}>
       {t('board.next')} · {date(next.next_run)} · {next.name}
@@ -658,8 +644,6 @@ function SceneCard({pinned,activity,scene,index,t,date,show,select,hasLog,item,o
       {!offline && <ManagerNote scope={scene} {...{item,select,t}} text={item?report(item,t,date,true):
         t(enabled?'board.focus.onDemand':'board.focus.paused',{n:enabled})}/>}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2">
-        {scene.goal && (scene.review?.confirmed || goalEvidence(scene)) && <button className={link} onClick={()=>show('more',scene)}>
-          <Icon name="task"/>{t(scene.review?.confirmed?'board.met':'board.inspectGoal')}</button>}
         {hasLog && <button className={link} onClick={()=>show('log',scene)}><Icon name="results"/>{t('board.log')}</button>}
         <button className={link+' !text-blue-600 dark:!text-blue-400'} onClick={()=>show('more',scene)}>{t('board.more')}</button>
       </div>
@@ -678,8 +662,8 @@ function Members({scene,unassigned,edit,begin,busy,t,line,show,suggest}) {
         <p className="text-sm break-words whitespace-pre-wrap">{scene.id===DEFAULT_SCENE ? t('board.defaultHint') : scene.goal || t('board.noGoal')}</p>
         {!!scene.version && <span className={subtle}>{t('board.version',{n:scene.version})}</span>}
         {scene.problem && <p className={muted+' break-words mt-2'}>{t('board.problem')} · {scene.problem}</p>}
-        {scene.criteria && <p className={muted+' break-words mt-2'}>{t('board.criteria')} · {scene.criteria}</p>}
-        {scene.goal && scene.review && <GoalReview key={scene.version} {...{scene,edit,busy,t}}/>}
+        <div className="my-3"><Accounting data={scene.accounting} detail t={t}/></div>
+        {scene.criteria && <p className={muted+' break-words'}>{t('objective.legacy')} · {scene.criteria}</p>}
         <div className="flex flex-wrap items-center gap-x-4 py-2">
           {['runtime','api'].map(key=><button key={key} className={link} onClick={()=>show(key,scene)}>
             <Icon name={key}/>{t('board.'+key)}
@@ -731,7 +715,7 @@ function MessageHistory({scope,groups,t,date,show,revision}) {
       {t(expanded?'manager.less':'manager.earlier')} {expanded?'↑':'↓'}
     </button>}
     {(expanded?history:history.slice(0,3)).reverse().map(({item,group},i)=>{
-      const human=['control','decision','goal'].includes(item.kind);
+      const human=['control','decision','goal','objective'].includes(item.kind);
       const row=group.loops.find(r=>r.id===item.loop_id);
       const status=human?t('manager.reply.'+item.status,{name:item.name}):
         item.kind==='plan'?t('board.goal'):item.name+' · '+t('loops.'+item.status);
@@ -740,7 +724,7 @@ function MessageHistory({scope,groups,t,date,show,revision}) {
           <b className="font-medium">{t(human?'manager.human':'board.guardian')}</b>
           {!scope && <span className="truncate">{group.name}</span>}<time>{date(item.at)}</time>
         </div>
-        <button onClick={()=>item.kind==='run' && row?.lastRun?.id===item.id?show('control',row):show('log',group)}
+        <button onClick={()=>(item.kind==='objective'&&row)||(item.kind==='run' && row?.lastRun?.id===item.id)?show('control',row):show('log',group)}
           className={'text-left px-4 py-3 rounded-2xl break-words text-sm max-w-full '+(human?'bg-blue-600 text-white rounded-tr-sm':panel+' rounded-tl-sm')}>
           <span className="font-medium">{status}</span>
           {item.summary && <span className="block mt-1 leading-5 line-clamp-2 whitespace-pre-wrap">{item.summary}</span>}
@@ -873,6 +857,7 @@ function BusinessConversation({messages,groups,builds,updates,scopeId,setScopeId
       {scopeId && <button className={link} onClick={()=>setScopeId('')}>{t('board.unpin')}</button>}
     </div>
     {missing ? <p className={muted}>{t('board.changed')}</p> : <div className="flex flex-col gap-4">
+      {scope && <button className="text-left" onClick={()=>show('more',scope)}><Accounting data={scope.accounting} t={t}/></button>}
       {!draft && !!groups.length && <MessageHistory key={scopeId} {...{scope,groups,t,date,show,revision}}/>}
       {draft && <div className="self-end max-w-[90%]">
         <p className={subtle+' text-right mb-1'}>{t('build.draft')} · {draft.name}</p>
@@ -959,10 +944,10 @@ export default function LoopWorkspace() {
   const activeBuild=builds.find(b=>b.id===scopeId);
   const brief=conversation?operationsBrief(groups,builds,updates,scopeId):null;
   const replyContext=conversation?[
-    scope?.name||activeBuild?.name||t('board.pickGroup'),scope?.goal||activeBuild?.goal,scope?.criteria,
+    scope?.name||activeBuild?.name||t('board.pickGroup'),scope?.goal||activeBuild?.goal,
     brief.build?brief.build.name+' · '+question(brief.build,t):brief.lead?brief.lead.group.name+' · '+report(brief.lead,t,date):
       brief.health.next && brief.health.next.name+' · '+date(brief.health.next.next_run),
-    ...(scope?.loops||activeBuild?.steps||[]).slice(0,8).map(l=>[l.name,l.target,l.lastRun?.status].filter(Boolean).join(' · ')),
+    ...(scope?.loops||activeBuild?.steps||[]).slice(0,8).map(l=>[l.name,l.target,l.lastRun?.status,l.objective?.business,l.objective?.technical].filter(Boolean).join(' · ')),
   ].filter(Boolean).join(' / ').slice(0,1200):'';
   const impact=watching && updates.find(item=>item.row===watching && item.target==='control' && item.alert)?.affected;
   const submitText=t(mode==='goal'?'board.goalPlan':'board.plan');
@@ -1064,6 +1049,7 @@ export default function LoopWorkspace() {
     if (scopeId && !scope) {setError(t('board.changed'));return;}
     if (failure || !board) {setError(t('board.offline'));return;}
     if (mode==='goal' && !quick && Array.isArray(board.builds)) {
+      if (!board.loopObjectives) {setError(t('objective.upgrade'));return;}
       setBuilder(buildSeed(goal));return;
     }
     const matches=groups.filter(s=>!scope || s.id===scope.id).flatMap(s=>s.loops).filter(l=>l.name===goal);
@@ -1078,6 +1064,7 @@ export default function LoopWorkspace() {
       if (!targets.agents.length && !targets.routes.length && mode!=='goal') throw new Error(t('board.noTargets'));
       const initial=draftFor(goal,scope,targets);
       initial.canPlan=!!board.handoffs;
+      initial.loopObjectives=!!board.loopObjectives;
       if(mode==='event') initial.trigger={kind:'event'};
       if(mode==='goal') initial.sceneId='';
       setPlan({targets,initial});
@@ -1190,7 +1177,7 @@ export default function LoopWorkspace() {
     </Sheet>}
     {active && sheet && <Sheet key={section} {...{title,t,busy}} onClose={close}>
       {sheet.id && ((!scene && !reviewing) || (section==='control' && !watching)) ? <p>{t('board.changed')}</p> : <>
-        {reviewing && <Handoff key={reviewing.pendingRun} row={reviewing} criteria={groups.find(g=>g.loops.includes(reviewing))?.criteria} {...{edit,busy,t,date}}/>}
+        {reviewing && <Handoff key={reviewing.pendingRun} row={reviewing} criteria={reviewing.objective && [reviewing.objective.business,reviewing.objective.technical].join(' · ')} {...{edit,busy,t,date}}/>}
         {section==='groupCreate' && <GroupForm {...{unassigned,t,edit,busy}}/>}
         {section==='workforce' && <Workforce activity={scene?workforce(activity,scene.loops):activity} {...{groups,openLoop,t}}/>}
         {section==='inspection' && <div className={split}>

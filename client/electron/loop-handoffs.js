@@ -30,24 +30,26 @@ function pending(db,id) {
 
 function scope(db,row) {
   const scene=db.prepare('SELECT scene_id FROM loop_scene_members WHERE loop_id=?').get(row.id)?.scene_id || row.id;
-  const version=db.prepare('SELECT max(version) v FROM loop_scene_goals WHERE scene_id=?').get(scene).v;
-  return createHash('sha256').update(JSON.stringify([scene,version,row.target,row.name,row.prompt,row.working_dir,
+  const objective=require('./loop-objectives').get(db,row.id);
+  const version=objective?.version ?? db.prepare('SELECT max(version) v FROM loop_scene_goals WHERE scene_id=?').get(scene).v;
+  return createHash('sha256').update(JSON.stringify([scene,objective?'loop:'+version:version,row.target,row.name,row.prompt,row.working_dir,
     row.feedback,row.history_epoch,row.collaboration,row.trigger_json])).digest('hex');
 }
 
 function inspect(service,{id,runId}) {
   const {db}=service;
-  const r=db.prepare(`SELECT r.id,r.loop_id,r.summary,r.finished_at,r.goal_version,r.scene_id,r.history_epoch,
+  const r=db.prepare(`SELECT r.id,r.loop_id,r.summary,r.finished_at,r.goal_version,r.objective_version,r.scene_id,r.history_epoch,
       l.name,l.history_epoch AS epoch,coalesce(m.scene_id,l.id) AS scene
     FROM loop_handoffs h JOIN loop_runs r ON r.id=h.run_id JOIN loops l ON l.id=h.source
     LEFT JOIN loop_scene_members m ON m.loop_id=l.id
     WHERE h.destination=? AND h.run_id=? AND h.state='pending' AND r.status='completed' AND l.archived=0`).get(id,runId);
   if (!r) fail('此结果已处理或已过期，请刷新');
   const row=service.row(id), trigger=JSON.parse(row.trigger_json);
+  const source=require('./loop-objectives').get(db,r.loop_id);
   const goal=db.prepare('SELECT max(version) v FROM loop_scene_goals WHERE scene_id=?').get(r.scene).v;
-  const stale=r.history_epoch!==r.epoch || r.scene!==r.scene_id || goal!==r.goal_version ||
+  const stale=r.history_epoch!==r.epoch || r.scene!==r.scene_id || (source ? source.version!==r.objective_version : goal!==r.goal_version) ||
     !!row.archived || trigger.kind!=='loopApproved' || trigger.loopId!==r.loop_id;
-  const token=createHash('sha256').update(JSON.stringify([r,goal,scope(db,row),row.enabled])).digest('hex');
+  const token=createHash('sha256').update(JSON.stringify([r,source?.version??goal,scope(db,row),row.enabled])).digest('hex');
   return {token,stale,source:r.name,sourceId:r.loop_id,summary:r.summary,at:r.finished_at,
     name:row.name,target:row.target,instructions:row.prompt,feedback:row.feedback,enabled:!!row.enabled};
 }

@@ -1022,3 +1022,116 @@ test('business replies are scoped, preserve the existing conversation and never 
   assert.throws(()=>run({scopeId:'offline',text:'test'}),/执行应用/);
   assert.deepEqual(convo.workspaceConversation({scopeId:'offline'}),[]);
 });
+
+const objectives=require('../loop-objectives');
+const contract={business:'Deliver 20 sourced articles',technical:'Zero duplicate URLs'};
+test('each Loop owns evidence, independently of its group vision and other handoffs',async t=>{
+  const f=setup(t);
+  const a=scenes.create(f.s,proposal({enabled:true,objective:contract,afterReview:{
+    name:'Release',target:'editor',prompt:'Publish',objective:{...contract,business:'Issue a digest'}}}));
+  const group=()=>scenes.board(f.db).scenes[0];
+  const root=()=>group().loops.find(l=>l.id===a.id);
+  const b=group().loops.find(l=>l.id!==a.id);
+  const run=await f.s.run(a.id);await drain();
+  assert.match(f.calls[0].prompt,/Zero duplicate URLs/);
+  f.s.finish(run.id,'completed','20 stories, zero duplicates','');
+  const verdict={id:a.id,version:1,revision:0,runId:run.id,accepted:true};
+  const gate={id:b.id,runId:run.id};
+  const token=handoffs.inspect(f.s,gate).token;
+  assert.equal(root().objective.ready,true);
+  assert.throws(()=>scenes.review(f.s,{id:a.id,version:1,revision:0,runId:run.id,confirmed:true}),/分别验收/);
+  assert.equal(inspect(f).some(x=>x.kind==='review'&&x.id===a.id),true);
+  assert.throws(()=>objectives.review(f.s,{...verdict,id:b.id}),{status:409});
+  objectives.review(f.s,verdict);
+  assert.throws(()=>objectives.review(f.s,verdict),{status:409});
+  scenes.edit(f.s,{id:a.id,version:1,name:'Wink Pings',goal:'Make news personal'});
+  assert.equal(root().objective.accepted,true);
+  assert.equal(handoffs.inspect(f.s,gate).token,token);
+  assert.equal(group().loops.find(l=>l.id===b.id).objective.accepted,false);
+  assert.equal(inspect(f).some(x=>x.kind==='review'),false);
+  objectives.review(f.s,{...verdict,revision:1,accepted:false});
+  assert.equal(root().objective.ready,true);
+  objectives.save(f.s,{id:a.id,version:1,...contract,technical:'Attach receipts'});
+  assert.equal(root().objective.ready,false);
+  assert.equal(handoffs.inspect(f.s,gate).stale,true);
+  assert.throws(()=>objectives.review(f.s,{...verdict,version:2}),{status:409});
+  assert.equal(scenes.workLog(f.db,{id:a.id,version:2}).items.some(i=>i.status==='accepted'),true);
+});
+test('goal changes exclude in-flight, retried, blank and superseded results',async t=>{
+  const f=setup(t),a=f.create();
+  const change={id:a.id,version:0,...contract};
+  objectives.save(f.s,change);
+  const first=await f.s.run(a.id);await drain();
+  assert.throws(()=>objectives.save(f.s,change));
+  objectives.save(f.s,{...change,version:1,business:'Five stories'});
+  f.s.finish(first.id,'failed','','offline');
+  const retry=await f.s.run(a.id,{retryOf:first.id});await drain();
+  assert.doesNotMatch(f.calls[1].prompt,/Five stories/);
+  f.s.finish(retry.id,'completed','old evidence','');
+  const check=runId=>objectives.review(f.s,{id:a.id,version:2,revision:0,accepted:true,runId});
+  assert.throws(()=>check(retry.id));
+  const completed=async summary=>{
+    const r=await f.s.run(a.id);await drain();f.s.finish(r.id,'completed',summary,'');return r.id;
+  };
+  assert.throws(()=>check(''));
+  const good=await completed('Five');
+  assert.match(f.calls.at(-1).prompt,/Five stories/);
+  const blank=await completed('  ');
+  assert.throws(()=>check(good));assert.throws(()=>check(blank));
+  check(await completed('Evidence'));
+});
+test('attribution follows task IDs across delegation, excludes unrelated traffic and marks gaps',async t=>{
+  const f=setup(t);
+  const a=scenes.create(f.s,proposal({objective:contract}));
+  const b=scenes.create(f.s,{sceneId:a.id,sceneVersion:1,requestId:'modify',name:'Edit',prompt:'Edit',target:'editor',trigger:{kind:'manual'}});
+  for (const id of [a.id,b.id]) {
+    const run=await f.s.run(id);await drain();f.s.finish(run.id,'completed','ok','');
+  }
+  const add=(key,agent,parent,usage)=>f.db.prepare('INSERT INTO agent_tasks(id,agent_id,context,status,result) VALUES(?,?,?,?,?)')
+    .run(key,agent,JSON.stringify({parentTaskId:parent}),'completed',JSON.stringify({usage,output:'private ledger'}));
+  add('task-0','agent-router-demo',null,{total_tokens:999});
+  add('child1','editor','task-0',{input_tokens:10,output_tokens:5,cache_read_input_tokens:3});
+  add('child2','reader','task-0',{totalTokens:7});
+  add('task-1','editor',null,{total_tokens:15});
+  add('unrelated','reader',null,{total_tokens:99999});
+  const board=()=>scenes.board(f.db,true,f.s.now()).scenes[0];
+  assert.deepEqual(board().accounting,{participants:2,tokens:40,missing:0,unknown:0});
+  assert.doesNotMatch(JSON.stringify(board()),/private ledger/);
+  assert.equal(board().loops.find(l=>l.id===a.id).accounting.tokens,25);
+  add('child3','reader','task-0',null);
+  assert.equal(board().accounting.missing,1);
+  assert.equal(board().accounting.tokens,40);
+  f.advance(86400001);
+  assert.equal(board().accounting.tokens,0);
+  const run=await f.s.run(a.id);await drain();
+  f.tasks.set('task-2',{status:'completed',result:{summary:'ok'},usage:{total_tokens:22}});
+  await f.s.tick();
+  assert.equal(board().accounting.tokens,22);
+  assert.equal(board().accounting.participants,null);
+});
+test('independent build isolates samples and publishes independent triggers plus an explicit handoff',async t=>{
+  const f=setup(t);
+  const build=(name,extra)=>({name,prompt:name,target:'codex',objective:contract,...extra});
+  const plan={independent:true,steps:[build('Collect'),build('Edit',{trigger:{kind:'event'}}),
+    build('Release',{linked:true,approval:true})]};
+  assert.throws(()=>draftBuild(f,{...plan,steps:[build('Collect',{objective:{}})]}));
+  let b=draftBuild(f,plan);
+  for (let i=0;i<3;i++) b=await checkedStep(f,b,i);
+  assert.doesNotMatch(f.calls[1].prompt,/test output 0/);
+  assert.match(f.calls[2].prompt,/test output 1/);
+  assert.match(f.calls[2].prompt,/Zero duplicate URLs/);
+  b=builds.save(f.s,{...b,phase:'debug',plan:{...b.plan,goal:'A new product vision'}});
+  assert.equal(b.phase,'release');
+  assert.throws(()=>builds.save(f.s,{...b,phase:'split',plan:{...b.plan,independent:false}}));
+  await builds.publish(f.s,{...b,confirm:true});
+  const group=scenes.board(f.db).scenes[0],loop=name=>group.loops.find(l=>l.name===name);
+  assert.equal(group.criteria,'');
+  assert.equal(loop('Collect').trigger.kind,'daily');
+  assert.equal(loop('Edit').trigger.kind,'event');
+  assert.deepEqual(loop('Release').trigger,{kind:'loopApproved',loopId:loop('Edit').id});
+  assert.ok(group.loops.every(l=>l.objective.version===1&&!l.objective.accepted));
+  const run=await f.s.run(loop('Collect').id);await drain();
+  f.s.finish(run.id,'completed','New sources','');await f.s.tick();
+  assert.equal(f.calls.length,4);
+  assert.equal(scenes.board(f.db).scenes[0].loops.find(l=>l.name==='Release').pendingCount,0);
+});

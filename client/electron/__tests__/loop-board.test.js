@@ -132,7 +132,10 @@ test('construction preserves manual boundaries and does not count routes as acti
   assert.equal(b.plan.steps[1].prompt,'生成简报');
   assert.equal(b.plan.trigger.time,'08:00');
   assert.equal(buildSeed('一段要求\n下一行').plan.steps.length,1);
-  assert.equal(buildSeed('收集 → 核对 → 交付').plan.steps.length,3);
+  const whole=buildSeed('收集 → 核对 → 交付').plan;
+  assert.equal(whole.independent,true);
+  assert.equal(whole.steps.length,1);
+  assert.equal(whole.steps[0].prompt,'收集 → 核对 → 交付');
   const steps=['','codex','codex','codex@mine/abc','agent-router-X'].map(target=>({target}));
   assert.deepEqual(assignments(steps),{agents:2,routes:1});
 });
