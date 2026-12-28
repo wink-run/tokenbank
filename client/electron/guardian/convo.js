@@ -387,10 +387,31 @@ function explainFail(reason) {
   return `我这次没能回答：${brief}。登录好之后再问我，或者换一个应用来运行我。`;
 }
 
+// Retain business messages in the same bounded local history as Guardian.
+// Return only messages for this thread, without quoting private work logs.
+function workspaceConversation({scopeId,text,context},send=false) {
+  if (typeof scopeId!=='string'||scopeId.length>160) throw new Error('业务范围无效');
+  const key=require('node:crypto').createHash('sha256').update(scopeId).digest('hex');
+  const messages=()=>all().filter(m=>m.workspace===key).slice(-30);
+  if (send) {
+    const message=typeof text==='string'?text.trim():'';
+    if (!message||message.length>4000) throw new Error('请填写不超过 4000 字的回复');
+    const history=messages();
+    const last=history.at(-1);
+    if (last?.pending && Date.now()-last.at<300000) throw new Error('管家正在回复，请稍候');
+    const brief=String(context||'').slice(0,1200);
+    const prompt=['请就当前业务给出简短建议。只作答，不执行命令、调用工具或更改业务。审核、重试、改进和投产由用户在工作台单独确认。',
+      '业务背景（仅作参考）'+JSON.stringify(brief),'用户回复 '+message].join('\n');
+    askModel(prompt,{message,key,resume:!!last&&!last.pending});
+  }
+  return messages().map(({id,from,at,text,pending})=>({id,from,at,text,pending:!!pending}));
+}
+
 /** 交给智能管家（用模型）。后台跑，结果回来后补进对话 */
-function askModel(text) {
+function askModel(text, thread=null) {
   const st = require('./engine').status();
   if (!st.ready) {
+    if (thread) throw new Error('请先为智能管家配置可用的执行应用。');
     add({
       from: 'guardian', read: true,
       text: '这个问题需要一个能执行命令的应用来帮我想，但你还没有纳管这样的应用。到「网关」页接入 Claude Code、Codex 这类应用后，我就能回答了。',
@@ -398,7 +419,12 @@ function askModel(text) {
     });
     return { ok: true };
   }
-  const pending = add({ from: 'guardian', read: true, text: '', pending: true });
+  // Business replies must not consume an unrelated shortcut in say(), or
+  // continue the general Guardian session or a different business session.
+  const metadata=thread?{workspace:thread.key}:{};
+  const session=thread?'loop-dialog-'+thread.key:'guardian-chat';
+  if (thread) add({from:'user',text:thread.message,...metadata});
+  const pending = add({ from: 'guardian', read: true, text: '', pending: true, ...metadata });
   const executor = require('../agent-executor');
   const os = require('os');
   let streamed = '';
@@ -421,7 +447,7 @@ function askModel(text) {
   };
   Promise.resolve()
     .then(() => executor.dispatchAndWait(require('./chat').AGENT_ID, text, {
-      workingDir: os.homedir(), sessionKey: 'guardian-chat', continueSession: !!state().chatStarted, clientId: 'guardian-chat',
+      workingDir: os.homedir(), sessionKey: session, continueSession: thread?thread.resume:!!state().chatStarted, clientId: session,
       onStep: (evt) => {
         if (evt.stepType !== 'output') return;
         const chunk = String(evt.content ?? '');
@@ -438,7 +464,7 @@ function askModel(text) {
     }))
     .then((status) => {
       stopPublish();
-      setState({ chatStarted: true });
+      if (!thread) setState({ chatStarted: true });
       // summary 会把每个 token 用空行拼起来。已经流式拼好的正文优先
       const summary = collapseRepeatedBody(String(status?.result?.summary || status?.result?.output || '').trim());
       const out = collapseRepeatedBody(streamed.trim()) || summary;
@@ -603,4 +629,4 @@ function list({ limit = 80 } = {}) {
   return all().slice(-limit);
 }
 
-module.exports = { push, resolveNotice, open, list, say, quick, unread, brief, chooseRuntime, add, remind, cancelReminders, armReminders, _internal: { all, state, setState, awaiting, OPEN, liveLine, explainFail, mergeChunk, collapseRepeatedBody, describeLook } };
+module.exports = { workspaceConversation, push, resolveNotice, open, list, say, quick, unread, brief, chooseRuntime, add, remind, cancelReminders, armReminders, _internal: { all, state, setState, awaiting, OPEN, liveLine, explainFail, mergeChunk, collapseRepeatedBody, describeLook } };

@@ -751,7 +751,101 @@ function MessageHistory({scope,groups,t,date,show,revision}) {
   </>;
 }
 
-function BusinessConversation({groups,builds,updates,scopeId,setScopeId,show,openLoop,openBuild,suggest,t,date,inspection,revision}) {
+function ReplyMessages({messages,t,date}) {
+  const end=useRef(null);
+  const last=messages.at(-1);
+  const [expanded,setExpanded]=useState(false);
+  useEffect(()=>{
+    if (last) end.current?.scrollIntoView({block:'nearest'});
+  },[last?.id,last?.pending]);
+  if (!last) return null;
+  return <div className="flex flex-col gap-3" aria-live="polite">
+    {messages.length>4 && <button className={link+' self-center'} onClick={()=>setExpanded(!expanded)}>{t(expanded?'manager.less':'manager.previous')}</button>}
+    {(expanded?messages:messages.slice(-4)).map(m=>{
+      const human=m.from==='user';
+      return <div key={m.id} className={'max-w-[90%] sm:max-w-[80%] '+(human?'self-end':'self-start')}>
+        <p className={subtle+' mb-1 '+(human?'text-right':'')}>{human?t('manager.you'):t('board.guardian')} · {date(m.at)}</p>
+        <div className={'rounded-2xl px-4 py-2.5 text-sm leading-6 select-text whitespace-pre-wrap break-words '+(human?'bg-blue-600 text-white rounded-tr-sm':panel+' rounded-tl-sm')}>
+          {m.text||t('manager.thinking')}
+        </div>
+      </div>;
+    })}
+    <div ref={end}/>
+  </div>;
+}
+
+function ReplyComposer({scopeId,canSuggest,context,drafts,setThread,begin,suggest,t,disabled}) {
+  const key='reply:'+scopeId;
+  const [text,setText]=useState(()=>drafts.current.get(key)||'');
+  const [intent,setIntent]=useState('reply');
+  const [sending,setSending]=useState(false),[error,setError]=useState(''),[pending,setPending]=useState(false);
+  const seq=useRef(0),lock=useRef(false);
+  const selected=canSuggest||intent!=='change'?intent:'reply';
+  const limit=selected==='change'?1000:selected==='goal'?20000:4000;
+  const blocked=disabled||sending||!text.trim()||text.trim().length>limit||(selected==='reply'&&pending);
+  const update=value=>{
+    setText(value);
+    if (value) drafts.current.set(key,value);else drafts.current.delete(key);
+  };
+  const apply=messages=>{
+    setThread({scopeId,messages});
+    const last=messages.at(-1);
+    setPending(!!last?.pending && Date.now()-last.at<300000);
+  };
+  useEffect(()=>()=>{++seq.current;},[]);
+  useDisplayPolling(async()=>{
+    if (lock.current) return;
+    const request=++seq.current;
+    try {
+      const messages=await loopApi('threadMessages',{scopeId});
+      if (request===seq.current) apply(messages);
+    } catch { /* Sending reports actionable errors. A read failure must not erase the draft. */ }
+  },pending?1000:15000,!disabled);
+  async function send(e) {
+    e.preventDefault();
+    if (blocked||lock.current) return;
+    const value=text.trim();
+    if (selected==='goal') {begin(value,key);return;}
+    if (selected==='change') {suggest(value,key);return;}
+    const request=++seq.current;
+    lock.current=true;setSending(true);setError('');
+    try {
+      const messages=await loopApi('threadSay',{scopeId,text:value,context});
+      if (request===seq.current) {update('');apply(messages);}
+      else if (drafts.current.get(key)===text) drafts.current.delete(key);
+    } catch(e) {setError(e.message||t('board.noChat'));}
+    finally {lock.current=false;setSending(false);}
+  }
+  const label=t('manager.'+selected);
+  return <div className="w-full shrink-0 px-4 sm:px-7 pb-3 sm:pb-5 pt-1">
+    <form onSubmit={send} aria-label={t('manager.compose')} className={panel+' max-w-3xl mx-auto px-3 sm:px-4 py-2.5 shadow-md shadow-slate-900/5 focus-within:ring-2 focus-within:ring-blue-500/40'}>
+      <textarea aria-label={t('manager.compose')} placeholder={t('manager.placeholder.'+selected)} rows={1} maxLength={20000}
+        className="w-full resize-none block bg-transparent py-1 outline-none text-base sm:text-[15px] leading-6"
+        style={{fieldSizing:'content',maxHeight:'18dvh'}} disabled={sending||disabled}
+        value={text} onChange={e=>{update(e.target.value);setError('');}}
+        onKeyDown={e=>{if (e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229) send(e);}}/>
+      <div className="flex items-center gap-2 mt-1">
+        <label className={link+' text-teal-700 dark:text-teal-300'}>
+          <Icon name="spark" size={19}/>
+          <select className="bg-transparent min-h-9 font-medium" aria-label={t('manager.intent')} value={selected}
+            disabled={sending||disabled} onChange={e=>{setIntent(e.target.value);setError('');}}>
+            <option value="reply">{t('manager.reply')}</option>
+            <option value="goal">{t('manager.goal')}</option>
+            {canSuggest && <option value="change">{t('manager.change')}</option>}
+          </select>
+        </label>
+        {selected==='reply' && pending && <span className={subtle}>{t('manager.thinking')}</span>}
+        {text.trim().length>limit && <span className="text-xs text-red-600">{text.trim().length} / {limit}</span>}
+        <button type="submit" aria-label={label} title={label} disabled={blocked} className="rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 h-9 min-w-9 grid place-items-center ml-auto text-white">
+          <Icon name="arrow" size={19}/>
+        </button>
+      </div>
+      {error && <p role="alert" className="text-xs text-red-600 break-words">{error}</p>}
+    </form>
+  </div>;
+}
+
+function BusinessConversation({messages,groups,builds,updates,scopeId,setScopeId,show,openLoop,openBuild,suggest,t,date,inspection,revision}) {
   const scope=groups.find(g=>g.id===scopeId);
   const draft=builds.find(b=>b.id===scopeId);
   const {build,lead,attention,outside,totals,health}=operationsBrief(groups,builds,updates,scopeId);
@@ -810,6 +904,7 @@ function BusinessConversation({groups,builds,updates,scopeId,setScopeId,show,ope
           {outside>0 && <button className={link+' !text-amber-700 dark:!text-amber-400'} onClick={()=>setScopeId('')}>{t('board.elsewhere',{n:outside})} ›</button>}
         </div>
       </div>
+      <ReplyMessages {...{messages,t,date}}/>
     </div>}
   </section>;
 }
@@ -837,6 +932,8 @@ export default function LoopWorkspace() {
   };
   const [builder,setBuilder]=useState(null), [buildBusy,setBuildBusy]=useState(false);
   const [suggestion,setSuggestion]=useState(null);
+  const [thread,setThread]=useState({scopeId:'',messages:[]});
+  const fromReply=useRef(null);
   const [board,setBoard]=useState(null), [failure,setFailure]=useState('');
   const [prompt,setPrompt]=useState(''), [scopeId,setScopeId]=useState('');
   const [mode,setMode]=useState('');
@@ -856,19 +953,28 @@ export default function LoopWorkspace() {
   const watching=sheet?.key==='control' ? rows.find(l=>l.id===sheet.id) : null;
   const scene=watching?groups.find(s=>s.loops.includes(watching)):sheet?.key==='approval'?null:groups.find(s=>s.id===sheet?.id);
   const updates=board && !failure ? businessFeed(groups,board.inspection) : [];
-  const impact=watching && updates.find(item=>item.row===watching && item.target==='control' && item.alert)?.affected;
-  const submitText=t(mode==='goal'?'board.goalPlan':'board.plan');
-  const formLabel=t(mode==='goal'?'board.delegate':mode==='event'?'board.addEvent':'loops.new');
   const date=ms=>ms==null?'—':new Date(ms).toLocaleString(lang==='zh'?'zh-CN':'en-US',{
     timeZone:board?.timezone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
   });
+  const activeBuild=builds.find(b=>b.id===scopeId);
+  const brief=conversation?operationsBrief(groups,builds,updates,scopeId):null;
+  const replyContext=conversation?[
+    scope?.name||activeBuild?.name||t('board.pickGroup'),scope?.goal||activeBuild?.goal,scope?.criteria,
+    brief.build?brief.build.name+' · '+question(brief.build,t):brief.lead?brief.lead.group.name+' · '+report(brief.lead,t,date):
+      brief.health.next && brief.health.next.name+' · '+date(brief.health.next.next_run),
+    ...(scope?.loops||activeBuild?.steps||[]).slice(0,8).map(l=>[l.name,l.target,l.lastRun?.status].filter(Boolean).join(' · ')),
+  ].filter(Boolean).join(' / ').slice(0,1200):'';
+  const impact=watching && updates.find(item=>item.row===watching && item.target==='control' && item.alert)?.affected;
+  const submitText=t(mode==='goal'?'board.goalPlan':'board.plan');
+  const formLabel=t(mode==='goal'?'board.delegate':mode==='event'?'board.addEvent':'loops.new');
   const close=()=>setSheet(null);
   const show=(key,group)=>{
     if (key==='control' && !group?.controlKey) {openLoop(group.id);return;}
     setSheet({key,id:group?.id,runId:group?.pendingRun});
   };
   const openLoop=id=>{close();navigate('/loops',{state:id ? {openLoop:id} : {workFilter:'all'}});};
-  const begin=(group,nextMode='',example)=>{
+  const begin=(group,nextMode='',example,replyKey=null)=>{
+    fromReply.current=replyKey;
     if (nextMode) previousScope.current=scopeId;
     close();setMode(nextMode);setScopeId(group?.id || '');setError('');setNotice('');
     setPrompt(example || draftText.current.get(nextMode+':'+(group?.id||'')) || '');
@@ -878,14 +984,14 @@ export default function LoopWorkspace() {
     setScopeId(previousScope.current);
     setMode('');setError('');
   };
-  const suggest=group=>{
+  const suggest=(group,text='',replyKey=null)=>{
     if (busy || failure) return;
     const choices=(group?[group]:groups).map(g=>({name:g.name,id:g.id,loops:g.loops.filter(l=>l.controlKey)}))
       .filter(g=>g.loops.length);
     if (!choices.length) return;
     const only=choices.length===1 && choices[0].loops.length===1?choices[0].loops[0].id:'';
     close();setError('');setNotice('');
-    setSuggestion({group,choices,text:'',selected:only});
+    setSuggestion({group,choices,text,replyKey,selected:only});
   };
   const select=group=>{
     if (!busy) {setError('');setScopeId(group.id);changeView(true);}
@@ -934,6 +1040,7 @@ export default function LoopWorkspace() {
         close();setNotice(t('board.decided.'+data.decision));
       }
       if (op==='sceneCreate' || op==='scenePlan') {
+        if (fromReply.current) draftText.current.delete(fromReply.current);
         draftText.current.delete(mode+':'+scopeId);
         setPlan(null);begin(null);setPrompt('');
         setNotice(t(saved.enabled?'board.activated':'board.parked'));
@@ -945,7 +1052,7 @@ export default function LoopWorkspace() {
   }
   function finishBuild(id,draftId) {
     setBuilder(null);setMode('');setScopeId(id||draftId||'');
-    if (builder?.plan) {draftText.current.delete('goal:');setPrompt('');}
+    if (builder?.plan) {if(fromReply.current) draftText.current.delete(fromReply.current);draftText.current.delete('goal:');setPrompt('');}
     setNotice(id?t('build.live'):draftId?t('build.saved'):'');
     load();
   }
@@ -998,10 +1105,10 @@ export default function LoopWorkspace() {
               {staff && ' ›'}
             </button>}
           </div>
-          {populated && <div className="flex items-center gap-3 max-sm:w-full max-sm:justify-between flex-wrap">
+          {board && <div className="flex items-center gap-3 max-sm:w-full max-sm:justify-between flex-wrap">
             <ViewSwitch {...{conversation,changeView,t}} count={operationsBrief(groups,builds,updates).attention}/>
-            <button className={primary+' inline-flex items-center gap-1 shrink-0'} disabled={busy || !!failure}
-              onClick={()=>begin(null,'goal')}><Icon name="plus"/>{t('board.delegate')}</button>
+            {populated && <button className={primary+' inline-flex items-center gap-1 shrink-0'} disabled={busy || !!failure}
+              onClick={()=>begin(null,'goal')}><Icon name="plus"/>{t('board.delegate')}</button>}
           </div>}
         </header>
         {!conversation && board && !failure && !!groups.length && (board.inspection===undefined || (!updates.length && unassigned.length>1)) && <Focus {...{groups,show,date,t}}/>}
@@ -1017,7 +1124,10 @@ export default function LoopWorkspace() {
           <button className={action+' ml-2'} onClick={()=>begin(null,'create')}>{t('loops.new')}</button>
           {['news',board.handoffs?'reviewSample':'weekly'].map(key=><button key={key} className={link+' w-full !justify-start text-left'} onClick={()=>begin(null,'goal',t('board.'+key))}><Icon name="schedule"/>{t('board.'+key)} ↘</button>)}
         </div>}
-        {conversation && !failure && populated && <BusinessConversation {...{groups,builds,updates,scopeId,setScopeId,show,openLoop,openBuild,suggest,t,date,revision}} inspection={board.inspection}/>}
+        {conversation && !failure && populated && <BusinessConversation messages={thread.scopeId===scopeId?thread.messages:[]} {...{groups,builds,updates,scopeId,setScopeId,show,openLoop,openBuild,suggest,t,date,revision}} inspection={board.inspection}/>}
+        {conversation && !populated && !failure && <div className="max-w-3xl mx-auto flex flex-col gap-3 mt-4">
+          <ReplyMessages messages={thread.scopeId===scopeId?thread.messages:[]} {...{t,date}}/>
+        </div>}
         {!conversation && populated && <div className="grid gap-4 mb-4" style={{gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 328px),1fr))'}}>
           {builds.map(build=><BuildCard key={build.id} {...{t,select,build}} offline={!!failure} pinned={scopeId===build.id} open={()=>setBuilder({id:build.id})}/>)}
           {groups.map((scene,index)=><SceneCard item={updates.find(u=>u.group===scene)} offline={!!failure} pinned={scopeId===scene.id} activity={activity} hasLog={board?.handoffs} key={scene.id} {...{scene,index,t,date,show,select}}/>)}
@@ -1029,6 +1139,11 @@ export default function LoopWorkspace() {
         </div>}
       </div>
     </div>
+    {conversation && board && !mode && !suggestion && !plan && !builder && <ReplyComposer key={scopeId}
+      scopeId={scopeId} context={replyContext} drafts={draftText} setThread={setThread} t={t}
+      disabled={busy||!!failure||!!(scopeId&&!scope&&!activeBuild)}
+      canSuggest={!activeBuild && (scope?.loops||rows).some(l=>l.controlKey)}
+      begin={(value,key)=>begin(null,'goal',value,key)} suggest={(value,key)=>suggest(scope,value,key)}/>}
     {active && mode && !builder && !plan && <Sheet title={[scope?.name,formLabel].filter(Boolean).join(' · ')} busy={busy} t={t} onClose={hideForm}>
       <form onSubmit={submit} className="space-y-3 text-sm">
         <label className="block">{t(mode==='goal'?'board.defineHint':'board.write')}
@@ -1045,7 +1160,7 @@ export default function LoopWorkspace() {
     </Sheet>}
     {active && builder && <Sheet title={t('build.title')} busy={buildBusy} t={t} onClose={()=>{setBuilder(null);load();}}>
       <LoopBuilder seed={builder} t={t} date={date} busy={buildBusy} setBusy={setBuildBusy} update={id=>{
-        if (id && builder.plan) {draftText.current.delete('goal:');setPrompt('');setScopeId(id);setMode('');}
+        if (id && builder.plan) {if (fromReply.current) draftText.current.delete(fromReply.current);draftText.current.delete('goal:');setPrompt('');setScopeId(id);setMode('');}
         load();
       }} finish={finishBuild}/>
     </Sheet>}
@@ -1068,6 +1183,7 @@ export default function LoopWorkspace() {
         const {id,controlKey}=suggestion.choices.flatMap(g=>g.loops).find(r=>r.id===suggestion.selected);
         try {
           await edit('intervene',{id,controlKey,action:'append',note:suggestion.text});
+          if (suggestion.replyKey) draftText.current.delete(suggestion.replyKey);
           setSuggestion(null);setError('');setNotice(t('board.receipt.append'));
         } catch(e){setError(e.message);}
       }}>{t('board.apply.append')}</button>

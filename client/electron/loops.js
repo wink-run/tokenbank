@@ -759,6 +759,9 @@ async function api(action, data = {}) {
     case 'buildPublish': return builds.publish(s,data);
     case 'buildCancel': return builds.cancel(s,data);
     case 'buildDiscard': return builds.discard(s,data);
+    case 'threadMessages':
+    case 'threadSay':
+      return require('./guardian/convo').workspaceConversation(data,action==='threadSay');
     case 'workLog': return scenes.workLog(s.db,data);
     case 'handoffInspect': return handoffs.inspect(s,data);
     case 'handoffDecide': return handoffs.decide(s,data);

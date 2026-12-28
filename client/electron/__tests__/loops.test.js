@@ -985,3 +985,40 @@ test('factory conversation uses one bounded log of current scenes and preserves 
   for(let i=0;i<32;i++) scenes.create(f.s,{requestId:'p'+i,name:'L'+i,prompt:'P'+i,sceneName:'S'+i,sceneGoal:'Goal',target:'codex',trigger:{kind:'manual'}});
   assert.equal(log().length,30);
 });
+
+test('business replies are scoped, preserve the existing conversation and never match global commands',async t=>{
+  const f=setup(t);
+  const convo=require('../guardian/convo');
+  const Module=require('node:module'),load=Module._load,received=[];
+  let ready=true;
+  t.mock.method(Module,'_load',function(id,parent,...args) {
+    if (parent?.filename===require.resolve('../guardian/convo')) {
+      if (id==='./engine') return {status:()=>({ready})};
+      if (id==='./chat') return {AGENT_ID:'guardian'};
+      if (id==='../agent-executor') return {dispatchAndWait:async(agent,text,opts)=>{
+        received.push({agent,text,opts});
+        return {status:'completed',result:{summary:'review only'}};
+      }};
+    }
+    return load.call(this,id,parent,...args);
+  });
+  const a={scopeId:'alpha',text:'暂停管家',context:'First project'};
+  const run=payload=>convo.workspaceConversation(payload,true);
+  assert.throws(()=>run({...a,text:'   '}));
+  assert.equal(run(a).at(-1).pending,true);
+  assert.throws(()=>run(a),/正在回复/);
+  await drain();
+  assert.equal(require('../guardian').getSettings().enabled,true);
+  assert.equal(convo.workspaceConversation(a).at(-1).text,'review only');
+  assert.deepEqual(convo.workspaceConversation({scopeId:'beta'}),[]);
+  run({...a,text:'补充说明'});
+  run({scopeId:'beta',text:'next turn'});await drain();
+  assert.deepEqual(received.map(r=>r.opts.continueSession),[false,true,false]);
+  assert.equal(received[0].opts.sessionKey,received[1].opts.sessionKey);
+  assert.notEqual(received[0].opts.sessionKey,received[2].opts.sessionKey);
+  assert.doesNotMatch(received[2].text,/First project/);
+  assert.equal(f.calls.length,0);
+  ready=false;
+  assert.throws(()=>run({scopeId:'offline',text:'test'}),/执行应用/);
+  assert.deepEqual(convo.workspaceConversation({scopeId:'offline'}),[]);
+});
