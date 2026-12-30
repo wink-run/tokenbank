@@ -3716,7 +3716,10 @@ export default function Providers() {
   const [directBilling, setDirectBilling] = useState({});        // 直连源计费（按 agent_id）
   const [accountsData, setAccountsData] = useState(null);        // 完整账户快照（统计视图用）
   const [routeFocus, setRouteFocus] = useState(null);
-  const [sourcesView, setSourcesView] = useState('model');       // 个人源视图：model | list（账户）
+  const provLocation = useLocation();
+  const { user } = useAuth();
+  const [sourcesView, setSourcesView] = useState(() =>
+    provLocation.state?.showAccounts || provLocation.state?.accountsTab ? 'list' : 'model');
   const [sceneRoutes, setSceneRoutes] = useState([]);            // 用户调整过的模型降级链
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [accountSyncing, setAccountSyncing] = useState(false);
@@ -3744,8 +3747,6 @@ export default function Providers() {
     }
     return out;
   }, [catalogSeed?.defaults, paygCatalog]);
-
-  const { user } = useAuth();
 
   const loadUserPaidAccounts = useCallback(async () => {
     try {
@@ -4566,7 +4567,7 @@ export default function Providers() {
   const [selectedSourceKey, setSelectedSourceKey] = useState(null);
   /** 「谁在用它」：场景路由 + 绑定了模型的智能体（打开详情时加载） */
   const [dependents, setDependents] = useState({ routes: [], assistants: [] });
-  const provLocation = useLocation();
+
   const [personalLatencyMap, setPersonalLatencyMap] = useState({});
 
   // 从设置页返回后刷新「同步账户密钥」（页面被 KeepAlive 挂住，不会重新挂载）
@@ -5043,12 +5044,18 @@ export default function Providers() {
   }, [selectedSourceKey, sourcesView]);
 
   useEffect(() => {
-    if (provLocation.pathname !== '/providers' || !provLocation.state?.showAccounts) return;
+    if (provLocation.pathname !== '/providers') return;
+    const { accountsTab, showAccounts } = provLocation.state || {};
+    if (!accountsTab && !showAccounts) return;
+    if (accountsTab === 'p2p' && user) {
+      navigate('/account', { replace: true, state: { focus: 'credits' } });
+      return;
+    }
     setSourcesView('list');
     setPersonalFilter('all');
     setSelectedSourceKey(null);
     navigate('/providers', { replace: true, state: null });
-  }, [provLocation, navigate]);
+  }, [provLocation, navigate, user]);
 
   // 从交易页「可以租的模型」跳来：切到账户列表并选中社区
   useEffect(() => {
@@ -5480,12 +5487,14 @@ export default function Providers() {
 
   return (
     <div className="px-4 py-4 space-y-3.5">
-      <GatewayHeader extra={<GatewayRouteLog />} />
+      <GatewayHeader />
       <div className="tb-soft-panel rounded-2xl overflow-hidden min-w-0">
         <SubTabBar value={sourcesView} onChange={view => { setRouteFocus(null); setSourcesView(view); }} items={[
           { id: 'model', label: t('psrc.view.model') },
           { id: 'list', label: t('psrc.view.list') },
+          { id: 'history', label: t('gateway.log.title'), right: true },
         ]} />
+        {sourcesView === 'history' ? <GatewayRouteLog /> : (
           <section className="space-y-3 px-2.5 py-3">
         {/* 不套外层玻璃：子卡直接浮在主区，立体与毛玻璃才看得见（Apple：勿叠浅色半透明） */}
         <div className="space-y-4">
@@ -5577,6 +5586,7 @@ export default function Providers() {
         )}
         </div>
           </section>
+        )}
       </div>
 
       {syncDeviceChoices && (

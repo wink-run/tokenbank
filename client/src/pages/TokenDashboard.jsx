@@ -1,5 +1,7 @@
+import CreditAccount from '../components/CreditAccount';
 import { isNativeApp } from '../platform/native';
 import React, { useEffect, useState } from 'react';
+import { usePageActive } from '../hooks/usePageActivity';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
 import { useAuth } from '../store/index';
@@ -678,8 +680,8 @@ function DeviceState({ mesh }) {
   );
 }
 
-export function DevicesSection({ focus }) {
-  const active = ['/gateway', '/providers'].includes(useLocation().pathname);
+export function DevicesSection({ focus, standalone = false }) {
+  const active = usePageActive();
   const { t } = useLang();
   const [devices, setDevices] = useState(null);
   const [currentId, setCurrentId] = useState(() => getReportedDeviceId());
@@ -758,7 +760,7 @@ export function DevicesSection({ focus }) {
   }
 
   return (
-    <section className="border-t border-zinc-200 dark:border-zinc-700 p-3 sm:p-5 space-y-3">
+    <section className={`p-3 sm:p-5 space-y-3 ${standalone ? '' : 'border-t border-zinc-200 dark:border-zinc-700'}`}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('service.devices')}</h2>
@@ -843,7 +845,8 @@ export default function TokenDashboard() {
   const location = useLocation();
   const navigate = useNavigate();
   const active = location.pathname === '/account';
-  // 名字旁同时列出积分、订阅、API，计数与盘点页账户汇总一致
+  const creditsOpen = active && (location.state?.focus === 'credits' || location.state?.accountsTab === 'p2p');
+  // 个人资料保留跨设备账户数量，编辑统一进入模型页。
   const [otherAccounts, setOtherAccounts] = useState(null);
   useEffect(() => {
     if (!user) { setOtherAccounts(null); return; }
@@ -859,15 +862,11 @@ export default function TokenDashboard() {
   useEffect(() => {
     if (!active) return;
     const { focus, accountsTab } = location.state || {};
-    if (accountsTab || focus === 'credits') {
-      navigate('/dashboard', { replace: true, state: { accountsTab: accountsTab || 'p2p' } });
+    if (accountsTab && accountsTab !== 'p2p') {
+      navigate('/providers', { replace: true, state: { showAccounts: true } });
       return;
     }
-    if (focus === 'devices') {
-      navigate('/gateway', { replace: true, state: location.state });
-      return;
-    }
-    if (focus === 'settings') {
+    if (focus === 'devices' || focus === 'settings') {
       const frame = requestAnimationFrame(() => document.getElementById(focus)?.scrollIntoView({ block: 'start' }));
       return () => cancelAnimationFrame(frame);
     }
@@ -875,9 +874,6 @@ export default function TokenDashboard() {
 
   const accountPill = 'tb-press min-h-11 sm:min-h-9 shrink-0 flex items-center gap-1.5 whitespace-nowrap bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-full px-3 py-1.5';
   const creditsLabel = Math.floor(user?.credits_balance ?? 0).toLocaleString() + ' ' + t('credits.unit');
-  const accountLabel = otherAccounts
-    ? `${t('accounts.tab.p2p')} ${creditsLabel} · ${t('accounts.tab.billingSub')} ${otherAccounts.sub} · ${t('accounts.tab.payg')} ${otherAccounts.payg}`
-    : `${t('accounts.tab.p2p')} ${creditsLabel}`;
 
   return (
     <div className="px-4 py-4 space-y-4">
@@ -894,32 +890,27 @@ export default function TokenDashboard() {
               <span className="block truncate text-base font-bold text-zinc-900 dark:text-zinc-100">{user.nickname || t('settings.account')}</span>
               <span className="block truncate text-xs text-zinc-500 dark:text-zinc-400">{user.email}</span>
             </span>
-            <button type="button" aria-label={accountLabel} onClick={() => navigate('/dashboard', { state: { accountsTab: 'subscription' } })}
-              className={accountPill}>
-              <span className="text-sm">💎</span>
-              <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums">
-                {Math.floor(user.credits_balance ?? 0).toLocaleString()}
-              </span>
-              <span className="text-xs text-zinc-400 dark:text-zinc-500">{t('credits.unit')}</span>
-              {otherAccounts && (
-                <>
-                  <span className="text-zinc-300 dark:text-zinc-600" aria-hidden="true">·</span>
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400">{t('accounts.tab.billingSub')}</span>
-                  <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums">{otherAccounts.sub}</span>
-                  <span className="text-zinc-300 dark:text-zinc-600" aria-hidden="true">·</span>
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400">{t('accounts.tab.payg')}</span>
-                  <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums">{otherAccounts.payg}</span>
-                </>
-              )}
+          </div>
+          <button type="button" className={accountPill} aria-expanded={creditsOpen}
+            onClick={() => navigate('/account', { replace: true, state: creditsOpen ? null : { focus: 'credits' } })}>
+            <span aria-hidden="true">💎</span>
+            <span className="text-xs font-semibold tabular-nums">{creditsLabel}</span>
+            <span aria-hidden="true">{creditsOpen ? '▴' : '▾'}</span>
+          </button>
+          {otherAccounts && (
+            <button type="button" className={accountPill} title={t('dashboard.manageAccounts')}
+              onClick={() => navigate('/providers', { state: { showAccounts: true } })}>
+              <span className="text-xs tabular-nums">{t('accounts.tab.billingSub')} {otherAccounts.sub} · {t('accounts.tab.payg')} {otherAccounts.payg}</span>
               <span aria-hidden="true">›</span>
             </button>
-          </div>
+          )}
           <button type="button" onClick={logout}
             className="shrink-0 min-h-11 sm:min-h-9 text-xs text-red-600 dark:text-red-400 hover:text-red-300 bg-red-100 dark:bg-red-900/20 border border-red-300 dark:border-red-800/50 px-3 py-1.5 rounded-lg transition-colors">
             {t('settings.signOut')}
           </button>
           <DeleteAccount beside />
         </div>
+        {creditsOpen && <div className="mt-3"><CreditAccount key={user.id} user={user} /></div>}
       </section>
       ) : (
       <div className="flex items-center gap-3">
@@ -932,6 +923,12 @@ export default function TokenDashboard() {
       </div>
       )}
 
+      {user && (
+        <div id="devices" className="tb-soft-card rounded-2xl scroll-mt-3">
+          <DevicesSection key={user.id} standalone focus={location.state?.focus === 'devices'
+            ? { id: location.state.deviceId, key: location.key } : undefined} />
+        </div>
+      )}
       <section id="settings" className="scroll-mt-3">
         <Config embedded />
       </section>

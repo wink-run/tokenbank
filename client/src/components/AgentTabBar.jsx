@@ -133,6 +133,10 @@ export default function AgentTabBar({
   onForgetCommunity = null,
   /** 我有多台设备时传入设备列表：每项标上所在设备 */
   meshDevices = null,
+  /** 游乐场可选的已发布 Loop；点一项进入该 Loop 的试跑 */
+  loops = [],
+  selectedLoopId = '',
+  onSelectLoop = null,
 }) {
   const { t } = useLang();
   const narrow = useWebNarrow();
@@ -229,7 +233,7 @@ export default function AgentTabBar({
   }
 
   const mainAgent = agents.find(a => a.id === mainAgentId && !a.custom && a.type !== 'assistant' && a.installed !== false);
-  const hubActive = !selectedAgent && !modelChat?.active;
+  const hubActive = !selectedAgent && !modelChat?.active && !selectedLoopId;
   // 分组：通用（应用本身）、投射的智能体、最近用过的社区智能体。组内保持原顺序
   const isExternal = (a) => a.type === 'external' || String(a.id || '').startsWith('external:');
   const groupOf = (a) => ((a.type === 'community' || a.community) ? 'hired' : isExternal(a) ? 'external' : (a.custom || a.type === 'assistant') ? 'projected' : 'general');
@@ -250,9 +254,17 @@ export default function AgentTabBar({
   const groupHead = (g) => (
     <p key={`h-${g}`} className="px-2.5 pt-2.5 pb-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">{t(`debug.tabs.group.${g}`)}</p>
   );
-  const currentName = modelChat?.active ? t('debug.tabs.modelChat') : selectedAgent
+  const selectedLoop = loops.find(loop => loop.id === selectedLoopId);
+  const currentName = modelChat?.active ? t('debug.tabs.modelChat') : selectedLoop
+    ? selectedLoop.name
+    : selectedAgent
     ? (selectedAgent.guardian ? t('debug.tabs.guardian') : selectedAgent.name)
     : t('debug.tabs.hub');
+  const visibleLoops = loops.filter(loop => {
+    if (!query.trim()) return true;
+    const q = query.trim().toLowerCase();
+    return `${loop.name || ''} ${loop.id || ''}`.toLowerCase().includes(q);
+  });
 
   return (
     /* 侧栏：偏重材料，与主内容玻璃顶栏分层，避免轻材质叠轻材质 */
@@ -338,13 +350,41 @@ export default function AgentTabBar({
           </p>
         )}
 
+        {/* 游乐场里直接选 Loop，不必先回到例程页 */}
+        {onSelectLoop && (
+          <>
+            <div className="mx-1.5 my-2.5 border-t border-zinc-200/90 dark:border-zinc-800" />
+            <p className="px-2.5 pt-1 pb-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">{t('debug.tabs.group.loop')}</p>
+            {visibleLoops.length === 0 && !query.trim() && (
+              <p className="px-2.5 py-1.5 text-[12px] text-zinc-400">{t('debug.tabs.noLoops')}</p>
+            )}
+            {visibleLoops.map(loop => {
+              const active = selectedLoopId === loop.id;
+              return (
+                <button
+                  key={loop.id}
+                  type="button"
+                  onClick={pick(() => onSelectLoop(loop))}
+                  aria-pressed={active}
+                  className={`w-full text-left px-2.5 py-1.5 text-[13px] rounded-lg ${pressCls} ${active
+                    ? 'tb-soft-bubble text-zinc-900 dark:text-zinc-100 font-medium'
+                    : 'text-zinc-800 dark:text-zinc-200 font-medium hover:bg-black/[0.05] dark:hover:bg-white/[0.06]'}`}
+                >
+                  <span className="block truncate">{loop.name}</span>
+                  {!loop.enabled && <span className="block text-[11px] font-normal text-zinc-400 truncate mt-0.5">{t('debug.tabs.loopPaused')}</span>}
+                </button>
+              );
+            })}
+          </>
+        )}
+
         {/* 分隔用留白+细线，弱化硬分割 */}
         <div className="mx-1.5 my-2.5 border-t border-zinc-200/90 dark:border-zinc-800" />
 
         {orderedAgents.map((agent, idx) => {
           const g = groupOf(agent);
           const head = (idx === 0 || groupOf(orderedAgents[idx - 1]) !== g) ? groupHead(g) : null;
-          const active = !modelChat?.active && selectedAgent?.id === agent.id;
+          const active = !modelChat?.active && !selectedLoopId && selectedAgent?.id === agent.id;
           const isMain = agent.id === mainAgentId && !agent.custom;
           const isCommunity = agent.type === 'community' || !!agent.community;
           const isCustom = !isCommunity && (agent.custom || agent.type === 'assistant');

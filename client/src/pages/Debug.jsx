@@ -4,6 +4,8 @@ import { isWebBridge } from '../api/webBridge';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { getConfig, getLocalConfig, getGateway, getApps } from '../api/adapter';
+import { loopApi } from '../api/loops';
+import { loopHref } from '../lib/loop-board.mjs';
 import { loadGatewayAvailableModels, peekGatewayAvailableModels, resolveGatewayModelType, resolveLocalGatewayBase } from '../api/gatewayModels';
 import { encodeTierModelRoute, parseRouteBinding, routeSelectValue } from '../lib/route-binding';
 import RouteSelect, { usableSceneRoutes, formatModelDropdownLabel, routeOptionValue } from '../components/RouteSelect';
@@ -1006,11 +1008,32 @@ export default function Debug() {
   const [loggingInCursorCli, setLoggingInCursorCli] = useState(false);
   const [cursorInstallError, setCursorInstallError] = useState('');
   const [agentPrompt, setAgentPrompt] = useState('');
+  // 从 Loop 页点试跑过来时，顶栏提示这是哪一条，并跟着看这次执行
+  const [loopTrial, setLoopTrial] = useState(null);
+  const pendingLoopTrial = useRef(null);
+  // 游乐场侧栏列出已发布、未归档的 Loop
+  const [playLoops, setPlayLoops] = useState([]);
+  const [loopTrialBusy, setLoopTrialBusy] = useState(false);
+  const [loopTrialError, setLoopTrialError] = useState('');
+  const loadPlayLoops = useCallback(() => {
+    loopApi('list').then(res => {
+      setPlayLoops((res?.loops || []).filter(loop => !loop.archived));
+    }).catch(() => {});
+  }, []);
   // 网关「游乐场-模型」点过来时要选中的模型。列表还在加载时先记下，避免被默认的第一个盖掉
   const pendingPlayModel = useRef('');
   // 「说一句话就办」把做事的请求交过来：放进输入框，用户确认后发送
   useEffect(() => {
     const p = location.state?.prompt;
+    // Loop 试跑：打开对应智能体，等任务号出来后把过程铺到当前标签
+    if (location.state?.loopTrial) {
+      const trial = location.state.loopTrial;
+      setLoopTrial(trial);
+      setMode('agent');
+      followLoopTrial(trial);
+      navigate(location.pathname, { replace: true, state: null });
+      return;
+    }
     // 通用智能体「游乐场-模型」：切到模型对话，并选中该行路由里的模型
     if (location.state?.playground === 'model') {
       const want = String(location.state.model || '').trim();
@@ -1522,6 +1545,7 @@ export default function Debug() {
   useEffect(() => {
     loadAgents();
     loadPromptList();
+    loadPlayLoops();
   }, []);
 
   // 主进程先返回安装结果，版本和 Cursor 登录随后推过来
@@ -1543,6 +1567,7 @@ export default function Debug() {
     if (location.pathname === '/debug' && !wasActive) {
       loadAgents({ force: true });
       loadPromptList();
+      loadPlayLoops();
     }
   }, [location.pathname]);
 
@@ -1732,6 +1757,12 @@ export default function Debug() {
       switchAgent(pendingAgent, pendingEntry);
       // switchAgent 会清掉设备；指定了某一台时再选回去
       if (pendingEntry.id !== pendingAgent.id || pendingEntry.draft) setPlayDeviceId(pendingEntry.id);
+      return;
+    }
+    if (pendingLoopTrial.current) {
+      const trial = pendingLoopTrial.current;
+      pendingLoopTrial.current = null;
+      followLoopTrial(trial);
       return;
     }
     const savedId = getStoreSelectedAgentId();
@@ -2082,6 +2113,114 @@ export default function Debug() {
     syncSessionToState(key);
     recoverStuckMirrorTask(key);
     recoverSessionHistory(key);
+  }
+
+  /** Loop 试跑：切到执行入口，隔离旧对话，落到 Loop 工作目录，再把这次执行铺到当前标签 */
+  async function followLoopTrial(trial) {
+    if (!trial?.id) return;
+    const agentId = String(trial.agentId || '');
+    const route = agentId.startsWith('agent-router-');
+    const hit = route ? null : playAgents.find(a => a.id === agentId || a.variants?.some(v => v.id === agentId));
+    if (route) {
+      setHubRouteId(agentId);
+      switchAgent(null);
+    } else if (!hit) {
+      pendingLoopTrial.current = trial;
+      if (agentId) setStoreSelectedAgentId(agentId);
+      return;
+    } else {
+      // 试跑单独开一场，避免游乐场旧对话盖住这次过程
+      switchAgent(hit, { newSession: true });
+      if (hit.id !== agentId) setPlayDeviceId(agentId);
+    }
+    const key = agentSessionKey(hit);
+    persistCurrentSessionHistory(key);
+    clearSessionTaskState(key);
+    let workingDir = String(trial.workingDir || '').trim();
+    let taskId = String(trial.taskId || '');
+    // 刚启动时任务号可能还没写上，短轮询等到出现；同时补上 Loop 工作目录
+    for (let i = 0; i < 25 && !taskId; i++) {
+      try {
+        if (trial.build) {
+          const build = await loopApi('buildGet', { id: trial.id });
+          if (!taskId) taskId = String(build?.trials?.at(-1)?.taskId || '');
+          if (!workingDir) workingDir = String(build?.plan?.working_dir || '').trim();
+        } else {
+          const row = await loopApi('get', { id: trial.id });
+          if (!taskId) taskId = String(row?.lastRun?.task_id || '');
+          if (!workingDir) workingDir = String(row?.working_dir || '').trim();
+        }
+      } catch { /* 下一轮再取 */ }
+      if (taskId) break;
+      await new Promise(r => setTimeout(r, 300));
+    }
+    if (workingDir) {
+      patchStoreSession(key, { sessionWorkingDir: workingDir, cliSessionId: null });
+      setAgentWorkingDir(workingDir);
+    }
+    syncSessionToState(key);
+    if (!taskId || !window.electronAPI?.agent?.getTaskStatus) return;
+    routeTask(taskId, key);
+    try {
+      const full = await window.electronAPI.agent.getTaskStatus(taskId);
+      if (!full?.success || !full.status) return;
+      const status = full.status;
+      const running = ['running', 'pending', 'starting'].includes(status.status);
+      const taskDir = String(status.context?.workingDir || workingDir || '').trim();
+      patchStoreSession(key, {
+        currentUserPrompt: displayPromptOf(status.prompt) || status.prompt || '',
+        currentTask: { id: taskId, status: status.status, created_at: status.created_at || Date.now() },
+        taskSteps: stepsFromTaskStatus(status),
+        taskResult: status.result || null,
+        executing: running,
+        skipHistoryRecover: 1,
+        conversationTurns: [],
+        ...(taskDir ? { sessionWorkingDir: taskDir, cliSessionId: null } : {}),
+      });
+      if (taskDir) setAgentWorkingDir(taskDir);
+      syncSessionToState(key);
+      if (running) pollTaskUntilTerminal(taskId, key, { inbound: true });
+    } catch (err) {
+      console.warn('[Debug] followLoopTrial failed:', err);
+    }
+  }
+
+  /** 侧栏选中一条 Loop：切到它的执行入口，先不启动 */
+  function selectPlayLoop(loop) {
+    if (!loop?.id) return;
+    setMode('agent');
+    setLoopTrialError('');
+    setLoopTrial({ id: loop.id, name: loop.name, agentId: loop.target, build: false });
+    const agentId = String(loop.target || '');
+    const route = agentId.startsWith('agent-router-');
+    const hit = route ? null : playAgents.find(a => a.id === agentId || a.variants?.some(v => v.id === agentId));
+    if (route) {
+      setHubRouteId(agentId);
+      switchAgent(null);
+    } else if (hit) {
+      switchAgent(hit);
+      if (hit.id !== agentId) setPlayDeviceId(agentId);
+    }
+  }
+
+  /** 在游乐场启动当前选中 Loop 的试跑，并跟上这次执行 */
+  async function startLoopTrial() {
+    if (!loopTrial?.id || loopTrial.build || loopTrialBusy) return;
+    const row = playLoops.find(loop => loop.id === loopTrial.id);
+    if (row?.trigger?.kind === 'loopApproved') return;
+    setLoopTrialBusy(true);
+    setLoopTrialError('');
+    try {
+      const run = await loopApi('run', { id: loopTrial.id });
+      const trial = { ...loopTrial, runId: run.id, taskId: run.task_id || '' };
+      setLoopTrial(trial);
+      await followLoopTrial(trial);
+      loadPlayLoops();
+    } catch (err) {
+      setLoopTrialError(err.message || String(err));
+    } finally {
+      setLoopTrialBusy(false);
+    }
   }
 
   /** 将事件里的 agentId 规范化为当前标签页 session key */
@@ -3686,6 +3825,18 @@ export default function Debug() {
   return (
     /* 顶栏拉通；智能体列表仅在 Agent 模式内容区内 */
     <div className="tb-debug-root relative h-full min-h-0 flex flex-col bg-transparent">
+      {loopTrial && <div className="electron-no-drag flex items-center gap-3 px-4 py-2 text-sm border-b border-zinc-200 dark:border-zinc-700 bg-blue-50 dark:bg-blue-950/40">
+        <span className="min-w-0 truncate">{t('ia.loop.trialPlay')} · {loopTrial.name || loopTrial.id}</span>
+        {loopTrialError && <span className="min-w-0 truncate text-red-600">{loopTrialError}</span>}
+        <button type="button" className="ml-auto text-blue-600 dark:text-blue-400 shrink-0" onClick={()=>{
+          setLoopTrial(null);
+          setLoopTrialError('');
+          // 草稿试跑回到刚才的建设页；已投产 Loop 回到详情
+          if (loopTrial.build) { navigate(-1); return; }
+          const href = loopHref(loopTrial.id);
+          navigate(href.to, href.state ? { state: href.state } : undefined);
+        }}>{t('ia.loop.trialBack')}</button>
+      </div>}
       {/* ── 顶栏两层：模式+连接 / 模型（对话选项下沉到输入区上方）── */}
       <div className={`${chromeTop} px-4 pt-3 pb-2 electron-drag ${mode === 'llm' ? 'space-y-2' : ''}`}>
 
@@ -3718,6 +3869,13 @@ export default function Debug() {
                       : execAgent?.mesh ? t('mesh.runsOnDevice', { name: execAgent.mesh.device.label })
                       : dir ? t('debug.header.inDir', { dir }) : t('debug.header.noDir')}
                   </span>
+                  {loopTrial && !loopTrial.build && (() => {
+                    const row = playLoops.find(loop => loop.id === loopTrial.id);
+                    const gated = row?.trigger?.kind === 'loopApproved';
+                    // 以当前标签是否在跑为准，避免列表里的上次状态把按钮一直锁住
+                    return <button type="button" className="electron-no-drag shrink-0 rounded-lg bg-blue-600 px-2.5 py-1 text-xs text-white disabled:opacity-40"
+                      disabled={loopTrialBusy || executing || gated} onClick={startLoopTrial}>{t('ia.create.trial')}</button>;
+                  })()}
                 </span>
               );
             })()}
@@ -3830,8 +3988,11 @@ export default function Debug() {
             agents={playAgents}
             selectedAgent={selectedAgent}
             mainAgentId={mainAgentId}
-            onSelect={(agent) => { if (mode !== 'agent') setMode('agent'); switchAgent(agent); }}
-            modelChat={{ active: mode === 'llm', onSelect: () => setMode('llm') }}
+            onSelect={(agent) => { setLoopTrial(null); setLoopTrialError(''); if (mode !== 'agent') setMode('agent'); switchAgent(agent); }}
+            modelChat={{ active: mode === 'llm', onSelect: () => { setLoopTrial(null); setLoopTrialError(''); setMode('llm'); } }}
+            loops={playLoops}
+            selectedLoopId={loopTrial && !loopTrial.build ? loopTrial.id : ''}
+            onSelectLoop={selectPlayLoop}
             onHireMore={() => navigate('/gateway', { state: { gatewayTab: 'community', communityMarket: true } })}
             onForgetCommunity={async (agent) => {
               try { await window.electronAPI?.agent?.forgetCommunity?.(agent.id); } catch { /* 移不掉就留着 */ }

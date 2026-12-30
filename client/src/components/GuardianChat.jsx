@@ -93,10 +93,25 @@ export default function GuardianChat({ embedded = false, initialQuestion = '', c
     await loadRecords();
   }, [api, apply, loadRecords]);
 
+  // 工作台和管家页都会缓存，每次点击查看只消费一次路由中的快照。
+  const workspaceBrief = !embedded && location.pathname === '/guardian' && location.state?.workspaceBrief;
+  const opened = useRef(null);
+  const [localBrief, setLocalBrief] = useState(null);
   // 打开：问候 / 简报，并把消息标成已读（侧边栏的未读标记随之清掉）
   useEffect(() => {
     if (!api?.convoOpen) return;
-    api.convoOpen().then((r) => {
+    if (opened.current && (!workspaceBrief || opened.current === location.key)) return;
+    opened.current = location.key;
+    // 旧版桌面主进程会忽略打开参数。先展示快照，收到对应的持久化消息后只展示后者。
+    if (workspaceBrief) {
+      const { title, items } = workspaceBrief;
+      setLocalBrief({ id: 'workspace-' + location.key, workspaceBriefId: location.key,
+        from: 'guardian', at: Date.now(), text: [title, ...items].join('\n'), items });
+      navigate(location.pathname, { replace: true, state: null });
+    }
+    api.convoOpen(workspaceBrief ? { workspaceBrief: { ...workspaceBrief, id: location.key } } : undefined).then((r) => {
+      if (r?.success === false) throw new Error(r.error || t('board.noChat'));
+      setSendError('');
       apply(r);
       loadRecords();
       if (pendingAutoSend.current) {
@@ -105,16 +120,18 @@ export default function GuardianChat({ embedded = false, initialQuestion = '', c
         setTimeout(() => sendRef.current?.(v), 0);
       }
       try { window.dispatchEvent(new Event('tb-guardian-changed')); } catch { /* ignore */ }
-    }).catch(() => {});
-  }, [api, apply, loadRecords]);
+    }).catch(err => setSendError(err.message || t('board.noChat')));
+  }, [api, apply, loadRecords, workspaceBrief, location.key, location.pathname, navigate, t]);
 
   // 有回答在路上时跟得紧一点，正文才能一段段长出来；平时慢一点看有没有新推送
   const waiting = messages.some(m => m.pending);
   useDisplayPolling(refresh, waiting ? 1000 : 15000);
 
-  const timeline = chatTimeline(messages, records);
+  const showLocal = localBrief && !messages.some(m => m.workspaceBriefId === localBrief.workspaceBriefId);
+  const timeline = chatTimeline(showLocal ? [...messages, localBrief] : messages, records);
+  const lastId = timeline.at(-1)?.id;
   const lastLen = timeline.length ? String(timeline[timeline.length - 1]?.text || '').length : 0;
-  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [timeline.length, waiting, lastLen]);
+  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [timeline.length, waiting, lastLen, lastId]);
 
   if (!api?.convoOpen) return null;
 

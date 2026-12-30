@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLang } from '../store/lang';
+import { loopHref } from '../lib/loop-board.mjs';
 
 export default function FailedTasks({ onClose }) {
   const { t } = useLang();
@@ -72,7 +73,7 @@ export default function FailedTasks({ onClose }) {
             <p className="whitespace-pre-wrap">{task.prompt}</p>
             <p className="my-2 text-red-600 dark:text-red-400">{task.error}</p>
             {task.loopId ? (
-              <button type="button" className={action} onClick={() => navigate('/loops', {state:{openLoop:task.loopId}})}>{t('mobile.work.openLoop')} ›</button>
+              <button type="button" className={action} onClick={() => { const href=loopHref(task.loopId); navigate(href.to, href.state ? {state:href.state} : undefined); }}>{t('mobile.work.openLoop')} ›</button>
             ) : submitted[task.id] ? (
               <p role="status">{t('mobile.work.submitted')} · {submitted[task.id]}</p>
             ) : task.manual && task.prompt ? (

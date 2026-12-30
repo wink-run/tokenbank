@@ -51,9 +51,22 @@ function initialSidebarCollapsed() {
 }
 
 /** 侧边栏主页面：切换时保持挂载以保留 state（如 Debug Agent 会话） */
+function LegacyDevices() {
+  const { pathname, state } = useLocation();
+  return pathname === '/devices'
+    ? <Navigate to="/account" replace state={{ ...state, focus: 'devices' }} />
+    : null;
+}
+
 const KEEP_ALIVE_ROUTE_CONFIGS = [
+  { path: '/devices', Component: LegacyDevices, requireLogin: true },
   { path: '/circles/:circleId', Component: CircleDetail, requireLogin: true, guestPreview: 'circles' },
-  ...(workspaceEnabled ? [{ path:'/home', Component:LoopWorkspace, requireAuthed:true }] : []),
+  ...(workspaceEnabled ? [
+    { path:'/home', Component:LoopWorkspace, requireAuthed:true },
+    { path:'/groups', Component:LoopWorkspace, requireAuthed:true },
+    { path:'/groups/:groupId', Component:LoopWorkspace, requireAuthed:true },
+    { path:'/loops/:loopId', Component:LoopWorkspace, requireAuthed:true },
+  ] : []),
   { path: '/gateway', Component: Gateway, requireAuthed: true },
   ...(isNativeApp() ? [{ path: '/loops', Component: Loops, requireAuthed: true }] : []),
   { path: '/providers', Component: Providers, requireAuthed: true },
@@ -98,6 +111,10 @@ function Layout() {
 
   const location = useLocation();
   const isLegacyCircles = location.pathname === '/circles' || location.pathname === '/circles/browse';
+  // 新建例程表单会清掉 location.state，离开 /loops 前继续挂着这一页
+  const loopCreateHold = useRef(false);
+  if (location.state?.createLoop) loopCreateHold.current = true;
+  if (location.pathname !== '/loops') loopCreateHold.current = false;
   const keepAliveMatch = useMemo(
     () => findRouteConfig(KEEP_ALIVE_ROUTE_CONFIGS, location.pathname),
     [location.pathname],
@@ -258,6 +275,10 @@ function Layout() {
             <BackendSettings underBar={nativeInner} onBack={() => navigate(authed ? HOME : '/login', { replace: true })} />
           </div>
         )}
+        {/* 旧「接入」菜单已撤，书签转到工作台 */}
+        {workspaceEnabled && location.pathname === '/access' && (
+          <Navigate to="/home" replace />
+        )}
         {/* 圈子已并入「交易」：旧入口统一转到交易 → 圈子 */}
         {isLegacyCircles && (
           <Navigate
@@ -266,8 +287,18 @@ function Layout() {
             state={{ ...(location.state || {}), tradeTab: 'circles', circlesView: location.pathname === '/circles/browse' ? 'discover' : 'mine' }}
           />
         )}
-        {!native && authed && location.pathname === '/loops' && (
-          <Navigate to="/gateway" replace state={{ ...location.state, gatewayTab: 'loops' }} />
+        {!native && authed && location.pathname === '/loops' && !(workspaceEnabled && (location.state?.createLoop || loopCreateHold.current)) && (
+          <Navigate
+            to={workspaceEnabled
+              ? (location.state?.openLoop ? '/loops/' + encodeURIComponent(location.state.openLoop) : '/home')
+              : '/gateway'}
+            replace
+            state={workspaceEnabled ? null : { ...location.state, gatewayTab: 'loops' }}
+          />
+        )}
+        {/* 工作台开启后，从智能体页新建例程仍走旧表单，保存后再进详情页 */}
+        {workspaceEnabled && !native && authed && location.pathname === '/loops' && (location.state?.createLoop || loopCreateHold.current) && (
+          <div className="h-full min-h-0"><Loops /></div>
         )}
         {!keepAliveMatch && location.pathname !== '/loops' && !isLegacyCircles && location.pathname !== '/login' && location.pathname !== '/' && !(native && (location.pathname === '/backend' || location.pathname === '/home' || location.pathname === '/debug')) && (
           <Navigate to={authed ? HOME : '/login'} replace />

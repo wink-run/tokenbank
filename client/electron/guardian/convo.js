@@ -136,9 +136,18 @@ function greet() {
 }
 
 /** 打开对话页：问候 / 简报，全部标成已读 */
-function open() {
+function open(options) {
   greet();
   brief();
+  // 工作台快照用可引用的对话条目展示，和静默记录的自动摘要分开。
+  const report = options?.workspaceBrief;
+  if (typeof report?.title === 'string' && Array.isArray(report.items)) {
+    const items = report.items.filter(item => typeof item === 'string' && item.trim()).map(item => item.slice(0, 500));
+    if (items.length) {
+      const text = [report.title.slice(0, 80), ...items].join('\n');
+      add({ from: 'guardian', text, items, read: true, workspaceBriefId: report.id });
+    }
+  }
   const list = all().map(m => (m.read ? m : { ...m, read: true }));
   save(list);
   return { messages: list.slice(-80), runtime: require('./engine').status() };

@@ -11,6 +11,7 @@ import { parseAssistantEditorContent } from '../lib/assistant-nl-create';
 import { useLang } from '../store/lang';
 import { getConfig, getLocalConfig, getApps, getGateway } from '../api/adapter';
 import { loopApi } from '../api/loops';
+import { loopHref } from '../lib/loop-board.mjs';
 import { resolveBrandIcon } from '../lib/brandIcons';
 import { buildInvokeText, copyText } from '../lib/resource-enable';
 import { useMeshDevices, devicesHaving, remoteOnly } from '../api/meshDevices';
@@ -516,7 +517,7 @@ function TodayTaskList({ activeOnly = false, agentId, target = agentId, returnTa
                             <div>
                               <div className="sm:hidden text-zinc-500">{when(task.started_at || task.created_at)} · {durationOf(task)}</div>
                               {task.loopId && <button type="button" className="mb-2 text-blue-500"
-                                onClick={() => { onClose(); navigate('/loops', {state:{openLoop:task.loopId}}); }}>
+                                onClick={() => { onClose(); const href=loopHref(task.loopId); navigate(href.to, href.state ? {state:href.state} : undefined); }}>
                                 {t('loops.history')} · {t('runtime.loop')} ›</button>}
                               {task.parentTaskId && <p className="break-all">{t('runtime.parent')} · {task.parentTaskId}</p>}
                               <div className="text-zinc-400 mb-1">{t('gw2.task.input')}</div>
@@ -1100,7 +1101,7 @@ export const MAIN_BUTTON_CLASS = BTN_MAIN;
 export { Toolbar as GatewayToolbar, BTN as ROW_BUTTON_CLASS };
 
 /** 「智能体」标签里的分组：一次只看一组，页面不会太长 */
-export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoops }) {
+export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoops, routeLog }) {
   const { t } = useLang();
   const location = useLocation();
   const setTab = onTab;
@@ -1180,12 +1181,14 @@ export function AgentsSubTabs({ tab, onTab, renderApps, renderRoutes, renderLoop
     { id: 'ext', label: t('gw2.sub.ext', { n: extN }), badge: local?.pending ? t('gw2.ext.pendingN', { n: local.pending }) : '', tone: 'amber' },
     { id: 'community', label: t('gw2.sub.community', { n: communityN }) },
     // 桌面端的路由与例程并排靠右，手机从工作台进入例程。例程不含已归档。
-    { id: 'routes', label: t('gw2.route.count', { n: agentRoutes }), right: true },
-    ...(renderLoops ? [{ id: 'loops', label: t('loops.titleCount', { n: loopsN || 0 }) }] : []),
+    ...(renderLoops ? [{ id: 'loops', label: t('loops.titleCount', { n: loopsN || 0 }), right: true }] : []),
+    { id: 'routes', label: t('gw2.route.count', { n: agentRoutes }), right: !renderLoops },
+    { id: 'gateway', label: t('gateway.log.title') },
   ];
   return (
     <div>
       <SubTabBar items={items} value={tab} onChange={setTab} />
+      {tab === 'gateway' && routeLog}
       {tab === 'apps' && (
         <div>
           {renderApps()}

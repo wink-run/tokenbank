@@ -211,14 +211,16 @@ export function isPhoneSessionKey(key) {
 
 /** 其他设备派来的任务事件：本机没在「历史会话」里点开它，就不往任何标签里放（免得占了正开着的会话） */
 export function isUnroutedInboundEvent(data) {
-  if (String(data?.sessionKey || '').startsWith('loop:')) return true;
+  // 后台 Loop 默认不进游乐场；用户点了试跑并绑到标签后，才跟着看
+  if (String(data?.sessionKey || '').startsWith('loop:')) return !store.taskRoutes[data.taskId];
   return !!data && isInboundSessionKey(data.sessionKey) && !store.taskRoutes[data.taskId];
 }
 
 /** 从任务记录推断应展示在哪个 Agent 标签页 */
 export function inferSessionKeyFromTask(status) {
   const ctx = status.context || {};
-  if (ctx.loopId || String(ctx.sessionKey || '').startsWith('loop:')) return null;
+  // 只有试跑时主动绑过的 Loop 任务，才出现在游乐场当前标签
+  if (ctx.loopId || String(ctx.sessionKey || '').startsWith('loop:')) return store.taskRoutes[status.id] || null;
   // 社区接单不归属本机游乐场标签
   if (ctx.clientId === 'contribute') return null;
   if (typeof ctx.sessionKey === 'string' && ctx.sessionKey.startsWith('contribute:')) return null;

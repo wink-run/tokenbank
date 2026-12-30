@@ -74,13 +74,15 @@ function group(service,{loopIds,name,goal}) {
   }).immediate();
 }
 
-function results(db,{before}={}) {
+function results(db,{before,asOf}={}) {
   const cursor=before ? db.prepare('SELECT rowid n FROM loop_runs WHERE id=?').get(before)?.n : null;
   if (before && !cursor) fail('记录已清理，请重新打开');
+  const windowed=Number.isFinite(asOf);
   const rows=db.prepare(`SELECT r.id,r.loop_id,l.name,r.finished_at,substr(r.summary,1,500) AS summary
     FROM loop_runs r JOIN loops l ON l.id=r.loop_id
     WHERE l.archived=0 AND r.history_epoch=l.history_epoch AND r.status='completed'
-      AND r.rowid<? ORDER BY r.rowid DESC LIMIT 21`).all(cursor ?? Number.MAX_SAFE_INTEGER);
+      ${windowed?'AND r.finished_at>? AND r.finished_at<=?':''}
+      AND r.rowid<? ORDER BY r.rowid DESC LIMIT 21`).all(...(windowed?[asOf-86400000,asOf]:[]),cursor ?? Number.MAX_SAFE_INTEGER);
   return {items:rows.slice(0,20),more:rows.length>20};
 }
 
@@ -166,7 +168,7 @@ function boardRows(db,id) {
       (SELECT run_id FROM loop_handoffs WHERE destination=l.id AND state='pending' ORDER BY rowid LIMIT 1) AS pendingRun,
       (SELECT state FROM loop_handoffs WHERE destination=l.id AND decided_at IS NOT NULL ORDER BY decided_at DESC,rowid DESC LIMIT 1) AS decision,
       (SELECT max(decided_at) FROM loop_handoffs WHERE destination=l.id) AS decidedAt,
-      o.version objectiveVersion,o.business,o.technical,d.revision verdictRevision,d.accepted,d.run_id evidence,
+      o.version objectiveVersion,o.business,o.technical,o.eval,d.revision verdictRevision,d.accepted,d.run_id evidence,
       r.objective_version AS runObjective,r.finished_at, r.retry_of, r.sent_feedback,
       r.source_run AS sourceRun,r.executor_ref,r.task_id,r.stop_kind,
       r.id AS run_id,r.goal_version,r.scene_id AS run_scene,r.status,r.created_at,r.waiting,r.error,substr(r.summary,1,160) AS summary,
@@ -200,12 +202,12 @@ function readBoard(db,withActivity,now) {
   }
   const scenes = new Map();
   for (const row of rows) {
-    const { objectiveVersion,business,technical,verdictRevision,accepted,evidence,runObjective,updated_at, history_epoch, controlSeq, scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, finished_at, retry_of, sourceRun, executor_ref, task_id, stop_kind, sent_feedback, problem, criteria, waiting, error, summary, ...loop } = row;
+    const { objectiveVersion,business,technical,eval:evalValue,verdictRevision,accepted,evidence,runObjective,updated_at, history_epoch, controlSeq, scene_id:storedId, scene_name, goal, version, revision, confirmed, reviewed_at, run_id, goal_version, run_scene, trigger_json, status, created_at, finished_at, retry_of, sourceRun, executor_ref, task_id, stop_kind, sent_feedback, problem, criteria, waiting, error, summary, ...loop } = row;
     const id = version ? storedId : DEFAULT_SCENE;
     if (!scenes.has(id)) scenes.set(id, { id, name:scene_name || '默认组', goal:goal || '', problem:problem || '', criteria:criteria || '', version:version || 0,
       review:{ revision:revision || 0, confirmed:!!confirmed, at:reviewed_at }, loops:[] });
     scenes.get(id).loops.push({
-      objective:objectiveVersion ? {version:objectiveVersion,business,technical,revision:verdictRevision||0,
+      objective:objectiveVersion ? {version:objectiveVersion,business,technical,eval:evalValue||'',revision:verdictRevision||0,
         accepted:!!accepted,evidence,ready:!accepted && runObjective===objectiveVersion && status==='completed' && !!summary?.trim()} : null,
       ...loop, ...(withActivity ? {controlKey:controlKey(row),day:totals.get(row.id) || {completed:0,failed:0}} : {}),
       enabled:!!loop.enabled, needs_attention:!!loop.needs_attention,
@@ -311,7 +313,7 @@ function create(service, input) {
       .get(name,prompt,scene?.id || null,scene?.id || null);
     if (duplicate) fail('已有同名或相同任务的例程，请复用或修改方案');
     const result = service.saveLocked({ name, prompt, target:input.target, trigger:input.trigger,
-      working_dir:input.working_dir, collaboration:input.collaboration, enabled:input.enabled === true });
+      working_dir:input.working_dir, skills:input.skills, collaboration:input.collaboration, enabled:input.enabled === true });
     if (input.objective) require('./loop-objectives').save(service,{...input.objective,id:result.id,version:0});
     if (scene) attach(service,scene,result.id);
     else if (!unassigned) writeGoal(service,result.id,0,field(input.sceneName || name,60),field(input.sceneGoal || name,300),input);
@@ -329,6 +331,13 @@ function create(service, input) {
       .run(requestId,fingerprint,result.id);
     return result;
   }).immediate();
+}
+
+/** 和看板同一套归属：有组版本用组 id，否则进默认组 */
+function sceneIdOf(db, loopId) {
+  const stored = db.prepare('SELECT scene_id FROM loop_scene_members WHERE loop_id=?').get(loopId)?.scene_id || loopId;
+  const version = db.prepare('SELECT max(version) v FROM loop_scene_goals WHERE scene_id=?').get(stored)?.v;
+  return version ? stored : DEFAULT_SCENE;
 }
 
 function beforeArchive(db, id) {
@@ -401,4 +410,4 @@ function resources(db, agents, now) {
   };
 }
 
-module.exports = { product, failureKind, verifyControl, workLog, group, results, review, resources, install, board, create, join, edit, beforeArchive, remove };
+module.exports = { product, failureKind, verifyControl, workLog, group, results, review, resources, install, board, create, join, edit, beforeArchive, remove, sceneIdOf, DEFAULT_SCENE };

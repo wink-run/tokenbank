@@ -128,7 +128,7 @@ const guardian = {
   setSettings: call('guardian:setSettings', {}),
   listRecords: call('guardian:listRecords', {}),
   undo: (id) => invoke('guardian:undo', id),
-  convoOpen: () => invoke('guardian:convoOpen'),
+  convoOpen: (options) => invoke('guardian:convoOpen', options),
   convoList: () => invoke('guardian:convoList'),
   convoSay: (text) => invoke('guardian:convoSay', text),
   convoQuick: (id, index) => invoke('guardian:convoQuick', id, index),

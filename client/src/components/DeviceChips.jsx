@@ -117,7 +117,7 @@ export default function DeviceChips({ devices = [], small = false, className = '
       return (
         <button key={d.device_id} type="button" data-device-chip className="min-w-0 max-w-full hover:underline" onClick={e => {
           e.stopPropagation();
-          navigate('/gateway', { state: { focus: 'devices', deviceId: d.device_id } });
+          navigate('/account', { state: { focus: 'devices', deviceId: d.device_id } });
         }}>{chip}</button>
       );
     }
@@ -157,7 +157,7 @@ export default function DeviceChips({ devices = [], small = false, className = '
                 <button key={d.device_id} type="button" className="block w-full text-left hover:bg-zinc-50 dark:hover:bg-zinc-700/60" onClick={e => {
                   e.stopPropagation();
                   setListBox(null);
-                  navigate('/gateway', { state: { focus: 'devices', deviceId: d.device_id } });
+                  navigate('/account', { state: { focus: 'devices', deviceId: d.device_id } });
                 }}>{row}</button>
               );
             }

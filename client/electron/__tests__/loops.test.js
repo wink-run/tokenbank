@@ -132,10 +132,57 @@ test('archive is reversible, cancellation does not claim success when remote is 
   f.executor.cancel=async()=>({unreachable:true,error:'offline'});await assert.rejects(f.s.cancel(row.id),/offline/);assert.equal(f.s.get(row.id).lastRun.status,'running');
   f.executor.cancel=async()=>({success:true});await f.s.cancel(row.id);f.s.archive(row.id,true);await assert.rejects(f.s.run(row.id),/已归档/);
   const restored=f.s.archive(row.id,false);assert.equal(restored.runs.length,1);assert.equal(restored.enabled,false);
-  assert.throws(()=>f.s.remove(row.id),/归档/);
-  f.s.archive(row.id,true);f.s.remove(row.id);
+  f.s.archive(row.id,true);
+  // 归档后列表仍带组 id 和目标，工作台才能把这条 Loop 找回来并展示详情
+  const archived=f.s.list().find(item=>item.id===row.id);
+  assert.equal(archived.sceneId,'@default');
+  assert.equal(archived.objective,null);
+  f.s.remove(row.id);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM loops WHERE id=?').get(row.id).n,0);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM loop_runs WHERE loop_id=?').get(row.id).n,0);
+});
+test('修改定义会同步 LOOP.md，改名时整包一起挪走',t=>{
+  const f=setup(t),pack=require('../loop-package');
+  const row=f.create({name:'新闻入库',prompt:'old prompt',trigger:{kind:'manual'}});
+  const dir=pack.ensureLoopMarkdown(row.name,pack.canonicalMarkdown({
+    name:row.name,prompt:'old prompt',target:'codex',trigger:{kind:'manual'},
+  },{business:'保留目标',eval:'保留验收'}));
+  fs.writeFileSync(path.join(dir,'LOOP.md'),`---
+name: "新闻入库"
+trigger: "manual"
+target: "codex"
+---
+
+## Goal
+保留目标
+
+## 过程说明
+执行入口  codex
+
+自定义过程不要被覆盖
+
+## Eval
+保留验收
+`);
+  f.s.save({id:row.id,name:'新闻入库改',target:'claude-code',trigger:{kind:'interval',minutes:15}});
+  const next=pack.packageDir('新闻入库改');
+  assert.ok(next);
+  assert.equal(pack.packageDir('新闻入库'),'');
+  const md=fs.readFileSync(path.join(next,'LOOP.md'),'utf8');
+  assert.match(md,/name: ["']?新闻入库改/);
+  assert.match(md,/claude-code/);
+  assert.match(md,/every 15 min/);
+  assert.match(md,/自定义过程不要被覆盖/);
+  assert.match(md,/保留目标/);
+  assert.match(md,/保留验收/);
+});
+test('未发布的 Loop 可以直接删除，已发布的要先下线',async t=>{
+  const f=setup(t),row=f.create();
+  assert.equal(f.s.get(row.id).enabled,true);
+  assert.throws(()=>f.s.remove(row.id),/下线/);
+  f.s.pause(row.id,false);
+  f.s.remove(row.id);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM loops WHERE id=?').get(row.id).n,0);
 });
 test('a stalled status query is bounded and does not forget the original task',async t=>{
   const f=setup(t),row=f.create();await f.s.run(row.id);await drain();
@@ -306,6 +353,21 @@ test('three-stage handoff forwards summaries, rejects cycles and stops on failur
   f.tasks.set('task-2',{status:'failed',error:'oops'});await settle(f);
   assert.equal(f.calls.length,3);
   f.s.archive(a.id,true);assert.throws(()=>f.s.remove(a.id),/下游/);
+});
+test('上游例程失败会触发 loopFailed 下游，成功不会触发',async t=>{
+  const f=setup(t),up=f.create({name:'上游'});
+  const down=f.create({name:'失败接手',trigger:{kind:'loopFailed',loopId:up.id}});
+  await f.s.run(up.id);await drain();
+  f.tasks.set('task-0',{status:'completed',result:{summary:'ok'}});
+  await settle(f);
+  assert.equal(f.calls.length,1);
+  await f.s.run(up.id);await drain();
+  f.tasks.set('task-1',{status:'failed',error:'upstream boom'});
+  await settle(f);
+  assert.equal(f.calls.length,3);
+  assert.equal(f.calls[2].options.loopId,down.id);
+  assert.match(f.calls[2].prompt,/upstream boom/);
+  assert.throws(()=>normalizeTrigger({kind:'loopFailed'}));
 });
 test('editing a subscription cannot forward queued data to a different executor',async t=>{
   const f=setup(t),r=f.create({trigger:{kind:'taskFailed',agentId:'codex'}});
@@ -503,6 +565,9 @@ test('home reports a failure category only. Results exclude failure, old scope a
   f.tasks.set('task-1',{status:'completed',result:{summary:'ok'}});await f.s.tick();
   const hit=scenes.results(f.db).items[0];
   assert.equal(hit.summary,'ok');
+  assert.equal(scenes.results(f.db,{asOf:hit.finished_at}).items[0].id,hit.id);
+  assert.deepEqual(scenes.results(f.db,{asOf:hit.finished_at+86400000}).items,[]);
+  assert.deepEqual(scenes.results(f.db,{asOf:hit.finished_at-1}).items,[]);
   assert.deepEqual(scenes.results(f.db,{before:hit.id}).items,[]);
   assert.throws(()=>scenes.results(f.db,{before:'missing'}),{status:409});
   f.s.archive(a.id,true);
@@ -880,7 +945,8 @@ test('staged plans persist with no resources or schedules and never send test ev
   await assert.rejects(builds.publish(f.s,{...next,confirm:true}));
   assert.throws(()=>builds.discard(f.s,next));
   const stopped=await builds.cancel(f.s,next);
-  assert.equal(stopped.trials[0].status,'failed');
+  assert.equal(stopped.trials[0].status,'cancelled');
+  assert.equal(stopped.trials[0].issue,null);
   builds.discard(f.s,stopped);
 });
 test('one explicit launch per revision, sequential evidence, human gate survives atomic publication',async t=>{
@@ -1104,12 +1170,14 @@ test('attribution follows task IDs across delegation, excludes unrelated traffic
   add('task-1','editor',null,{total_tokens:15});
   add('unrelated','reader',null,{total_tokens:99999});
   const board=()=>scenes.board(f.db,true,f.s.now()).scenes[0];
-  assert.deepEqual(board().accounting,{participants:2,tokens:40,missing:0,unknown:0});
+  assert.deepEqual(board().accounting,{participants:2,tokens:40,missing:0,unknown:0,agents:['editor','reader'],cost:null,costMissing:3});
   assert.doesNotMatch(JSON.stringify(board()),/private ledger/);
   assert.equal(board().loops.find(l=>l.id===a.id).accounting.tokens,25);
   add('child3','reader','task-0',null);
   assert.equal(board().accounting.missing,1);
   assert.equal(board().accounting.tokens,40);
+  assert.equal(board().accounting.cost,null);
+  assert.equal(board().accounting.costMissing,4);
   f.advance(86400001);
   assert.equal(board().accounting.tokens,0);
   const run=await f.s.run(a.id);await drain();
@@ -1117,6 +1185,17 @@ test('attribution follows task IDs across delegation, excludes unrelated traffic
   await f.s.tick();
   assert.equal(board().accounting.tokens,22);
   assert.equal(board().accounting.participants,null);
+});
+test('loop usage cost comes from receipts and is listed per loop',async t=>{
+  const f=setup(t);
+  const a=scenes.create(f.s,proposal({objective:contract}));
+  const run=await f.s.run(a.id);await drain();f.s.finish(run.id,'completed','ok','');
+  f.db.prepare('INSERT INTO agent_tasks(id,agent_id,context,status,result) VALUES(?,?,?,?,?)')
+    .run('task-0','editor',JSON.stringify({}),'completed',JSON.stringify({usage:{total_tokens:10,cost:0.12}}));
+  const board=scenes.board(f.db,true,f.s.now()).scenes[0];
+  assert.equal(board.accounting.cost,0.12);
+  assert.equal(board.accounting.costMissing,0);
+  assert.equal(board.loops[0].accounting.cost,0.12);
 });
 test('independent build isolates samples and publishes independent triggers plus an explicit handoff',async t=>{
   const f=setup(t);
@@ -1160,6 +1239,7 @@ test('a product vision can exist before its first Loop and survive retirement of
   assert.equal(board().scenes.length,1);
   assert.equal(board().scenes[0].loops.length,0);
   assert.equal(board().scenes[0].accounting.tokens,0);
+  assert.equal(board().scenes[0].accounting.cost,0);
   assert.equal(scenes.workLog(f.db,{id,version:1}).items[0].summary,productInput.goal);
   const a=f.create();
   scenes.join(f.s,{id,version:1,loopId:a.id});
@@ -1199,6 +1279,43 @@ test('single drafts publish independently, with no new groups, shared trials, or
   assert.equal(groups[0].loops.length,2);
   assert.equal(groups[0].goal,'Better news');
 });
+test('republishing a same-name Loop updates the existing definition',async t=>{
+  const f=setup(t),{id}=scenes.product(f.s,productInput);
+  let first=await checkedStep(f,solo(f,id,1),0);
+  const live=await builds.publish(f.s,{...first,confirm:true});
+  const before=f.s.get(live.loopId);
+  // 再次导入同名包：应更新原 Loop，而不是被同名拦住
+  const projectDir=fs.mkdtempSync(path.join(os.tmpdir(),'tb-loop-work-'));
+  t.after(()=>fs.rmSync(projectDir,{recursive:true,force:true}));
+  let again=builds.save(f.s,{requestId:'a'.repeat(32),phase:'debug',plan:{
+    single:true,groupId:id,trigger:{kind:'manual'},sample:'isolated example r',
+    working_dir:projectDir,skills:['pings-news-ingest'],
+    steps:[{name:before.name,prompt:'Use skill atoms',target:'codex',objective:contract}],
+  }});
+  again=await checkedStep(f,again,0);
+  const updated=await builds.publish(f.s,{...again,confirm:true});
+  assert.equal(updated.loopId,live.loopId);
+  assert.equal(f.s.list().filter(row=>row.name===before.name).length,1);
+  const row=f.s.get(live.loopId);
+  assert.equal(row.prompt,'Use skill atoms');
+  // 没有 LOOP.md 的项目目录仍可作为工作目录；包本身落在测试 HOME 的 .tokenbank 下
+  assert.equal(row.working_dir,projectDir);
+  assert.deepEqual(row.skills,['pings-news-ingest']);
+  assert.ok(require('../loop-package').packageDir(before.name));
+  // 同组再留一份同名草稿，投产后不应继续出现在建设中
+  const leftover=builds.save(f.s,{requestId:'b'.repeat(32),phase:'debug',plan:{
+    single:true,groupId:id,trigger:{kind:'manual'},sample:'leftover',
+    steps:[{name:before.name,prompt:'old draft',target:'codex',objective:contract}],
+  }});
+  let third=builds.save(f.s,{requestId:'c'.repeat(32),phase:'debug',plan:{
+    single:true,groupId:id,trigger:{kind:'manual'},sample:'isolated example r2',
+    steps:[{name:before.name,prompt:'Use skill atoms again',target:'codex',objective:contract}],
+  }});
+  third=await checkedStep(f,third,0);
+  await builds.publish(f.s,{...third,confirm:true});
+  assert.equal(builds.list(f.db).some(item=>item.id===leftover.id),false);
+  assert.equal(f.s.list().filter(item=>item.name===before.name).length,1);
+});
 test('one draft can select an existing source without executing it, then await actual human approval',async t=>{
   const f=setup(t),{id}=scenes.product(f.s,productInput);
   const upstream=f.create({enabled:true});
@@ -1224,4 +1341,134 @@ test('discarding a draft leaves the other intact, including in the virtual defau
   assert.equal(f.s.list().length,1);
   assert.equal(scenes.board(f.db).scenes[0].loops[0].name,'News 2');
   assert.equal(f.db.prepare('SELECT count(*) n FROM loop_scene_goals').get().n,0);
+});
+
+test('workspace brief opens as one readable guardian message without repeating on regular open', t => {
+  setup(t);
+  const convo = require('../guardian/convo');
+  const items = ['近 24 小时完成 2 次执行', '2 条异常', '默认组 / 新闻 · 1 条异常'];
+  const options = { workspaceBrief: { id: 'view-1', title: '管家简报', items } };
+  const message = convo.open(options).messages.at(-1);
+  assert.equal(message.from, 'guardian');
+  assert.equal(message.read, true);
+  assert.ok(!message.brief);
+  assert.equal(message.workspaceBriefId, 'view-1');
+  assert.deepEqual(message.items, items);
+  assert.equal(message.text, ['管家简报', ...items].join('\n'));
+  assert.equal(convo.open().messages.filter(m => m.text === message.text).length, 1);
+  assert.notEqual(convo.open(options).messages.at(-1).id, message.id);
+});
+
+test('trial and production supply the same package skill references without relying on an explicit prompt',async t=>{
+  const f=setup(t),{id}=scenes.product(f.s,productInput);
+  const draft=solo(f,id,1);
+  const dir=require('../loop-package').installedDir('News 1');
+  fs.mkdirSync(path.join(dir,'skills','sample'),{recursive:true});
+  fs.writeFileSync(path.join(dir,'LOOP.md'),'# Example');
+  const file=path.join(dir,'skills','sample','SKILL.md');
+  fs.writeFileSync(file,'---\ndescription: Summarize documents\n---\nPRIVATE_BODY');
+  const verified=await checkedStep(f,draft,0);
+  const live=await builds.publish(f.s,{...verified,confirm:true});
+  await f.s.run(live.loopId);await drain();
+  assert.equal(f.calls.length,2);
+  for(const call of f.calls){
+    assert.ok(call.prompt.includes(JSON.stringify(file)));
+    assert.match(call.prompt,/Summarize documents/);
+    assert.doesNotMatch(call.prompt,/PRIVATE_BODY/);
+  }
+});
+
+test('real run.py: trial, publish, manual, Webhook deduplication and interval bypass agent dispatch',async t=>{
+  const f=setup(t), pack=require('../loop-package');
+  const sample=pack.installPackage(path.resolve(__dirname,'../../examples/loops/python-batch'));
+  const approvals=[];
+  f.s.programs.confirm=async ({trial})=>{approvals.push(trial);return true;};
+  let agentLookups=0;
+  f.s.resolveHarness=f.s.buildTargets=async()=>{agentLookups++;throw Error('unexpected agent');};
+  const b=builds.save(f.s,{phase:'debug',requestId:'5'.repeat(32),plan:{
+    single:true,groupId:'@default',trigger:{kind:'interval',minutes:1,webhook:sample.trigger.webhook},
+    steps:[{name:sample.name,target:sample.target,objective:sample.objective}],
+  }});
+  const trial=await builds.trial(f.s,{...b,index:0,confirm:true});
+  assert.equal(trial.trials[0].status,'running');
+  await f.s.programs.tasks.get(trial.trials[0].taskId).done;
+  const checked=await builds.refresh(f.s,b.id);
+  assert.match(checked.trials[0].summary,/试跑 · 2 条文本 · 6 个字符/);
+  const accepted=builds.accept(f.s,checked);
+  const {loopId}=await builds.publish(f.s,{...accepted,confirm:true});
+  assert.deepEqual(approvals,[true,false]);
+  const check=async expected=>{
+    const record=f.s.get(loopId).lastRun;
+    assert.equal(record.status,'running',record.error);
+    await f.s.programs.tasks.get(record.task_id).done;
+    await f.s.monitor(f.db.prepare('SELECT * FROM loop_runs WHERE id=?').get(record.id));
+    const last=f.s.get(loopId).lastRun;
+    assert.equal(last.status,'completed',last.error);
+    assert.match(last.summary,expected);
+  };
+  await f.s.run(loopId);await check(/正式运行 · 2 条文本/);
+  const event={event_id:'one',payload:{items:['中文','abc','123']}};
+  const token=f.s.eventInfo(loopId).token;
+  const first=await f.s.event(loopId,token,event);
+  await check(/3 条文本 · 8 个字符/);
+  assert.equal((await f.s.event(loopId,token,event)).id,first.id);
+  f.advance(61000);await f.s.tick();await check(/正式运行/);
+  assert.equal(f.s.get(loopId).runs.length,3);
+  fs.appendFileSync(path.join(sample.dir,'run.py'),'\n# changed');
+  await f.s.run(loopId);
+  assert.match(f.s.get(loopId).lastRun.error,/重新试跑/);
+  assert.equal(agentLookups,0);
+  assert.equal(f.calls.length,0);
+});
+
+test('run.py cancellation, timeout, invalid entry and missing approval',async t=>{
+  const f=setup(t), pack=require('../loop-package'),program=require('../loop-program');
+  const name='sleeper', dir=pack.ensureLoopMarkdown(name,'# Test');
+  assert.throws(()=>program.inspect(name),/run.py/);
+  fs.writeFileSync(path.join(dir,'run.py'),'import time\ntime.sleep(20)\n');
+  const {key}=program.inspect(name);
+  const runner=new program.ProgramRunner({timeoutMs:150,confirm:async()=>false});
+  await assert.rejects(runner.authorize(name,key,true),/取消/);
+  assert.throws(()=>runner.start({name,id:'bad'}),/未验收/);
+  const a=runner.start({name,key,id:'a'});
+  await runner.cancel(a.taskId);
+  assert.equal((await runner.getTaskStatus(a.taskId)).status,'cancelled');
+  const b=runner.start({name,key,id:'b'});
+  await runner.tasks.get(b.taskId).done;
+  assert.match((await runner.getTaskStatus(b.taskId)).error,/超时/);
+  f.s.programs.confirm=async()=>true;
+  const draft=builds.save(f.s,{phase:'debug',requestId:'e'.repeat(32),plan:{single:true,groupId:'@default',trigger:{kind:'manual'},steps:[{name,target:'run.py',objective:contract}]}});
+  const trial=await builds.trial(f.s,{...draft,index:0,confirm:true});
+  const stopped=await builds.cancel(f.s,trial);
+  assert.equal(stopped.trials.at(-1).status,'cancelled');
+});
+
+
+test('执行使用当前路径上的最新 Loop 包',async t=>{
+  const f=setup(t),pack=require('../loop-package');
+  const row=f.create({name:'新闻入库',prompt:'old prompt'});
+  const dir=pack.ensureLoopMarkdown(row.name,pack.canonicalMarkdown({
+    name:row.name,prompt:'old prompt',target:'codex',trigger:{kind:'manual'},
+  }));
+  // 只改磁盘上的包，不走 save，确认运行读的是当前路径最新文件
+  fs.writeFileSync(path.join(dir,'LOOP.md'),pack.canonicalMarkdown({
+    name:row.name,prompt:'latest from disk',target:'codex',trigger:{kind:'manual'},
+  },{business:'磁盘目标',eval:'磁盘验收'}));
+  await f.s.run(row.id);await drain();
+  assert.match(f.calls[0].prompt,/latest from disk/);
+  assert.doesNotMatch(f.calls[0].prompt,/old prompt/);
+  assert.match(f.calls[0].prompt,/磁盘目标/);
+  assert.match(f.calls[0].prompt,/磁盘验收/);
+});
+test('run.py reports stderr on nonzero exit and does not retry through an agent',async t=>{
+  const f=setup(t),pack=require('../loop-package'),program=require('../loop-program');
+  const name='test-python-error',dir=pack.ensureLoopMarkdown(name,'# Error');
+  fs.writeFileSync(path.join(dir,'run.py'),'import sys\nsys.exit("invalid input")\n');
+  const {key}=program.inspect(name);
+  const {taskId}=f.s.programs.start({name,key,id:'err'});
+  await f.s.programs.tasks.get(taskId).done;
+  const result=await f.s.programs.getTaskStatus(taskId);
+  assert.equal(result.status,'failed');
+  assert.match(result.error,/invalid input/);
+  assert.equal(f.calls.length,0);
 });

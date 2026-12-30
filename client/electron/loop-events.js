@@ -15,6 +15,14 @@ function install(db) {
     SELECT id,'loopCompleted',NEW.id FROM loops WHERE enabled=1 AND archived=0
       AND json_extract(trigger_json,'$.kind')='loopCompleted'
       AND json_extract(trigger_json,'$.loopId')=NEW.loop_id;
+  END;
+  CREATE TRIGGER IF NOT EXISTS loop_failed_event AFTER UPDATE OF status ON loop_runs
+  WHEN NEW.status='failed' AND OLD.status IN ('starting','running')
+  BEGIN
+    INSERT OR IGNORE INTO loop_inbox
+    SELECT id,'loopFailed',NEW.id FROM loops WHERE enabled=1 AND archived=0
+      AND json_extract(trigger_json,'$.kind')='loopFailed'
+      AND json_extract(trigger_json,'$.loopId')=NEW.loop_id;
   END;`);
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_tasks'").get()) return;
   for (const [name, operation, condition] of [
@@ -56,10 +64,13 @@ function take(db, event, summarize) {
   const {seq,loop_id,kind,source_id} = event;
   if (!db.prepare('DELETE FROM loop_inbox WHERE rowid=? AND loop_id=? AND kind=? AND source_id=?')
     .run(seq,loop_id,kind,source_id).changes) return null;
-  if (kind === 'loopCompleted') {
-    const r = db.prepare(`SELECT r.loop_id,r.id AS run_id,l.name,r.summary FROM loop_runs r
-      JOIN loops l ON l.id=r.loop_id WHERE r.id=? AND r.status='completed'`).get(source_id);
-    return r && {kind,...r};
+  if (kind === 'loopCompleted' || kind === 'loopFailed') {
+    const status = kind === 'loopFailed' ? 'failed' : 'completed';
+    const r = db.prepare(`SELECT r.loop_id,r.id AS run_id,l.name,r.summary,r.error FROM loop_runs r
+      JOIN loops l ON l.id=r.loop_id WHERE r.id=? AND r.status=?`).get(source_id, status);
+    if (!r) return null;
+    // 完成事件保持原字段；失败事件额外带上错误，方便下游处理
+    return kind === 'loopFailed' ? {kind, ...r} : {kind, loop_id: r.loop_id, run_id: r.run_id, name: r.name, summary: r.summary};
   }
   const task = db.prepare('SELECT id,agent_id,prompt,result,error,status FROM agent_tasks WHERE id=?').get(source_id);
   if (!task || task.status !== (kind==='taskCompleted' ? 'completed' : 'failed')) return null;

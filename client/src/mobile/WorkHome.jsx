@@ -14,17 +14,21 @@ import { useMeshDevices, deviceLabel } from '../api/meshDevices';
 
 export const WORK_PAGES = [
   { to: '/gateway', labelKey: 'nav.gateway', descKey: 'mobile.work.desc.gateway', color: 'bg-blue-500', glyph: 'M4 6h16M4 12h16M4 18h10' },
-  { to: '/loops', labelKey: 'loops.title', descKey: 'loops.intro', color: 'bg-cyan-600', glyph: 'M20 7h-9a6 6 0 1 0 5.5 8.5M20 7l-4-4m4 4-4 4' },
-  { to: '/providers', labelKey: 'nav.providers', descKey: 'mobile.work.desc.providers', color: 'bg-violet-500', glyph: 'M12 3 3 8l9 5 9-5-9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5' },
   { to: '/resources', labelKey: 'nav.resources', descKey: 'mobile.work.desc.resources', color: 'bg-amber-500', glyph: 'M6 3h9l3 3v15H6zM9 11h6M9 15h6' },
-  { to: '/contribute', labelKey: 'nav.contribute', descKey: 'mobile.work.desc.contribute', color: 'bg-green-500', glyph: 'M12 3v18M16.5 6H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7' },
+  { to: '/providers', labelKey: 'nav.providers', descKey: 'mobile.work.desc.providers', color: 'bg-violet-500', glyph: 'M12 3 3 8l9 5 9-5-9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5' },
   { to: '/dashboard', labelKey: 'nav.dashboard', descKey: 'mobile.work.desc.dashboard', color: 'bg-rose-500', glyph: 'M5 20V12M12 20V5M19 20v-9' },
+  { to: '/contribute', labelKey: 'nav.contribute', descKey: 'mobile.work.desc.contribute', color: 'bg-green-500', glyph: 'M12 3v18M16.5 6H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7' },
   { to: '/guardian', labelKey: 'guardian.title', descKey: 'mobile.work.desc.guardian', color: 'bg-indigo-500', glyph: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z' },
 ];
 
+// 新版工作台优先展示管家，旧版列表顺序不变。
+const shortcuts = [...WORK_PAGES].sort((a, b) => Number(b.to === '/guardian') - Number(a.to === '/guardian'));
+
 /** 当前页在工作台里叫什么：返回栏的标题 */
 export function workPageTitle(t, pathname) {
+  if (pathname === '/account') return t('settings.title');
   if (pathname.startsWith('/circles/')) return t('nav.contribute');
+  if (pathname === '/groups' || pathname.startsWith('/groups/') || pathname.startsWith('/loops/')) return t('board.home');
   const hit = WORK_PAGES.find((p) => pathname === p.to || pathname.startsWith(`${p.to}/`));
   if (hit) return t(hit.labelKey);
   if (pathname === '/config') return t('settings.title');
@@ -105,24 +109,25 @@ export default function WorkHome({compact = false}) {
   const { t } = useLang();
   const navigate = useNavigate();
   if (compact) return <section className="mb-4">
-    <nav className="grid grid-cols-5 gap-1">
-      {WORK_PAGES.filter(p=>p.to!=='/loops' && p.to!=='/guardian').map(p=>
-        <button type="button" key={p.to} className="tb-press min-w-0 py-2" onClick={()=>navigate(p.to)}>
-          <span className={`mx-auto flex w-8 h-8 items-center justify-center rounded-xl text-white ${p.color}`} aria-hidden>
+    <nav aria-label={t('nav.main')} className="grid grid-cols-3 min-[520px]:grid-cols-6 gap-1">
+      {shortcuts.map(p=>
+        <button type="button" key={p.to} className="tb-press min-w-0 min-h-[44px] flex items-center justify-center gap-1.5 py-1.5 min-[520px]:flex-col rounded-xl bg-zinc-100 dark:bg-zinc-900" onClick={()=>navigate(p.to)}>
+          <span className={`shrink-0 flex w-8 h-8 items-center justify-center rounded-xl text-white ${p.color}`} aria-hidden>
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={p.glyph}/></svg>
           </span>
-          <span className="block text-xs mt-1 break-words">{t(p.labelKey)}</span>
+          <span className="text-[12px] break-words">{t(p.labelKey)}</span>
         </button>)}
     </nav>
-    <div className="flex justify-between text-xs">
+    <div className="flex items-center gap-3 text-xs">
       <BackendCard compact />
+      <button type="button" className="tb-press ml-auto shrink-0 min-h-[44px] text-blue-600 dark:text-blue-400"
+        onClick={() => navigate('/account', { state: { focus: 'devices' } })}>{t('dashboard.manageDevices')} ›</button>
       {agents?.failed>0 && <button className="min-h-10 text-red-600" onClick={()=>setFailures(true)}>{t('mobile.work.failed',{n:agents.failed})}</button>}
     </div>
     {active && failures && <FailedTasks onClose={()=>setFailures(false)} />}
   </section>;
   const badges = {
     '/gateway': agents && t('mobile.work.running', { n: agents.running }),
-    '/loops': loops && t(loops.attention ? 'mobile.work.attention' : 'mobile.work.enabled', { n: loops.attention || loops.enabled }),
     '/providers': models != null && t('mobile.work.available', { n: models }),
   };
   return (

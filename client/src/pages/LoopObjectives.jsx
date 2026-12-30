@@ -1,15 +1,24 @@
 import React,{useState} from 'react';
+import {goalText,evalText} from '../lib/loop-board.mjs';
 
-const muted='text-xs leading-5 text-slate-500 dark:text-zinc-400';
+const muted='text-xs leading-5 text-zinc-500 dark:text-zinc-400';
 const link='text-blue-600 dark:text-blue-400 text-sm min-h-9 disabled:opacity-50';
 
+/** 目标和验收各用一段自然语言，不再拆业务/技术或自动/人工 */
 export function ObjectiveFields({value,onChange,t}) {
-  return <div className="grid gap-2 sm:grid-cols-2">
-    {['business','technical'].map(k=><label key={k} className="block text-sm">{t('objective.'+k)}
-      <textarea className="block w-full text-sm mt-1 p-2 bg-transparent rounded-lg border border-slate-200 dark:border-zinc-700"
-        value={value?.[k]||''} maxLength={300} required rows={2} placeholder={t('objective.'+k+'Hint')}
-        onChange={e=>onChange({...value,[k]:e.target.value})}/>
-    </label>)}
+  const goal=value?.eval!=null && String(value.eval).trim() ? (value.business||'') : goalText(value);
+  const ev=evalText(value);
+  return <div className="grid gap-2">
+    <label className="block text-sm">{t('objective.goal')}
+      <textarea className="tb-soft-field block w-full text-sm mt-1 p-2 rounded-lg"
+        value={goal} maxLength={600} required rows={3} placeholder={t('objective.goalHint')}
+        onChange={e=>onChange({...value,business:e.target.value,eval:ev,technical:ev})}/>
+    </label>
+    <label className="block text-sm">{t('objective.eval')}
+      <textarea className="tb-soft-field block w-full text-sm mt-1 p-2 rounded-lg"
+        value={ev} maxLength={600} required rows={3} placeholder={t('objective.evalHint')}
+        onChange={e=>onChange({...value,business:goal,eval:e.target.value,technical:e.target.value})}/>
+    </label>
   </div>;
 }
 
@@ -58,16 +67,16 @@ export function ObjectivePanel({row,edit,t,busy,offline}) {
     <div className="flex items-center flex-wrap gap-x-3">
       <b>{t('objective.title')}{o && ' · v'+version}</b>
       {o && <span className={o.accepted?'text-teal-700 dark:text-teal-300':muted}>{t(o.accepted?'objective.pass':o.ready?'objective.ready':'objective.wait')}</span>}
-      {!draft && <button className={link+' ml-auto'} disabled={disabled} onClick={()=>setDraft({version,business:o?.business||'',technical:o?.technical||''})}>{t(o?'objective.edit':'objective.add')}</button>}
+      {!draft && <button className={link+' ml-auto'} disabled={disabled} onClick={()=>setDraft({version,business:goalText(o),technical:evalText(o),eval:evalText(o)})}>{t(o?'objective.edit':'objective.add')}</button>}
     </div>
     {draft?<form className="space-y-2" onSubmit={e=>{e.preventDefault();submit(true);}}>
       <ObjectiveFields value={draft} onChange={v=>setDraft(v)} t={t}/>
       <p className={muted}>{t('objective.change')}</p>
-      <button className={link} disabled={disabled||!draft.business.trim()||!draft.technical.trim()}>{t('loops.save')}</button>
+      <button className={link} disabled={disabled||!draft.business.trim()||!(draft.eval||draft.technical||'').trim()}>{t('loops.save')}</button>
       <button className={link+' ml-4'} type="button" onClick={()=>{setDraft(null);setError('');}}>{t('loops.cancel')}</button>
     </form>:o && <div className="text-[13px] space-y-1 break-words">
-      <p><span className={muted}>{t('objective.business')} · </span>{o.business}</p>
-      <p><span className={muted}>{t('objective.technical')} · </span>{o.technical}</p>
+      <p className="whitespace-pre-wrap">{goalText(o)}</p>
+      <p className="whitespace-pre-wrap"><span className={muted}>{t('objective.eval')} · </span>{evalText(o)}</p>
       {o.accepted && <p className={muted}>{t('objective.proof')} #{o.evidence.slice(-8)}</p>}
       {o.ready && <p className={muted}>{t('objective.proof')} #{row.lastRun.id.slice(-8)}</p>}
       {(o.ready||o.accepted) && <button className={link} disabled={disabled} onClick={()=>submit(false)}>{t(o.accepted?'objective.undo':'objective.confirm')}</button>}

@@ -1,3 +1,4 @@
+import './loop-ui.css';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -5,17 +6,20 @@ import { loopApi } from '../api/loops';
 import {Accounting,ObjectivePanel} from './LoopObjectives';
 import LoopBuilder, {PhaseBar,question} from './LoopBuilder';
 import { useDisplayPolling, usePageActive } from '../hooks/usePageActivity';
-import { DEFAULT_SCENE, draftFor, sceneHealth, partitionScenes, assignments, buildSeed, buildQuestion, operationsBrief, workspaceFocus, workOrder, workforce, businessFeed, productionCounts } from '../lib/loop-board.mjs';
+import { DEFAULT_SCENE, draftFor, sceneHealth, workSummary, matchesWorkspaceFilter, partitionScenes, assignments, buildSeed, buildQuestion, briefResults, operationsBrief, workspaceFocus, workOrder, workforce, businessFeed, productionCounts, overviewMetrics, loopHref, groupParticipants, loopParticipants, loopAgents, goalText, evalText } from '../lib/loop-board.mjs';
 import WorkHome from '../mobile/WorkHome';
 import { isNativeApp } from '../platform/native';
 import { useLang } from '../store/lang';
-import { LoopForm, TriggerText, WebhookPanel } from './Loops';
+import Loops, { LoopForm, TriggerText, WebhookPanel } from './Loops';
 
-const panel = 'rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900';
-const action = 'tb-press min-h-10 px-2 rounded-xl text-sm font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 disabled:opacity-50';
-const primary = 'tb-press min-h-10 px-4 rounded-xl text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50';
-const field = 'block w-full min-h-11 mt-1 p-2 border border-zinc-200 dark:border-zinc-700 bg-transparent rounded-lg';
+const panel = 'lp-panel tb-soft-card rounded-2xl';
+const action = 'tb-press min-h-8 px-2.5 rounded-lg text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 disabled:opacity-50';
+const primary = 'tb-press text-xs font-medium px-3.5 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 shadow-sm shadow-blue-600/20 disabled:opacity-50';
+const field = 'tb-soft-field block w-full min-h-9 mt-1 px-3 py-1.5 text-sm rounded-lg';
 const subtle = 'text-xs leading-5 text-zinc-500 dark:text-zinc-400';
+const pagePad = 'lp-page w-full px-4 py-4';
+const chipOn = 'tb-press text-xs px-2.5 py-1 rounded-md bg-white/90 dark:bg-white/10 text-zinc-900 dark:text-zinc-100 shadow-sm font-medium';
+const chipOff = 'tb-press text-xs px-2.5 py-1 rounded-md text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100';
 
 function FactorySummary({scenes,t}) {
   const [data,setData] = useState(null);
@@ -59,7 +63,7 @@ function SceneEditor({ scene, candidates, onSubmit, onClose, busy, error, t }) {
     {!!candidates.length && <form onSubmit={e=>{e.preventDefault();onSubmit('sceneJoin',{...ref,loopId});}}>
       <label>{t('board.link')}<select required className={field} value={loopId} onChange={e=>setLoopId(e.target.value)}>
         <option value="">{t('board.pick')}</option>
-        {candidates.map(row=><option key={row.id} value={row.id}>{row.name} · {row.target} · {row.id.slice(-6)}</option>)}
+        {candidates.map(row=><option key={row.id} value={row.id}>{row.name} · {row.id.slice(-6)}</option>)}
       </select></label>
       <p className={subtle}>{t('board.linkHint')}</p>
       <button className={action} disabled={busy || !loopId || name!==scene.name || goal!==scene.goal || problem!==(scene.problem||'')}>{t('board.link')}</button>
@@ -78,6 +82,11 @@ function SceneEditor({ scene, candidates, onSubmit, onClose, busy, error, t }) {
 }
 
 const paths = {
+  layers:'M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
+  bot:'M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM12 7V3m-2 0h4M8 12v2m8-2v2',
+  token:'M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5',
+  edit:'M4 20l4-1L21 6l-3-3L5 16l-1 4Zm11-14 3 3',
+  cycle:'M20 10a8 8 0 0 0-14-3L3 10m0-5v5h5m-4 4a8 8 0 0 0 14 3l3-3m0 5v-5h-5',
   group:'M3 4h18v16H3z M7 8h4v4H7z M14 8h3 M14 12h3 M7 16h10',
   branch:'M4 7a2 2 0 1 1 4 0 2 2 0 1 1-4 0 M16 7a2 2 0 1 1 4 0 2 2 0 1 1-4 0 M6 9v10m12-10v2q0 4-4 4H6',
   cards:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
@@ -89,17 +98,75 @@ const paths = {
   filter:'M3 6h18M6 12h12m-9 6h6',
   task:'M3 13l4-8h10l4 8v6H3z M3 13h5l2 3h4l2-3h5',
   plus:'M12 5v14M5 12h14', arrow:'M12 20V4m-7 7 7-7 7 7',
+  chevron:'M9 6l6 6-6 6',
   spark:'M2 12c0-8 7-7 10 0s10 8 10 0-7-7-10 0-10 8-10 0z',
+  search:'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zm10 2-4.3-4.3',
+  list:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
 };
 function Icon({name,size=16}) {
   return <svg width={size} height={size} viewBox="0 0 24 24" className="shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={paths[name]}/></svg>;
 }
-const link='inline-flex items-center justify-center gap-1.5 min-h-9 text-[13px] text-slate-600 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-50';
-const muted='text-[13px] leading-5 text-slate-500 dark:text-zinc-400';
+const link='inline-flex items-center justify-center gap-1.5 min-h-8 text-xs text-zinc-600 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-50';
+const muted='text-xs leading-5 text-zinc-500 dark:text-zinc-400';
+
+/** 把扫描或上传到的 Loop 包填进新建草稿 */
+function packageSeed(pack, group) {
+  const seed=buildSeed(pack.prompt||'', group, 'create');
+  seed.plan.name=pack.name||'';
+  // 包已装进 .tokenbank，不把导入源目录写成工作目录
+  seed.plan.working_dir='';
+  seed.plan.skills=Array.isArray(pack.skills)?pack.skills:[];
+  seed.plan.trigger=pack.trigger||seed.plan.trigger;
+  const objective={
+    business:pack.goal||goalText(pack.objective)||'',
+    technical:pack.eval||evalText(pack.objective)||'',
+    eval:pack.eval||evalText(pack.objective)||'',
+  };
+  seed.plan.sample=objective.eval;
+  seed.plan.steps=[{...seed.plan.steps[0], name:pack.name||'', prompt:pack.prompt||'', target:pack.target||(pack.files?.includes('run.py')?'run.py':''), objective}];
+  return seed;
+}
+
+/** 新建入口：上传 Loop 包，或扫描本机 LOOP.md */
+function LoopImport({group,items,roots,busy,error,t,onBlank,onUpload,onScan,onAddRoot,onPick,onReadPath}) {
+  const [pathValue,setPathValue]=useState('');
+  return <div className="lp-import lp-panel tb-soft-card space-y-4 text-sm">
+    <p className={muted}>{group?.name || t('board.default')} · {t('ia.import.hint')}</p>
+    <div className="flex flex-wrap gap-2">
+      {/* 空白定义和导入并列，新建不必先走上传 */}
+      <button type="button" className={primary} disabled={busy} onClick={onBlank}>{t('ia.import.blank')}</button>
+      <button type="button" className={action+' rounded-lg border border-zinc-200 dark:border-zinc-700 px-3'} disabled={busy} onClick={onUpload}>{t('ia.import.upload')}</button>
+      <button type="button" className={action+' rounded-lg border border-zinc-200 dark:border-zinc-700 px-3'} disabled={busy} onClick={onScan}>{t('ia.import.scan')}</button>
+      <button type="button" className={action} disabled={busy} onClick={onAddRoot}>{t('ia.import.scanDir')}</button>
+    </div>
+    <label className="block">{t('ia.import.path')}
+      <div className="flex gap-2 mt-1">
+        <input className={field+' !mt-0'} value={pathValue} placeholder={t('ia.import.pathHint')}
+          onChange={e=>setPathValue(e.target.value)} />
+        <button type="button" className={action+' rounded-lg border border-zinc-200 dark:border-zinc-700 px-3 shrink-0'}
+          disabled={busy||!pathValue.trim()} onClick={()=>onReadPath(pathValue.trim())}>{t('ia.import.readPath')}</button>
+      </div>
+    </label>
+    {!!roots.length && <p className={muted}>{roots.join(' · ')}</p>}
+    {error && <p role="alert" className="text-red-600 break-words">{error}</p>}
+    {!items.length ? <p className={muted}>{t('ia.import.empty')}</p> : <ul className="divide-y divide-zinc-200 dark:divide-zinc-700">
+      {items.map(item=><li key={item.dir} className="py-3 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <strong className="break-words">{item.name}</strong>
+          <p className={muted+' break-all'}>{item.dir}</p>
+          <p className={muted}>{(item.files||[]).slice(0,8).join(' · ')}{(item.files||[]).length>8?' · …':''}</p>
+        </div>
+        <button type="button" className={action} disabled={busy||item.imported} onClick={()=>onPick(item)}>
+          {t(item.imported?'ia.import.already':'ia.import.use')}
+        </button>
+      </li>)}
+    </ul>}
+  </div>;
+}
 const mark='inline-flex items-center gap-1.5 text-xs whitespace-nowrap';
 const dot='inline-block rounded-full w-1.5 h-1.5 bg-current';
 const split='divide-y divide-zinc-200/80 dark:divide-zinc-700';
-function Sheet({title,children,onClose,busy,t}) {
+function Sheet({title,children,onClose,busy,t,wide=false}) {
   const ref=useRef(null);
   useEffect(()=>{
     const dialog=ref.current;
@@ -108,9 +175,9 @@ function Sheet({title,children,onClose,busy,t}) {
   },[]);
   return createPortal(<dialog ref={ref} aria-labelledby="workspace-sheet" onCancel={e=>{e.preventDefault();if(!busy)onClose();}}
     onClick={e=>{if(!busy && e.target===ref.current)onClose();}}
-    className={panel+' w-[min(94vw,36rem)] p-0 max-h-[82dvh] text-zinc-900 dark:text-zinc-100 backdrop:bg-slate-950/25 shadow-xl'}>
+    className={'rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0 max-h-[82dvh] text-zinc-900 dark:text-zinc-100 backdrop:bg-zinc-950/25 shadow-xl '+(wide?'w-[min(96vw,44rem)]':'w-[min(94vw,36rem)]')}>
     <div className="px-4 sm:px-6 pb-5">
-      <div className="sticky top-0 z-10 bg-white dark:bg-zinc-900 flex items-center gap-3 py-3">
+      <div className="sticky top-0 z-10 bg-white/90 dark:bg-zinc-900/90 backdrop-blur flex items-center gap-3 py-3">
         <h2 className="text-base font-semibold break-words min-w-0 flex-1" id="workspace-sheet">{title}</h2>
         <button type="button" className={action} disabled={busy} onClick={onClose}>{t('loops.close')} ×</button>
       </div>
@@ -147,7 +214,7 @@ function GroupForm({unassigned,edit,busy,t}) {
     <p className={muted}>{t('board.linkHintShort')}</p>
     <fieldset className={split}>{unassigned.map(row=><label key={row.id} className="flex items-center gap-3 min-h-11 cursor-pointer">
       <input type="checkbox" checked={ids.includes(row.id)} onChange={e=>setIds(e.target.checked?[...ids,row.id]:ids.filter(id=>id!==row.id))}/>
-      <span className="break-words min-w-0">{row.name} <span className={muted}>· {row.target} · {row.id.slice(-6)}</span></span>
+      <span className="break-words min-w-0">{row.name} <span className={muted}>· {row.id.slice(-6)}</span></span>
     </label>)}</fieldset>
     <label className="block">{t('board.name')}<input className={field} required maxLength={60} value={name} onChange={e=>setName(e.target.value)}/></label>
     <label className="block">{t('board.goal')}<textarea className={field} required maxLength={300} value={goal} onChange={e=>setGoal(e.target.value)}/></label>
@@ -216,18 +283,125 @@ function GroupApi({scene,t,begin,busy}) {
 }
 
 function Status({loops,t}) {
-  const {running,enabled,attention}=sceneHealth(loops);
-  if (!attention && loops.some(row=>row.pendingCount)) return <span className={mark+' text-amber-700 dark:text-amber-300'}><span className={dot}/>{t('board.pendingNode')}</span>;
-  const color=attention?'text-amber-700 dark:text-amber-400':running?'text-blue-600':enabled?'text-emerald-600':'text-zinc-500';
-  return <span className={mark+' '+color}><span className={dot}/>{t(attention?'loops.attention':running?'loops.running':enabled?'loops.enabled':'loops.paused')}</span>;
+  const {running,enabled}=sceneHealth(loops);
+  const {waiting,decisions}=workSummary(loops);
+  // 列表不再展示「需要处理」，异常留给结果行和筛选
+  const status=decisions?'board.pendingNode':running?'loops.running':
+    waiting?'home.waitingState':!loops.length?'ia.filter.building':loops.some(l=>l.lastRun?.stopping && ['running','starting'].includes(l.lastRun.status))?'home.stopping':
+    enabled?'loops.enabled':'loops.paused';
+  const color=decisions?'text-amber-700 dark:text-amber-400':running?'text-blue-600 dark:text-blue-400':
+    enabled&&!waiting?'text-emerald-700 dark:text-emerald-400':'text-zinc-500';
+  return <span className={mark+' lp-status '+color}><span className={dot}/>{t(status)}</span>;
 }
 function resultText(row,t) {
   const run=row.lastRun;
   if (!run) return t('loops.noRuns');
   if (run.waiting) return t('loops.wait.'+run.waiting);
+  if (run.stopping && ['running','starting'].includes(run.status)) return t('home.stopping');
   if (run.status==='failed') return t('loops.failed')+' · '+t('board.'+(run.issue||'inspect'));
   return run.status==='completed' && run.summary ? run.summary : t('loops.'+run.status);
 }
+/** 例程组里的 Loop 卡片：按原型展示近况、参与智能体和定义入口 */
+function LoopCards({loops,rows,t,openLoop,drafts,openBuild}) {
+  if (!loops.length && !(drafts||[]).length) return null;
+  return <div className="lp-grid lp-loops">
+    {(drafts||[]).map(build=><DraftCard key={build.id} {...{build,rows,t,openBuild}}/>)}
+    {loops.map(row=>{
+      const run=row.lastRun;
+      const failed=run?.status==='failed' || row.needs_attention || run?.waiting;
+      const pending=workSummary([row]);
+      const tokens=row.accounting?.tokens;
+      const agents=loopParticipants(row);
+      const names=loopAgents(row);
+      const done=row.day ? row.day.completed : null;
+      return <button key={row.id} type="button" className="lp-panel tb-soft-tile lp-tile text-left"
+        onClick={()=>openLoop(row.id)}>
+        <span className="flex items-start gap-3">
+          <span className="lp-symbol lp-cycle"><Icon name="cycle" size={20}/></span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-start justify-between gap-2">
+              <strong className="text-sm break-words">{row.name}</strong>
+              <Status loops={[row]} t={t}/>
+            </span>
+            <span className={muted+' block mt-0.5'}><TriggerText rows={rows} targets={{agents:[]}} trigger={row.trigger} t={t}/></span>
+          </span>
+        </span>
+        <span className="lp-count">
+          <span className={subtle+' block'}>{t('ia.loop.today')}</span>
+          {/* 今日次数跟盘点页指标一样用紧凑字号 */}
+          <strong className="text-lg font-bold leading-none tabular-nums tracking-tight">{done==null ? '—' : done}</strong>
+          <span className={muted}> {t('ia.loop.runs')}</span>
+        </span>
+        <span className={'lp-summary '+(failed?'text-amber-700 dark:text-amber-300':'text-zinc-600 dark:text-zinc-300')}>
+          {resultText(row,t)}
+        </span>
+        {!!pending.decisions && <span className="mt-2 block text-xs text-amber-700 dark:text-amber-300">{workLabels(pending,t)}</span>}
+        <span className="lp-footer flex items-center gap-2 flex-wrap">
+          {row.target==='run.py' && <code className="lp-script">run.py</code>}
+          {names.slice(0,4).map(id=><span key={id} title={id} className="w-6 h-6 rounded-full bg-zinc-100 dark:bg-zinc-800 text-[11px] font-medium flex items-center justify-center">{String(id).slice(0,1)}</span>)}
+          <span className={subtle}>{agents==null ? '—' : t('ia.loop.agentCount',{n:agents})}</span>
+          <span className={subtle+' ml-auto tabular-nums'}>{tokens!=null ? tokens.toLocaleString()+' Tokens' : '—'}</span>
+        </span>
+      </button>;
+    })}
+  </div>;
+}
+
+/** 合并列表里的例程行：名称、状态、触发方式和最近结果 */
+function LoopListRow({row,rows,t,openLoop}) {
+  const failed=row.lastRun?.status==='failed' || row.needs_attention || row.lastRun?.waiting;
+  return <button type="button" className="lp-row lp-loop-row w-full text-left py-2.5 flex items-start gap-3" onClick={()=>openLoop(row.id)}>
+    <span className="lp-symbol lp-cycle"><Icon name="cycle" size={16}/></span>
+    <span className="min-w-0 flex-1">
+      <span className="flex items-center gap-2 flex-wrap">
+        <strong className="lp-loop-name break-words">{row.name}</strong>
+        <Status loops={[row]} t={t}/>
+      </span>
+      <span className={muted+' block truncate'}><TriggerText rows={rows} targets={{agents:[]}} trigger={row.trigger} t={t}/>
+        {' · '}<span className={failed?'text-amber-700 dark:text-amber-300':''}>{resultText(row,t)}</span></span>
+    </span>
+  </button>;
+}
+
+/** 未投产草稿也走同一列表，点进去继续建设 */
+function DraftListRow({build,rows,t,openBuild}) {
+  const trigger=build.trigger||{kind:'manual'};
+  return <button type="button" className="lp-row lp-loop-row w-full text-left py-2.5 flex items-start gap-3" onClick={()=>openBuild(build)}>
+    <span className="lp-symbol lp-edit"><Icon name="edit" size={16}/></span>
+    <span className="min-w-0 flex-1">
+      <span className="flex items-center gap-2 flex-wrap">
+        <strong className="lp-loop-name break-words">{build.name}</strong>
+        <span className={mark+' lp-status text-violet-600 dark:text-violet-300'}><span className={dot}/>{t('build.draft')}</span>
+      </span>
+      <span className={muted+' block truncate'}><TriggerText rows={rows} targets={{agents:[]}} trigger={trigger} t={t}/> · {draftResult(build,t)}</span>
+    </span>
+  </button>;
+}
+
+/** 例程组作为列表分组头：可折叠，名称、状态、例程数，右侧可新建例程 */
+function GroupHead({scene,t,begin,busy,failure,collapsed,onToggle}) {
+  const {loops}=scene;
+  const {enabled}=sceneHealth(loops);
+  return <div className="lp-group-head flex items-start gap-2 px-2 py-3">
+    <button type="button" className="lp-group-toggle min-w-0 flex-1 flex items-start gap-2 text-left"
+      aria-expanded={!collapsed} aria-label={t(collapsed?'ia.group.expand':'ia.group.collapse')}
+      onClick={onToggle}>
+      <span className={'lp-chevron mt-2 text-zinc-400 '+(collapsed?'':'is-open')} aria-hidden><Icon name="chevron" size={14}/></span>
+      <span className={'lp-monogram '+groupTone(scene.name)}>{scene.name.slice(0,1)}</span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2 flex-wrap">
+          <strong className="lp-group-name break-words">{scene.name}</strong>
+          <Status loops={loops} t={t}/>
+        </span>
+        <span className={muted+' block truncate'}>{scene.goal || t('board.noGoal')}</span>
+        <span className={subtle+' block truncate'}>{t('board.count',{n:loops.length,enabled})}</span>
+      </span>
+    </button>
+    {begin && <button type="button" className={action+' shrink-0 inline-flex items-center gap-1 whitespace-nowrap'} disabled={busy || !!failure}
+      onClick={()=>begin(scene,'create')}><Icon name="plus" size={14}/>{t('board.newLoop')}</button>}
+  </div>;
+}
+
 function LoopLine({row,rows,t,date,edit,busy,openLoop,schedule=false,show}) {
   const [error,setError]=useState('');
   const run=row.lastRun;
@@ -247,7 +421,7 @@ function LoopLine({row,rows,t,date,edit,busy,openLoop,schedule=false,show}) {
         {row.enabled && row.next_run!=null && ' · '+t('board.next')+' '+date(row.next_run)}
         {!!row.queued && ' · '+t('loops.queued',{count:row.queued})}
       </span>
-      {!schedule && <span className={muted+' block truncate'}>{run ? run.executor || t('board.unknown') : row.target}
+      {!schedule && <span className={muted+' block truncate'}>{loopParticipants(row)!=null ? t('ia.loop.agentCount',{n:loopParticipants(row)}) : '—'}
         {run && ' · '+date(run.finished_at || run.created_at)+' · '+run.id.slice(-8)}
         {run?.sourceRun && ' · '+t('board.fromRun',{id:run.sourceRun.slice(-8)})}
         {run?.sentFeedback && ' · '+t('loops.sentFeedback')}
@@ -318,12 +492,12 @@ function Update({item,t,date,show,openLoop,compact=false}) {
   const impact=affected?.length?t(affected.length===1?'board.impactOne':'board.impact',{name:affected[0],n:affected.length}):'';
   const label=kind==='review'||target==='more'?'inspectGoal':target==='approval'?'checkNow':kind==='failure'?'resolve':'control';
   const open=()=>target==='control' && !row.controlKey?openLoop(row.id):show(target,target==='more'?group:row);
-  return <button type="button" className={'w-full flex gap-3 items-center text-left hover:bg-slate-500/5 '+(compact?'py-2 rounded-lg':'py-3')} onClick={open}>
+  return <button type="button" className={'w-full flex gap-3 items-center text-left hover:bg-zinc-500/5 '+(compact?'py-2 rounded-lg':'py-3')} onClick={open}>
     <span className={'shrink-0 '+dot+' '+(alert?'text-amber-500':'text-teal-600')}/>
     <span className="flex-1 min-w-0 text-[13px] leading-5 break-words">
       <span className={compact?'line-clamp-3':'block'}>
         {target!=='more' && <strong className="font-medium">{group.name} · </strong>}{message}
-        {kind==='review' && row.objective && <span className={muted+' block truncate'}>{row.objective.business}</span>}
+        {kind==='review' && row.objective && <span className={muted+' block truncate'}>{goalText(row.objective)}</span>}
         {evidence && <span className={muted+' block truncate'}>{evidence}</span>}
         {kind==='completed' && row.lastRun?.summary && <span> · {row.lastRun.summary.split('\n')[0]}</span>}
         {impact && <span className="text-amber-700 dark:text-amber-300"> · {impact}</span>}
@@ -367,7 +541,7 @@ function Intervention({row,group,activity,impact,edit,show,t,date,openLoop,busy,
       {row.next_run && row.enabled && <span className={muted}>{t('board.next')} · {date(row.next_run)}</span>}
     </div>
     {'objective' in row && <ObjectivePanel key={row.id} {...{row,edit,t,busy,offline}}/>}
-    <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-800 space-y-1">
+    <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 space-y-1">
       <p className="flex flex-wrap items-center justify-between gap-1">
         <b className={run?.waiting || run?.status==='failed'?'text-amber-700 dark:text-amber-300':'font-medium'}>
           {run?.stopping?t('loops.wait.cancel'):run?.status==='completed'?t('loops.completed'):resultText(row,t)}
@@ -381,16 +555,16 @@ function Intervention({row,group,activity,impact,edit,show,t,date,openLoop,busy,
         <span className={dot+' text-teal-600'}/><span className="break-all">{agent}</span>
         <span className={subtle}>{t(delegated?'board.worker':'board.lead')}</span>
         {last && <span className={subtle+' ml-auto'}>{t('board.step.'+last.kind)} · {date(last.at)}</span>}
-      </div>) : <p className={subtle+' break-all'}>{t('board.executorLabel')} · {run?.executor || row.target}</p>}
+      </div>) : <p className={subtle+' break-all'}>{loopParticipants(row)!=null ? t('ia.loop.agentCount',{n:loopParticipants(row)}) : t('board.unknown')}</p>}
       {!!row.queued && <p className={muted}>{t('loops.queued',{count:row.queued})}</p>}
     </div>
     {!!row.pendingCount && <button className={action} disabled={busy || offline} onClick={()=>show('approval',row)}>{t('board.waitingCount',{n:row.pendingCount})} ›</button>}
     {offline && <p role="alert">{t('board.offline')}</p>}
     {receipt && <p role="status" className="text-teal-700 dark:text-teal-300">{receipt}</p>}
     {!choice ? <>
-      <div className="flex flex-wrap gap-2">{actions.map(key=><button key={key} className={action+' border border-slate-200 dark:border-zinc-700'} disabled={busy||offline} onClick={()=>choose(key)}>{t('board.act.'+key)}</button>)}</div>
+      <div className="flex flex-wrap gap-2">{actions.map(key=><button key={key} className={action+' border border-zinc-200 dark:border-zinc-700'} disabled={busy||offline} onClick={()=>choose(key)}>{t('board.act.'+key)}</button>)}</div>
       {active && <p className={subtle}>{t('loops.pauseHint')}</p>}
-    </> : <div className="rounded-xl border border-slate-200 dark:border-zinc-700 p-3 space-y-2">
+    </> : <div className="rounded-xl border border-zinc-200 dark:border-zinc-700 p-3 space-y-2">
       <p className="font-medium">{t('board.act.'+choice.action)} · {row.name}</p>
       <p className={muted}>{t('board.confirm.'+choice.action)}</p>
       {choice.action==='append' && <textarea aria-label={t('board.act.append')} className={field} maxLength={1000} value={note} onChange={e=>setNote(e.target.value)} placeholder={t('loops.feedbackHint')}/>}
@@ -401,7 +575,7 @@ function Intervention({row,group,activity,impact,edit,show,t,date,openLoop,busy,
       </div>
     </div>}
     {error && <p role="alert" className="text-red-600 break-words">{error}</p>}
-    <div className="flex items-center flex-wrap gap-4 border-t border-slate-200 dark:border-zinc-700 pt-2">
+    <div className="flex items-center flex-wrap gap-4 border-t border-zinc-200 dark:border-zinc-700 pt-2">
       <button className={link} onClick={()=>show('log',group)}>{t('board.log')}</button>
       <button className={link+' ml-auto'} onClick={()=>openLoop(row.id)}>{t('board.detail')} ›</button>
     </div>
@@ -421,7 +595,7 @@ function Focus({groups,show,date,t}) {
   return <div className="flex items-center flex-wrap gap-x-3 gap-y-1 mb-4 text-sm">
     <span className="min-w-0 max-w-full flex gap-2 items-center">
       <span className={kind==='attention'?'text-amber-600':'text-teal-600 dark:text-teal-400'}><Icon name={kind==='attention'?'task':'spark'} size={19}/></span>
-      <span className="truncate text-slate-700 dark:text-zinc-200" title={title}>{title}</span>
+      <span className="truncate text-zinc-700 dark:text-zinc-200" title={title}>{title}</span>
     </span>
     <button className="min-h-8 text-blue-600 dark:text-blue-400 font-medium text-[13px]" onClick={()=>show(target,kind==='approval'?row:scene)}>{t('board.'+actionKey)} ›</button>
   </div>;
@@ -462,7 +636,7 @@ function WorkLog({scene,t,date,openLoop}) {
     <ol className="pl-3 mt-3">{items?.map((item,i)=>{
       const run=item.kind==='run';
       const tone=item.status==='failed'?'text-amber-600':run?'text-teal-700 dark:text-teal-300':'text-blue-600 dark:text-blue-400';
-      return <li className="relative pl-5 border-l border-slate-200 dark:border-zinc-700 pb-4 text-sm" key={i}>
+      return <li className="relative pl-5 border-l border-zinc-200 dark:border-zinc-700 pb-4 text-sm" key={i}>
         <span className={'absolute -left-1 top-1 rounded-full bg-current h-2 w-2 '+tone}/>
         <div className="flex flex-wrap gap-2 items-baseline">
           <time className={muted}>{date(item.at)}</time>
@@ -506,7 +680,7 @@ function WorkTrace({scene,t,date,show,staff}) {
           <span>{t(needs?'board.checkNow':row.decision?'board.decision.'+row.decision:'board.waitingUpstream')}{needs && ' ›'}</span>
         </button>}
         <button className="flex w-full gap-2 items-start text-left group" onClick={()=>show('control',row)}>
-          <span className={'grid place-items-center w-6 h-6 mt-0.5 shrink-0 rounded-full bg-slate-100 dark:bg-zinc-800 '+tone}>
+          <span className={'grid place-items-center w-6 h-6 mt-0.5 shrink-0 rounded-full bg-zinc-100 dark:bg-zinc-800 '+tone}>
             {warn?'!':active?'…':run?.status==='completed'?'✓':<Icon name="schedule" size={14}/>}
           </span>
           <span className="min-w-0 flex-1">
@@ -514,12 +688,12 @@ function WorkTrace({scene,t,date,show,staff}) {
               <strong className="text-[13px] font-medium truncate group-hover:underline">{row.name}</strong>
               <span className={'text-xs truncate '+tone}>{note}</span>
             </span>
-            <span className="block text-xs truncate text-slate-500 dark:text-zinc-400">
-              {workers.length ? workers.join(' · ') : run ? run.executor || t('board.unknown') : row.target}
+            <span className="block text-xs truncate text-zinc-500 dark:text-zinc-400">
+              {workers.length ? workers.join(' · ') : loopParticipants(row)!=null ? t('ia.loop.agentCount',{n:loopParticipants(row)}) : t('board.unknown')}
               {parent && row.trigger.kind==='loopApproved' && ' · '+t('board.afterHuman',{name:parent.name})}
               {run?' · '+date(run.finished_at || run.created_at):!parent && ' · '+t('loops.noRuns')}
             </span>
-            {row.objective && <span className={muted+' block truncate'}>{t(row.objective.accepted?'objective.pass':row.objective.ready?'objective.ready':'objective.business')} · {row.objective.business}</span>}
+            {row.objective && <span className={muted+' block truncate'}>{t(row.objective.accepted?'objective.pass':row.objective.ready?'objective.ready':'ia.loop.goal')} · {goalText(row.objective)}</span>}
             {run?.status==='completed' && run.summary && <span className="block truncate text-sm mt-1">{run.summary.split('\n')[0]}</span>}
           </span>
         </button>
@@ -549,7 +723,7 @@ function Handoff({row,edit,busy,t,date,criteria}) {
     {!item && !error && <p>{t('loops.working')}</p>}
     {item && <>
       <p className={muted}>{item.source} · {date(item.at)} · {runId.slice(-8)}</p>
-      <p className="p-3 text-[13px] whitespace-pre-wrap bg-slate-50 dark:bg-zinc-800 rounded-xl select-text">{item.summary || t('board.noSummary')}</p>
+      <p className="p-3 text-[13px] whitespace-pre-wrap bg-zinc-50 dark:bg-zinc-800 rounded-xl select-text">{item.summary || t('board.noSummary')}</p>
       {criteria && <p className="text-[13px]"><b>{t('board.criteria')} · </b>{criteria}</p>}
       <h3 className="font-semibold">{t('board.nextAction',{name:item.name,target:item.target})}</h3>
       <p className="whitespace-pre-wrap">{item.instructions}</p>
@@ -610,7 +784,372 @@ function BuildCard({build,groupName,t,pinned,select,open,offline}) {
   </article>;
 }
 
-function SceneCard({begin,pinned,activity,scene,index,t,date,show,select,hasLog,item,offline}) {
+const workKinds=['approvals','reviews','issues','waiting'];
+
+function workLabels(summary,t) {
+  return workKinds.filter(key=>summary[key]).map(key=>t('home.'+key,{n:summary[key]})).join(' · ');
+}
+
+function matchGroupFilter(scene,filter) {
+  return matchesWorkspaceFilter(scene.loops,filter);
+}
+
+/** 合并列表里按同一筛选条件收窄例程行，避免待处理组里仍铺开已暂停例程 */
+function matchLoopFilter(row,filter) {
+  if (filter==='all' || filter==='building') return true;
+  return matchesWorkspaceFilter([row],filter);
+}
+
+function matchHomeQuery(scene,query) {
+  if (!query) return true;
+  const text=[scene.name,scene.goal,...scene.loops.map(row=>row.name)].join(' ').toLowerCase();
+  return text.includes(query);
+}
+
+function groupTone(name) {
+  const tones=['bg-zinc-900 text-white','bg-violet-600 text-white','bg-emerald-600 text-white','bg-orange-500 text-white','bg-blue-600 text-white'];
+  let n=0; for (const ch of name) n+=ch.charCodeAt(0);
+  return tones[n%tones.length];
+}
+
+/** 工作台近况 / 例程组列表共用的一行摘要，不再铺旧卡片墙 */
+function GroupRow({scene,t,date,openGroup,showAccounting=false}) {
+  const {loops}=scene;
+  const {enabled}=sceneHealth(loops);
+  const totals=productionCounts(loops);
+  const pending=workSummary(scene.loops);
+  const agents=groupParticipants(scene);
+  return <button type="button" className="lp-row w-full text-left py-3 flex items-start gap-3" onClick={()=>openGroup(scene)}>
+    <span className={'lp-monogram '+groupTone(scene.name)}>{scene.name.slice(0,1)}</span>
+    <span className="min-w-0 flex-1">
+      <span className="flex items-center gap-2 flex-wrap">
+        <strong className="text-sm break-words">{scene.name}</strong>
+        <Status loops={loops} t={t}/>
+        {!!pending.items.length && <span className="text-xs text-amber-700 dark:text-amber-300">{workLabels(pending,t)}</span>}
+      </span>
+      <span className={muted+' block truncate'}>{scene.goal || t('board.noGoal')}</span>
+      <span className={subtle+' block truncate'}>{t('board.count',{n:loops.length,enabled})}
+        {agents ? ' · '+agents+' '+t('objective.participants') : ''}
+        {totals ? ' · '+t('board.day')+' · '+t('board.finished',{n:totals.completed}) : ''}
+        {scene.accounting?.tokens!=null ? ' · '+scene.accounting.tokens.toLocaleString()+' Token' : ''}
+      </span>
+      {showAccounting && <span className="block mt-2"><Accounting data={scene.accounting} t={t} loops={loops}/></span>}
+    </span>
+    <span className="shrink-0 text-[13px] text-blue-600 dark:text-blue-400">{t('ia.groups.open')} ›</span>
+  </button>;
+}
+
+/** 工作台顶部四项总览，数字全部来自当前看板。 */
+function MetricStrip({items,icons}) {
+  return <dl className="grid grid-cols-2 lg:grid-cols-4 gap-2 mb-4">
+    {items.map(([label,value,hint,hintClass],i)=><div key={label} className="tb-soft-card rounded-xl px-2.5 py-2 min-w-0">
+      <dt className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate flex items-center gap-1.5"><Icon name={icons[i]} size={12}/>{label}</dt>
+      <dd className="mt-1 flex items-baseline gap-1.5 flex-wrap min-w-0">
+        <strong className="text-lg font-bold leading-none tabular-nums tracking-tight text-zinc-900 dark:text-zinc-50 break-words">{value}</strong>
+        {hint && <span className={'text-[10px] leading-snug '+hintClass}>{hint}</span>}
+      </dd>
+    </div>)}
+  </dl>;
+}
+
+/** 工作台例程组卡片：名称、待处理标记、Loop / 智能体 / Token。最近一次输出不在卡片上铺开。 */
+function GroupCard({scene,t,date,openGroup}) {
+  const {loops}=scene;
+  const totals=productionCounts(loops);
+  const pending=workSummary(scene.loops);
+  const agents=groupParticipants(scene);
+  const {latest,next,running,enabled}=sceneHealth(loops);
+  const run=latest?.lastRun;
+  const nextText=!loops.length ? t('home.firstLoop')
+    : next ? t('board.next')+' · '+next.name+' · '+date(next.next_run)
+    : enabled && !pending.items.length && !running && !run?.stopping ? t('board.onDemand') : '';
+  const showNote=!!pending.items.length || !!nextText;
+  return <button type="button" className="lp-panel tb-soft-tile lp-tile text-left" onClick={()=>openGroup(scene)}>
+    <span className="flex items-start gap-3">
+      <span className={'lp-monogram '+groupTone(scene.name)}>{scene.name.slice(0,1)}</span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-start justify-between gap-2">
+          <strong className="text-sm break-words">{scene.name}</strong>
+          <Status loops={loops} t={t}/>
+        </span>
+        <span className={muted+' block truncate mt-0.5'}>{scene.goal || t('board.noGoal')}</span>
+      </span>
+    </span>
+    {showNote && <span className="lp-note">
+      {!!pending.items.length && <span className="block text-xs text-amber-700 dark:text-amber-300">{workLabels(pending,t)}</span>}
+      {nextText && <span className={muted+' block break-words'}>{nextText}</span>}
+    </span>}
+    <span className={subtle+' lp-footer flex items-center gap-x-3 gap-y-1 flex-wrap'}>
+      <span>{loops.length} Loop</span>
+      {totals && <span>{t('board.day')} · {t('board.finished',{n:totals.completed})}</span>}
+      <span>{agents} {t('objective.participants')}</span>
+      <span>{scene.accounting?.tokens!=null ? scene.accounting.tokens.toLocaleString()+' Tokens' : '— Tokens'}</span>
+    </span>
+  </button>;
+}
+
+/** 未投产草稿与已投产 Loop 用同一套卡片字段，避免组页三张卡长得不一样 */
+function draftResult(build,t) {
+  if (['starting','running'].includes(build.status)) return t('loops.'+build.status);
+  if (build.status==='cancelled') return t('loops.cancelled');
+  if (build.status==='failed') return t('loops.failed');
+  if (build.status==='completed') return t('loops.completed');
+  return t('build.draft');
+}
+function DraftCard({build,rows,t,openBuild}) {
+  const target=build.steps?.[0]?.target||'';
+  const trigger=build.trigger||{kind:'manual'};
+  return <button type="button" className="lp-panel tb-soft-tile lp-tile text-left" onClick={()=>openBuild(build)}>
+    <span className="flex items-start gap-3">
+      <span className="lp-symbol lp-edit"><Icon name="edit" size={20}/></span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-start justify-between gap-2">
+          <strong className="text-sm break-words">{build.name}</strong>
+          <span className={mark+' lp-status text-violet-600 dark:text-violet-300'}><span className={dot}/>{t('build.draft')}</span>
+        </span>
+        <span className={muted+' block mt-0.5'}><TriggerText rows={rows} targets={{agents:[]}} trigger={trigger} t={t}/></span>
+      </span>
+    </span>
+    <span className="lp-count">
+      <span className={subtle+' block'}>{t('ia.loop.today')}</span>
+      <strong className="text-lg font-bold leading-none tabular-nums tracking-tight">—</strong>
+      <span className={muted}> {t('ia.loop.runs')}</span>
+    </span>
+    <span className="lp-summary text-zinc-600 dark:text-zinc-300">
+      {draftResult(build,t)}
+    </span>
+    <span className="lp-footer flex items-center gap-2 flex-wrap">
+      {target==='run.py' ? <code className="lp-script">run.py</code> : target && <span title={target} className="w-6 h-6 rounded-full bg-zinc-100 dark:bg-zinc-800 text-[11px] font-medium flex items-center justify-center">{String(target).slice(0,1)}</span>}
+      <span className={subtle}>{target==='run.py' ? 'Python 3' : target ? t('ia.loop.agentCount',{n:1}) : '—'}</span>
+      <span className={subtle+' ml-auto tabular-nums'}>—</span>
+    </span>
+  </button>;
+}
+
+function WorkQueue({groups,t,show,openLoop}) {
+  const items=groups.flatMap(group=>workSummary(group.loops).items.map(item=>({...item,group})));
+  if (!items.length) return <p className={muted}>{t('board.clear')}</p>;
+  return <div className={split}>
+    {workKinds.flatMap(kind=>items.filter(item=>item.kind===kind).map(({group,row,count})=>{
+      const approval=kind==='approvals';
+      const detail=approval ? t('board.checkNow') : kind==='reviews' ? t('board.inspectGoal') :
+        row.lastRun?.waiting ? resultText(row,t) : t('board.resolve');
+      return <button key={kind+row.id} type="button" className="flex w-full items-center gap-3 text-left py-3 text-sm"
+        onClick={()=>approval && !row.pendingRun ? openLoop(row.id) : show(approval?'approval':'control',row)}>
+        <span className="flex-1 min-w-0 break-words">
+          <span className={subtle+' block'}>{group.name} · {t('home.'+kind,{n:count})}</span>
+          <strong className="font-medium">{row.name}</strong>
+        </span>
+        <span className="text-blue-600 dark:text-blue-400">{detail} ›</span>
+      </button>;
+    }))}
+  </div>;
+}
+
+function HomeBrief({groups,metrics,builds,t,date,asOf}) {
+  const [loading,setLoading]=useState(false);
+  const active=usePageActive();
+  const request=useRef(0);
+  useEffect(()=>{if (!active) setLoading(false); return ()=>{request.current++;};},[active]);
+  const rows=groups.flatMap(group=>group.loops);
+  const summary=workSummary(rows);
+  const {next}=sceneHealth(rows);
+  const done=metrics.completed==null ? t('board.day')+' · '+t('board.unknown') : t('home.completed',{n:metrics.completed});
+  const note=summary.items.length ? workLabels(summary,t) :
+    next ? t('board.next')+' · '+next.name+' · '+date(next.next_run) :
+    builds.length ? t('home.drafts',{n:builds.length}) : !groups.length ? t('board.guide') : !rows.length ? t('home.firstLoop') : t('ia.home.clear');
+  const navigate=useNavigate();
+  const viewBrief=async()=>{
+    const id=++request.current;
+    setLoading(true);
+    const {runs,missing}=await briefResults(rows,asOf??Date.now(),params=>loopApi('boardResults',params));
+    if (request.current!==id) return;
+    setLoading(false);
+    const items=[];
+    const names=new Map(groups.flatMap(group=>group.loops.map(row=>[row.id,group.name+' / '+row.name])));
+    if (rows.length) items.push(done);
+    for (const run of runs) {
+      const text=run.summary?.trim().replace(/\s+/g,' ') || t('home.noResult');
+      items.push(names.get(run.loop_id)+' · '+date(run.finished_at)+'\n'+(text.length>240?text.slice(0,239)+'…':text));
+    }
+    if (missing) items.push(t('home.missingResults',{n:missing}));
+    if (summary.items.length) items.push(note);
+    for (const {row,kind,count} of summary.items) {
+      const run=row.lastRun;
+      const parts=[names.get(row.id)];
+      if (kind==='issues') {
+        const issue=run?.issue || 'inspect';
+        if (run?.status==='failed') parts.push(date(run.finished_at??run.created_at),t('loops.failed'));
+        else parts.push(t('loops.attention'));
+        if (issue!=='inspect') parts.push(t('board.'+issue));
+        items.push(parts.join(' · ')+'\n'+t('board.fix.'+issue));
+      } else {
+        if (kind!=='approvals' && run) parts.push(date(run.finished_at??run.created_at));
+        parts.push(t('home.'+kind,{n:count}));
+        items.push(parts.join(' · '));
+      }
+    }
+    if (next) items.push(t('board.next')+' · '+next.name+' · '+date(next.next_run));
+    if (builds.length) items.push(t('home.drafts',{n:builds.length}));
+    if (!summary.items.length && !next && !builds.length) items.push(note);
+    navigate('/guardian',{state:{workspaceBrief:{title:t('home.brief'),items}}});
+  };
+  return <section className={panel+' lp-brief flex items-center gap-x-4 gap-y-1 flex-wrap'}>
+    <div className="flex-1 min-w-[min(100%,15rem)]">
+      <h2 className="flex items-center gap-2 text-sm font-semibold">
+        <Icon name="spark" size={18}/>{t('home.brief')}
+        {!!rows.length && <span className={muted+' font-normal'}>{done}</span>}
+      </h2>
+      <p className={'mt-1 break-words text-[13px] '+(summary.items.length?'text-amber-700 dark:text-amber-300':muted)}>{note}</p>
+    </div>
+    <button type="button" className={primary} disabled={loading} onClick={viewBrief}>{t(loading?'loops.working':'home.viewBrief')}</button>
+  </section>;
+}
+
+/** 搜索命中组名时列出该组全部例程；只命中例程名时只留匹配行 */
+function loopsForQuery(scene,query) {
+  const loops=workOrder(scene.loops);
+  if (!query) return loops;
+  const groupHit=[scene.name,scene.goal||''].join(' ').toLowerCase().includes(query);
+  return groupHit ? loops : loops.filter(row=>row.name.toLowerCase().includes(query));
+}
+
+function HomeDesk({groups,t,rows,openLoop,begin,busy,failure,builds,openBuild,archivedLoops,edit}) {
+  const [filter,setFilter]=useState('all');
+  const [query,setQuery]=useState('');
+  const [collapsed,setCollapsed]=useState(()=>new Set());
+  const q=query.trim().toLowerCase();
+  // 例程组和例程合在同一列表：组是分组头，例程直接点开抽屉
+  const shownGroups=groups.filter(scene=>matchGroupFilter(scene,filter) && matchHomeQuery(scene,q));
+  const empty=!shownGroups.length;
+  return <>
+    <div className="lp-tools flex flex-wrap items-center gap-2 mb-4">
+      <div className="tb-glass-chip inline-flex rounded-lg p-0.5 gap-0.5">
+      {['all','running','pending','building','paused'].map(key=><button key={key} type="button" aria-pressed={filter===key}
+        className={filter===key?chipOn:chipOff}
+        onClick={()=>setFilter(key)}>{t('ia.filter.'+key)}</button>)}
+      </div>
+      <label className="tb-soft-field ml-auto flex items-center gap-2 min-h-8 px-2.5 rounded-lg min-w-[12rem] flex-1 sm:flex-none sm:w-56">
+        <Icon name="search" size={14}/>
+        <input className="min-w-0 flex-1 bg-transparent text-xs outline-none" value={query} onChange={e=>setQuery(e.target.value)}
+          placeholder={t('ia.home.search')} aria-label={t('ia.home.search')}/>
+      </label>
+    </div>
+    {empty && <p className={muted+' mb-4'}>{t('loops.noMatches')} <button className={action} onClick={()=>{setFilter('all');setQuery('');}}>{t('home.reset')}</button></p>}
+    {!empty && <section className={panel+' lp-combined mb-4'}>
+      {shownGroups.map(scene=>{
+        const loops=loopsForQuery(scene,q).filter(row=>matchLoopFilter(row,filter));
+        const drafts=(builds||[]).filter(build=>(build.groupId||DEFAULT_SCENE)===scene.id && (!q || build.name.toLowerCase().includes(q) || [scene.name,scene.goal||''].join(' ').toLowerCase().includes(q)));
+        const archived=(archivedLoops||[]).filter(row=>(row.sceneId||DEFAULT_SCENE)===scene.id && (!q || row.name.toLowerCase().includes(q) || [scene.name,scene.goal||''].join(' ').toLowerCase().includes(q)));
+        // 搜索时展开命中的组，避免结果被折叠藏住
+        const shut=!q && collapsed.has(scene.id);
+        return <div key={scene.id} className="lp-list-group">
+          <GroupHead {...{scene,t,begin,busy,failure,collapsed:shut,onToggle:()=>setCollapsed(prev=>{
+            const next=new Set(prev);
+            if (next.has(scene.id)) next.delete(scene.id); else next.add(scene.id);
+            return next;
+          })}}/>
+          {!shut && <>
+            {!loops.length && !drafts.length && <p className={muted+' px-2 pb-3 pl-12'}>{t('single.empty')}</p>}
+            <div className={split}>
+              {drafts.map(build=><DraftListRow key={build.id} {...{build,rows,t,openBuild}}/>)}
+              {loops.map(row=><LoopListRow key={row.id} {...{row,rows,t,openLoop}}/>)}
+            </div>
+            {!!archived.length && <div className="px-2 pb-2">
+              <p className={subtle+' px-2 pt-1'}>{t('ia.loop.archived',{n:archived.length})}</p>
+              {archived.map(row=><div key={row.id} className="flex items-center gap-2 px-2 py-1.5 pl-12">
+                <button type="button" className="min-w-0 flex-1 text-left lp-loop-name truncate" onClick={()=>openLoop(row.id)}>{row.name}</button>
+                <button type="button" className={action} disabled={busy} onClick={()=>edit('archive',{id:row.id,archived:false})}>{t('loops.restore')}</button>
+              </div>)}
+            </div>}
+          </>}
+        </div>;
+      })}
+    </section>}
+  </>;
+}
+
+/** 例程组列表：一套业务一行，可按待处理 / 运行中 / 已暂停筛选 */
+function GroupList({groups,builds,t,date,openGroup,openBuild}) {
+  const [filter,setFilter]=useState('all');
+  const shown=groups.filter(scene=>matchGroupFilter(scene,filter));
+  return <>
+    <p className={muted+' mb-4'}>{t('ia.groups.lead')}</p>
+    <div className="tb-glass-chip inline-flex flex-wrap rounded-lg p-0.5 gap-0.5 mb-4">
+      {['all','pending','running','paused'].map(key=><button key={key} type="button"
+        className={filter===key?chipOn:chipOff}
+        onClick={()=>setFilter(key)}>{t('ia.filter.'+key)}</button>)}
+    </div>
+    {!!builds.length && <section className={panel+' p-4 mb-4'}>
+      <h2 className="text-sm font-semibold mb-1">{t('ia.home.drafts')}</h2>
+      <div className={split}>{builds.map(build=><button key={build.id} type="button" className="w-full text-left py-3" onClick={()=>openBuild(build)}>
+        <strong className="block text-sm">{build.name}</strong>
+        <span className={muted+' block truncate'}>{t('build.draft')} · {build.goal}</span>
+      </button>)}</div>
+    </section>}
+    <section className={panel+' p-4 mb-4'}>
+      {!shown.length && <p className={muted}>{t('loops.noMatches')}</p>}
+      <div className={split}>{shown.map(scene=><GroupRow key={scene.id} {...{scene,t,date,openGroup}} showAccounting/>)}</div>
+    </section>
+  </>;
+}
+
+/** 例程组页顶部四项：Loop、智能体、Token、待决策。数字来自本组看板。 */
+function GroupMetrics({scene,staff,t}) {
+  const metrics=overviewMetrics([scene]);
+  const pending=workSummary(scene.loops);
+  const tokenText=metrics.tokens==null ? '—' : (metrics.incomplete?'≥ ':'')+metrics.tokens.toLocaleString();
+  const items=[
+    [t('ia.metric.loops'), metrics.loops, t('ia.metric.enabledLoops',{n:metrics.enabled}), 'text-blue-600 dark:text-blue-400'],
+    [t('ia.metric.agents'), metrics.agents, staff?t('ia.metric.working',{n:staff.agents.length}):t('board.activityUnknown'), 'text-teal-600 dark:text-teal-400'],
+    [t('ia.metric.tokens'), tokenText, '', ''],
+    [t('ia.metric.pending'), pending.decisions, workLabels(pending,t), 'text-amber-700 dark:text-amber-300'],
+  ];
+  return <MetricStrip items={items} icons={['cycle','bot','token','task']}/>;
+}
+
+/** 例程组页：愿景、本组指标、Loop 卡片。待决策只标在对应卡片上。 */
+function GroupDesk({scene,rows,staff,t,openLoop,begin,busy,failure,builds,openBuild,edit}) {
+  const loops=workOrder(scene.loops);
+  // 未投产的例程草稿只出现在所属例程组
+  const drafts=(builds||[]).filter(build=>(build.groupId||DEFAULT_SCENE)===scene.id);
+  const [archived,setArchived]=useState([]);
+  useEffect(()=>{
+    let ignore=false;
+    // 看板不含已归档 Loop，组页单独列出，才能恢复或进入详情删除
+    loopApi('list').then(res=>{
+      if (!ignore) setArchived((res.loops||[]).filter(row=>row.archived && (row.sceneId||DEFAULT_SCENE)===scene.id));
+    }).catch(()=>{ if(!ignore) setArchived([]); });
+    return ()=>{ignore=true;};
+  },[scene.id,scene.loops.length]);
+  return <>
+    <GroupMetrics {...{scene,staff,t}}/>
+    <section className={panel+' lp-combined mb-4'}>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-3">
+        <h2 className="text-sm font-semibold">{t('ia.loop.count',{n:loops.length+drafts.length})}
+          {!!archived.length && <span className="font-normal text-zinc-500"> · {t('ia.loop.archived',{n:archived.length})}</span>}
+        </h2>
+        <button className={primary+' inline-flex items-center gap-1 shrink-0'} disabled={busy || !!failure}
+          onClick={()=>begin(scene,'create')}><Icon name="plus"/>{t('board.newLoop')}</button>
+      </div>
+      {!loops.length && !drafts.length && <p className={muted+' px-3 py-3'}>{t('single.empty')}</p>}
+      <div className={split}>
+        {drafts.map(build=><DraftListRow key={build.id} {...{build,rows,t,openBuild}}/>)}
+        {loops.map(row=><LoopListRow key={row.id} {...{row,rows,t,openLoop}}/>)}
+      </div>
+      {!!archived.length && <div className="px-2 pb-2">
+        <p className={subtle+' px-2 pt-2'}>{t('ia.loop.archived',{n:archived.length})}</p>
+        {archived.map(row=><div key={row.id} className="flex items-center gap-2 px-2 py-1.5">
+          <button type="button" className="min-w-0 flex-1 text-left text-sm truncate" onClick={()=>openLoop(row.id)}>{row.name}</button>
+          <button type="button" className={action} disabled={busy} onClick={()=>edit('archive',{id:row.id,archived:false})}>{t('loops.restore')}</button>
+        </div>)}
+      </div>}
+    </section>
+  </>;
+}
+
+function SceneCard({begin,pinned,activity,scene,index,t,date,show,select,hasLog,item,offline,openGroup}) {
+  const open = () => openGroup ? openGroup(scene) : show('more', scene);
   const {loops}=scene;
   const staff=workforce(activity,loops);
   const fallback=scene.id===DEFAULT_SCENE;
@@ -620,7 +1159,7 @@ function SceneCard({begin,pinned,activity,scene,index,t,date,show,select,hasLog,
   const inlineReview=awaiting && !fallback && workOrder(loops).slice(0,4).includes(awaiting) && loops.some(l=>l.id===awaiting.trigger.loopId);
 
   if (!loops.length) return <article className={panel+' p-5 space-y-3 self-start shadow-sm'}>
-    <button onClick={()=>show('more',scene)} className="w-full flex items-center gap-3 text-left">
+    <button onClick={open} className="w-full flex items-center gap-3 text-left">
       <span className="w-11 h-11 shrink-0 grid place-items-center rounded-xl bg-emerald-500/10 text-teal-700"><Icon name="branch" size={22}/></span>
       <strong className="break-words min-w-0 flex-1 text-[17px]">{scene.name}</strong>
       <span className={muted}>0 Loop</span>
@@ -629,12 +1168,12 @@ function SceneCard({begin,pinned,activity,scene,index,t,date,show,select,hasLog,
     <p className={muted}>{t('single.empty')}</p>
     <div className="flex items-center justify-between flex-wrap">
       <button className={primary} disabled={offline} onClick={()=>begin(scene,'create')}>＋ {t('board.add')}</button>
-      <button className={link} onClick={()=>show('more',scene)}>{t('board.more')} ›</button>
+      <button className={link} onClick={open}>{t('board.more')} ›</button>
     </div>
   </article>;
-  const color=fallback?'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300':index%2?'bg-violet-500/10 text-violet-700 dark:text-violet-300':'bg-emerald-500/10 text-teal-700 dark:text-teal-300';
+  const color=fallback?'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300':index%2?'bg-violet-500/10 text-violet-700 dark:text-violet-300':'bg-emerald-500/10 text-teal-700 dark:text-teal-300';
   return <article className={panel+' min-w-0 px-4 sm:px-5 pt-5 pb-2 flex flex-col shadow-sm '+(pinned?'ring-2 ring-teal-500/60':'')}>
-    <button className="flex items-center gap-3 w-full text-left" onClick={()=>show('more',scene)}>
+    <button className="flex items-center gap-3 w-full text-left" onClick={open}>
       <span className={'w-11 h-11 shrink-0 grid place-items-center rounded-xl '+color}><Icon name={fallback?'group':'branch'} size={22}/></span>
       <span className="min-w-0 flex-1">
         <strong className="block break-words text-[17px] leading-6">{scene.name}</strong>
@@ -642,14 +1181,14 @@ function SceneCard({begin,pinned,activity,scene,index,t,date,show,select,hasLog,
       </span>
       <Status loops={loops} t={t}/>
     </button>
-    {scene.goal && <p className="mt-2 text-[13px] leading-5 text-slate-600 dark:text-zinc-300 line-clamp-2 break-words" title={scene.goal}>{scene.goal}</p>}
-    <button className="text-left mt-3 rounded-xl bg-slate-50 dark:bg-zinc-800 p-3" onClick={()=>show('more',scene)}>
+    {scene.goal && <p className="mt-2 text-[13px] leading-5 text-zinc-600 dark:text-zinc-300 line-clamp-2 break-words" title={scene.goal}>{scene.goal}</p>}
+    <button className="text-left mt-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 p-3" onClick={open}>
       <Accounting data={scene.accounting} t={t} loops={loops}/>
     </button>
-    {totals && <div className="flex flex-wrap gap-x-3 items-center text-xs text-slate-500 dark:text-zinc-400 mt-1 text-left py-1">
+    {totals && <div className="flex flex-wrap gap-x-3 items-center text-xs text-zinc-500 dark:text-zinc-400 mt-1 text-left py-1">
       <button className="flex flex-wrap items-center gap-x-3 hover:underline" onClick={()=>show('log',scene)}>
 
-      <span className="text-slate-700 dark:text-zinc-200">{t('board.day')} · {t('board.finished',{n:totals.completed})}</span>
+      <span className="text-zinc-700 dark:text-zinc-200">{t('board.day')} · {t('board.finished',{n:totals.completed})}</span>
       {!!totals.failed && <span className="text-amber-700 dark:text-amber-400">{t('board.faults',{n:totals.failed})}</span>}
       </button>
       {!!totals.queued && <button onClick={()=>show('inspection',scene)}>{t('loops.queued',{count:totals.queued})}</button>}
@@ -673,7 +1212,7 @@ function SceneCard({begin,pinned,activity,scene,index,t,date,show,select,hasLog,
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2">
         <button className={link} disabled={offline} onClick={()=>begin(scene,'create')}><Icon name="plus"/>{t('board.add')}</button>
         {hasLog && <button className={link} onClick={()=>show('log',scene)}><Icon name="results"/>{t('board.log')}</button>}
-        <button className={link+' !text-blue-600 dark:!text-blue-400'} onClick={()=>show('more',scene)}>{t('board.more')}</button>
+        <button className={link+' !text-blue-600 dark:!text-blue-400'} onClick={open}>{t('board.more')}</button>
       </div>
     </div>
   </article>;
@@ -708,11 +1247,11 @@ function Members({scene,unassigned,edit,begin,busy,t,line,show,suggest}) {
 }
 
 function ViewSwitch({conversation,changeView,count,t}) {
-  return <div role="group" aria-label={t('manager.view')} className="inline-flex rounded-xl bg-slate-200/70 dark:bg-zinc-800 p-1">
+  return <div role="group" aria-label={t('manager.view')} className="tb-glass-chip inline-flex rounded-lg p-0.5 gap-0.5">
     {['cards','thread'].map((key,i)=>{
       const selected=conversation===(i===1);
-      return <button key={key} aria-pressed={selected} className={'flex items-center gap-1.5 px-3 min-h-8 rounded-lg text-[13px] font-medium '+
-        (selected?'bg-white dark:bg-zinc-700 shadow-sm':'text-slate-600 dark:text-zinc-300')} onClick={()=>changeView(i===1)}>
+      return <button key={key} aria-pressed={selected} className={'flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium '+
+        (selected?'bg-white/90 dark:bg-white/10 text-zinc-900 dark:text-zinc-100 shadow-sm':'text-zinc-500 dark:text-zinc-400')} onClick={()=>changeView(i===1)}>
         <Icon name={i?'ask':'cards'}/>{t('manager.'+key)}
         {!!i && !!count && <span className="rounded-full px-1.5 text-xs bg-amber-500/15 text-amber-800 dark:text-amber-200">{count}</span>}
       </button>;
@@ -830,7 +1369,7 @@ function ReplyComposer({scopeId,canSuggest,context,drafts,setThread,begin,sugges
   }
   const label=t('manager.'+selected);
   return <div className="w-full shrink-0 px-4 sm:px-7 pb-3 sm:pb-5 pt-1">
-    <form onSubmit={send} aria-label={t('manager.compose')} className={panel+' max-w-3xl mx-auto px-3 sm:px-4 py-2.5 shadow-md shadow-slate-900/5 focus-within:ring-2 focus-within:ring-blue-500/40'}>
+    <form onSubmit={send} aria-label={t('manager.compose')} className={panel+' max-w-3xl mx-auto px-3 sm:px-4 py-2.5 shadow-md shadow-zinc-900/5 focus-within:ring-2 focus-within:ring-blue-500/40'}>
       <textarea aria-label={t('manager.compose')} placeholder={t('manager.placeholder.'+selected)} rows={1} maxLength={20000}
         className="w-full resize-none block bg-transparent py-1 outline-none text-base sm:text-[15px] leading-6"
         style={{fieldSizing:'content',maxHeight:'18dvh'}} disabled={sending||disabled}
@@ -866,7 +1405,7 @@ function BusinessConversation({messages,groups,builds,updates,scopeId,setScopeId
   const next=health.next;
   const nextGroup=!scope && next && groups.find(g=>g.loops.includes(next));
   return <section aria-label={t('board.guardian')} className="max-w-3xl mx-auto pb-4">
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 border-b border-slate-200 dark:border-zinc-700 mb-4">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 border-b border-zinc-200 dark:border-zinc-700 mb-4">
       <span className="w-9 h-9 rounded-xl grid place-items-center bg-teal-500/10 text-teal-700 dark:text-teal-300"><Icon name="spark" size={24}/></span>
       <div className="flex-1 min-w-32">
         <h2 className="font-semibold">{t('board.guardian')}</h2>
@@ -929,23 +1468,21 @@ function BuildUpdate({build,t,openBuild}) {
   </button>;
 }
 
-export default function LoopWorkspace() {
+export default function LoopWorkspace({ routePath, routeParams } = {}) {
   const location=useLocation();
   const {t,lang}=useLang(), navigate=useNavigate(), active=usePageActive(), native=isNativeApp();
+  // KeepAlive 传入稳定路径，避免缓存页跟着当前 URL 漂移
+  const path=routePath || location.pathname;
+  const loopId=routeParams?.loopId ? decodeURIComponent(routeParams.loopId) : '';
+  const openGroup=scene=>navigate('/groups/'+encodeURIComponent(scene.id));
   const [sheet,setSheet]=useState(null);
-  const [conversation,setConversation]=useState(()=>{
-    try {return localStorage.getItem('tb:loop-view')==='conversation';} catch {return false;}
-  });
-  const [revision,setRevision]=useState(0);
   const scroll=useRef(null);
-  const changeView=value=>{
-    setConversation(value);
-    if (scroll.current) scroll.current.scrollTop=0;
-    try {localStorage.setItem('tb:loop-view',value?'conversation':'cards');} catch { /* Session only */ }
-  };
   const [builder,setBuilder]=useState(null), [buildBusy,setBuildBusy]=useState(false);
+  // 新建 Loop 先走上传或扫描，和技能加入方式一致
+  const [importer,setImporter]=useState(null), [scanItems,setScanItems]=useState([]), [scanRoots,setScanRoots]=useState(()=>{
+    try { return JSON.parse(localStorage.getItem('tokenbank.loopScanRoots')||'[]'); } catch { return []; }
+  });
   const [suggestion,setSuggestion]=useState(null);
-  const [thread,setThread]=useState({scopeId:'',messages:[]});
   const fromReply=useRef(null);
   const [board,setBoard]=useState(null), [failure,setFailure]=useState('');
   const [prompt,setPrompt]=useState(''), [scopeId,setScopeId]=useState('');
@@ -954,13 +1491,21 @@ export default function LoopWorkspace() {
   const [plan,setPlan]=useState(null), [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState(''), [error,setError]=useState('');
   const seq=useRef(0), lock=useRef(false), previousScope=useRef('');
-  const {groups,unassigned}=partitionScenes(board?.scenes || [],t('board.default'));
+  const {groups:boardGroups,unassigned}=partitionScenes(board?.scenes || [],t('board.default'));
+  const [archivedLoops,setArchivedLoops]=useState([]);
+  // 默认组在全部归档后会从看板消失，有归档记录时仍保留入口
+  const groups=(!boardGroups.some(g=>g.id===DEFAULT_SCENE) && archivedLoops.some(row=>(row.sceneId||DEFAULT_SCENE)===DEFAULT_SCENE))
+    ? [...boardGroups,{id:DEFAULT_SCENE,name:t('board.default'),goal:'',version:0,loops:[]}]
+    : boardGroups;
+  // /loops/:id 作为独立页面，返回所属例程组
+  const host=loopId ? groups.find(s=>(s.loops||[]).some(l=>l.id===loopId)) : null;
+  const groupId=routeParams?.groupId ? decodeURIComponent(routeParams.groupId) : (host?.id || '');
+  const page=(groupId || loopId) ? 'detail' : 'home';
   const builds=board?.builds||[];
   const populated=!!(groups.length||builds.length);
   const rows=groups.flatMap(s=>s.loops);
   const activity=failure ? null : board?.activity;
   const staff=workforce(activity);
-  const pending=rows.filter(l=>l.needs_attention || l.lastRun?.waiting);
   const scope=groups.find(s=>s.id===scopeId);
   const reviewing=sheet?.key==='approval' ? rows.find(l=>l.id===sheet.id && l.pendingRun && l.pendingRun===sheet.runId) : null;
   const watching=sheet?.key==='control' ? rows.find(l=>l.id===sheet.id) : null;
@@ -969,27 +1514,38 @@ export default function LoopWorkspace() {
   const date=ms=>ms==null?'—':new Date(ms).toLocaleString(lang==='zh'?'zh-CN':'en-US',{
     timeZone:board?.timezone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
   });
-  const activeBuild=builds.find(b=>b.id===scopeId);
-  const brief=conversation?operationsBrief(groups,builds,updates,scopeId):null;
-  const replyContext=conversation?[
-    scope?.name||activeBuild?.name||t('board.pickGroup'),scope?.goal||activeBuild?.goal,
-    brief.build?brief.build.name+' · '+question(brief.build,t):brief.lead?brief.lead.group.name+' · '+report(brief.lead,t,date):
-      brief.health.next && brief.health.next.name+' · '+date(brief.health.next.next_run),
-    ...(scope?.loops||activeBuild?.steps||[]).slice(0,8).map(l=>[l.name,l.target,l.lastRun?.status,l.objective?.business,l.objective?.technical].filter(Boolean).join(' · ')),
-  ].filter(Boolean).join(' / ').slice(0,1200):'';
   const impact=watching && updates.find(item=>item.row===watching && item.target==='control' && item.alert)?.affected;
   const submitText=t(mode==='goal'?'board.goalPlan':'board.plan');
-  const formLabel=t(mode==='goal'?'board.delegate':mode==='event'?'board.addEvent':'loops.new');
+  const formLabel=t(mode==='goal'?(board?.singleLoop?'single.create':'board.delegate'):mode==='event'?'board.addEvent':'loops.new');
   const close=()=>setSheet(null);
   const show=(key,group)=>{
     if (key==='control' && !group?.controlKey) {openLoop(group.id);return;}
     setSheet({key,id:group?.id,runId:group?.pendingRun});
   };
-  const openLoop=id=>{close();navigate('/loops',{state:id ? {openLoop:id} : {workFilter:'all'}});};
+  // 点卡片时留在当前页，用抽屉打开原来的 Loop 定义详情
+  const [loopDrawer,setLoopDrawer]=useState('');
+  const openLoop=id=>{
+    close();
+    if (!id) { const href=loopHref(id); navigate(href.to, href.state ? {state:href.state} : undefined); return; }
+    setLoopDrawer(id);
+  };
+  const closeLoopDrawer=()=>setLoopDrawer('');
+  useEffect(()=>{
+    if (!loopDrawer) return;
+    const onKey=e=>{ if (e.key==='Escape') closeLoopDrawer(); };
+    window.addEventListener('keydown',onKey);
+    return ()=>window.removeEventListener('keydown',onKey);
+  },[loopDrawer]);
   const begin=(group,nextMode='',example,replyKey=null)=>{
     fromReply.current=replyKey;
     if (board?.singleLoop && (nextMode==='create'||nextMode==='event')) {
       close();setMode('');setNotice('');setError('');
+      // 新建例程先选上传或扫描；事件例程仍可从空白定义开始
+      if (nextMode==='create' && !example) {
+        setImporter({group}); setScanItems([]);
+        loopApi('scanPackages',{roots:scanRoots}).then(res=>setScanItems(res.items||[])).catch(e=>setError(e.message));
+        return;
+      }
       setBuilder(buildSeed(example||'',group,nextMode));return;
     }
     if (nextMode) previousScope.current=scopeId;
@@ -1010,14 +1566,19 @@ export default function LoopWorkspace() {
     close();setError('');setNotice('');
     setSuggestion({group,choices,text,replyKey,selected:only});
   };
-  const select=group=>{
-    if (!busy) {setError('');setScopeId(group.id);changeView(true);}
-  };
   const openBuild=build=>{close();setBuilder({id:build.id});};
   useEffect(()=>{
     const nav=location.state;
-    if (!active || !board || busy || mode || plan || builder || suggestion || !(nav?.loopWatch||nav?.loopGoal)) return;
-    if (nav.loopWatch) changeView(true);
+    if (!active || !board || busy || mode || plan || builder || suggestion || !(nav?.loopWatch||nav?.loopGoal||nav?.programDraft)) return;
+    if (nav.programDraft) {
+      const item=nav.programDraft;
+      const owner=item.id ? groups.find(g=>g.loops.some(l=>l.id===item.id)) : groups.find(g=>g.id===item.sceneId);
+      if (owner || (!item.id && (!item.sceneId || item.sceneId===DEFAULT_SCENE))) setBuilder(packageSeed(item,owner||{id:DEFAULT_SCENE}));
+      else setNotice(t('board.changed'));
+      navigate(location.pathname,{replace:true,state:null});
+      return;
+    }
+    if (nav.loopWatch) show('inspection');
     if (nav.loopGoal) begin(null,'goal');
     else if (nav.loopBuild) {
       if (builds.some(b=>b.id===nav.loopBuild)) {
@@ -1041,22 +1602,32 @@ export default function LoopWorkspace() {
         setFailure('');
         window.dispatchEvent(new CustomEvent('tb:loops-count',{detail:result.scenes.reduce((n,s)=>n+s.loops.length,0)}));
       }
+      try {
+        const listed=await loopApi('list');
+        if (revision===seq.current) setArchivedLoops((listed.loops||[]).filter(row=>row.archived));
+      } catch { if (revision===seq.current) setArchivedLoops([]); }
     } catch (e) { if (revision===seq.current) setFailure(e.message || t('board.offline')); }
   };
   useDisplayPolling(load,builds.some(b=>['starting','running'].includes(b.status)) || staff?.work.length || rows.some(l=>['starting','running'].includes(l.lastRun?.status))?3000:15000);
+  // 定义页保存后马上重读看板，卡片名称和触发方式跟着更新
+  useEffect(()=>{
+    const refresh=()=>load();
+    window.addEventListener('tb:loops-changed', refresh);
+    return ()=>window.removeEventListener('tb:loops-changed', refresh);
+  },[]);
   async function edit(op,data) {
     if (lock.current) return;
     lock.current=true;setBusy(true);
     try {
       const saved=await loopApi(op,data);
-      setRevision(v=>v+1);
       await load();
       if (op==='productCreate') {
         if (fromReply.current) draftText.current.delete(fromReply.current);
-        setMode('');setPrompt('');setScopeId(saved.id);changeView(false);close();
+        setMode('');setPrompt('');setScopeId(saved.id);close();
         setNotice(t('single.created'));
+        navigate('/groups/'+encodeURIComponent(saved.id));
       }
-      if (op==='archive') { close();setScopeId('');setNotice(t('board.archived')); }
+      if (op==='archive') { close();setScopeId('');setNotice(t(data.archived?'board.archived':'loops.restore')); }
       if (op==='sceneGroup') { close();setScopeId('');setNotice(t('board.groupSaved')); }
       if (op==='handoffDecide') {
         close();setNotice(t('board.decided.'+data.decision));
@@ -1077,6 +1648,8 @@ export default function LoopWorkspace() {
     if (builder?.plan) {if(fromReply.current) draftText.current.delete(fromReply.current);draftText.current.delete('goal:');setPrompt('');}
     setNotice(id?t('build.live'):draftId?t('build.saved'):'');
     load();
+    // 发布成功后直接打开新 Loop，方便接着查看或修改
+    if (id) navigate('/loops/'+encodeURIComponent(id));
   }
   async function submit(e,quick=false) {
     e.preventDefault();
@@ -1111,13 +1684,90 @@ export default function LoopWorkspace() {
   const inspectionFeed=section==='inspection' ? updates.filter(i=>!scene||i.group===scene) : [];
   const title=section && [scene?.name,t('board.'+section)].filter(Boolean).join(' · ');
   const scheduled=[...(scene?.loops || rows)].sort((a,b)=>(a.next_run??Infinity)-(b.next_run??Infinity));
-  return <div className={'h-full min-h-0 flex flex-col text-zinc-900 dark:text-zinc-100 '+(native?'tb-ios-screen':'')}>
+  const detail=page==='detail' ? groups.find(s=>s.id===groupId) : null;
+  const pageTitle=page==='detail' ? (detail?.name || t('board.title')) : t('board.title');
+  const workGroup=importer?.group || groups.find(s=>s.id===(builder?.plan?.groupId || groupId)) || detail;
+  const workBack=workGroup?.name || t('board.home');
+  const leaveWork=()=>{setBuilder(null);setImporter(null);setError('');load();};
+  // 直接打开 /loops/:id 仍走整页；组页点卡片用抽屉
+  if (loopId) return <div className={'relative h-full min-h-0 flex flex-col text-zinc-900 dark:text-zinc-100 '+(native?'tb-ios-screen':'')}>
+    <Loops routePath={path} routeParams={{loopId}}/>
+  </div>;
+  // 新建和建设也走整页，避免再盖一层抽屉
+  if (importer || builder) return <div className={'relative h-full min-h-0 flex flex-col text-zinc-900 dark:text-zinc-100 '+(native?'tb-ios-screen':'')}>
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className={pagePad}>
+        <header className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h1 className="tb-page-title text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{importer ? t('board.newLoop') : t(builder.id?'build.continue':'build.title')}</h1>
+          <button className={link+' shrink-0'} disabled={importer?busy:buildBusy} onClick={leaveWork}>‹ {workBack}</button>
+        </header>
+        {importer ? <LoopImport group={importer.group} items={scanItems} roots={scanRoots} busy={busy} error={error} t={t}
+          onBlank={()=>{const group=importer.group;setImporter(null);setBuilder(buildSeed('',group,'create'));}}
+          onUpload={async()=>{
+            setBusy(true);setError('');
+            try {
+              const pick=await loopApi('pickPackage',{title:t('ia.import.pick')});
+              if (pick.canceled) return;
+              const pack=await loopApi('readPackage',{path:pick.path});
+              const installed=await loopApi('installPackage',{path:pack.dir,name:pack.name});
+              setImporter(null);setBuilder(packageSeed(installed,importer.group));
+            } catch(e){setError(e.message);}
+            finally{setBusy(false);}
+          }}
+          onScan={async()=>{
+            setBusy(true);setError('');
+            try { setScanItems((await loopApi('scanPackages',{roots:scanRoots})).items||[]); }
+            catch(e){setError(e.message);}
+            finally{setBusy(false);}
+          }}
+          onAddRoot={async()=>{
+            setBusy(true);setError('');
+            try {
+              const pick=await loopApi('pickPackage',{directory:true,title:t('ia.import.scanDir')});
+              if (pick.canceled || !pick.path) return;
+              const next=[...new Set([...scanRoots,pick.path])];
+              setScanRoots(next);localStorage.setItem('tokenbank.loopScanRoots',JSON.stringify(next));
+              setScanItems((await loopApi('scanPackages',{roots:next})).items||[]);
+            } catch(e){setError(e.message);}
+            finally{setBusy(false);}
+          }}
+          onPick={async pack=>{
+            setBusy(true);setError('');
+            try {
+              const installed=await loopApi('installPackage',{path:pack.dir,name:pack.name});
+              setImporter(null);setBuilder(packageSeed(installed,importer.group));
+            } catch(e){setError(e.message);}
+            finally{setBusy(false);}
+          }}
+          onReadPath={async sourcePath=>{
+            setBusy(true);setError('');
+            try {
+              const pack=await loopApi('readPackage',{path:sourcePath});
+              const installed=await loopApi('installPackage',{path:pack.dir,name:pack.name});
+              setImporter(null);setBuilder(packageSeed(installed,importer.group));
+            } catch(e){setError(e.message);}
+            finally{setBusy(false);}
+          }}/>
+        : <LoopBuilder groups={groups} seed={builder} t={t} date={date} busy={buildBusy} setBusy={setBuildBusy} update={build=>{
+          const id=typeof build==='string'?build:build?.id;
+          // 记下草稿 id 和最新试跑，离开建设页再回来时才能恢复验收按钮
+          if (id) setBuilder(prev=>prev?{...prev,...(typeof build==='object'&&build?build:{}),id}:prev);
+          if (id && builder.plan) {if (fromReply.current) draftText.current.delete(fromReply.current);draftText.current.delete('goal:');setPrompt('');setScopeId(id);setMode('');}
+          load();
+        }} finish={finishBuild}/>}
+      </div>
+    </div>
+  </div>;
+  return <div className={'relative h-full min-h-0 flex flex-col text-zinc-900 dark:text-zinc-100 '+(native?'tb-ios-screen':'')}>
     <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto">
-      <div className="w-full max-w-6xl mx-auto px-4 pt-5 pb-6 sm:px-7 sm:pt-8">
+      <div className={pagePad}>
         <header className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div className="flex flex-wrap items-center gap-x-4">
-            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">{t('board.title')}</h1>
-            {board && (!!groups.length || !!staff?.work.length) && <button className={link+' !justify-start flex-wrap'} disabled={!staff} onClick={()=>show('workforce')}>
+            <div className="min-w-0">
+              <h1 className="tb-page-title text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{pageTitle}</h1>
+              {page==='detail' && detail && <p className={muted+' mt-0.5 break-words'}>{detail.goal || t('board.noGoal')}</p>}
+            </div>
+            {page==='home' && board && (!!groups.length || !!staff?.work.length) && <button className={link+' !justify-start flex-wrap'} disabled={!staff} onClick={()=>show('workforce')}>
               <span className={'inline-flex gap-2 items-center font-semibold text-sm '+(staff?.agents.length?'text-teal-700 dark:text-teal-300':muted)} aria-live="polite">
                 <span className={dot}/>{staff?t('board.activeAgents',{n:staff.agents.length}):t('board.activityUnknown')}
               </span>
@@ -1126,14 +1776,11 @@ export default function LoopWorkspace() {
               {staff && ' ›'}
             </button>}
           </div>
-          {board && <div className="flex items-center gap-3 max-sm:w-full max-sm:justify-between flex-wrap">
-            <ViewSwitch {...{conversation,changeView,t}} count={operationsBrief(groups,builds,updates).attention}/>
-            {populated && <button className={primary+' inline-flex items-center gap-1 shrink-0'} disabled={busy || !!failure}
-              onClick={()=>begin(null,'goal')}><Icon name="plus"/>{t('board.delegate')}</button>}
-          </div>}
+          {page==='detail' && <button className={link+' shrink-0'} onClick={()=>navigate('/home')}>‹ {t('board.home')}</button>}
+          {board && populated && page!=='detail' && <button className={primary+' inline-flex items-center gap-1 shrink-0'} disabled={busy || !!failure}
+            onClick={()=>begin(null,'goal')}><Icon name="plus"/>{t(board.singleLoop?'single.create':'board.delegate')}</button>}
         </header>
-        {!conversation && board && !failure && !!groups.length && (board.inspection===undefined || (!updates.length && unassigned.length>1)) && <Focus {...{groups,show,date,t}}/>}
-        {native && (!conversation||!populated) && <WorkHome compact/>}
+        {page==='home' && native && <WorkHome compact/>}
         {failure && !groups.length && <button className={link} onClick={()=>openLoop()}>{t('board.all')} ›</button>}
         {failure && <div role="alert" className={panel+' p-4 mb-3 break-words text-sm'}>{t('board.offline')} {failure} <button className={action} onClick={load}>{t('board.refresh')}</button></div>}
         {notice && <p role="status" className="text-sm mb-3 text-emerald-700 dark:text-emerald-400">{notice}</p>}
@@ -1145,26 +1792,17 @@ export default function LoopWorkspace() {
           <button className={action+' ml-2'} onClick={()=>begin(null,'create')}>{t('loops.new')}</button>
           {!board.singleLoop && ['news',board.handoffs?'reviewSample':'weekly'].map(key=><button key={key} className={link+' w-full !justify-start text-left'} onClick={()=>begin(null,'goal',t('board.'+key))}><Icon name="schedule"/>{t('board.'+key)} ↘</button>)}
         </div>}
-        {conversation && !failure && populated && <BusinessConversation messages={thread.scopeId===scopeId?thread.messages:[]} {...{groups,builds,updates,scopeId,setScopeId,show,openLoop,openBuild,suggest,t,date,revision}} inspection={board.inspection}/>}
-        {conversation && !populated && !failure && <div className="max-w-3xl mx-auto flex flex-col gap-3 mt-4">
-          <ReplyMessages messages={thread.scopeId===scopeId?thread.messages:[]} {...{t,date}}/>
-        </div>}
-        {!conversation && populated && <div className="grid gap-4 mb-4" style={{gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 328px),1fr))'}}>
-          {builds.map(build=><BuildCard groupName={groups.find(g=>g.id===build.groupId)?.name||t('board.default')} key={build.id} {...{t,select,build}} offline={!!failure} pinned={scopeId===build.id} open={()=>setBuilder({id:build.id})}/>)}
-          {groups.map((scene,index)=><SceneCard begin={begin} item={updates.find(u=>u.group===scene)} offline={!!failure} pinned={scopeId===scene.id} activity={activity} hasLog={board?.handoffs} key={scene.id} {...{scene,index,t,date,show,select}}/>)}
-        </div>}
-        {!conversation && board && !!groups.length && <div className="flex items-center gap-x-5 flex-wrap mt-3 px-1">
-          {['results','schedule','factory'].map(key=><button key={key} className={link} onClick={()=>show(key)}><Icon name={key==='factory'?'group':key}/>{t('board.'+key)}</button>)}
-          <button className={link+' ml-auto'} disabled={!!failure} onClick={()=>begin(null,'create')}><Icon name="plus"/>{t('loops.new')}</button>
-          <button className={link} onClick={()=>openLoop()}><Icon name="filter"/>{t('board.all')}</button>
-        </div>}
+        {page==='home' && !failure && populated && <HomeDesk {...{groups,t,rows,openLoop,begin,busy,failure,builds,openBuild,archivedLoops,edit}}/>}
+        {page==='detail' && board && !failure && !detail && !loopId && <p>{t('ia.missing')}</p>}
+        {page==='detail' && detail && <GroupDesk {...{scene:detail,rows,staff:workforce(activity,detail.loops),t,openLoop,begin,busy,failure,builds,openBuild,groups,edit}}/>}
       </div>
     </div>
-    {conversation && board && !mode && !suggestion && !plan && !builder && <ReplyComposer key={scopeId}
-      scopeId={scopeId} context={replyContext} drafts={draftText} setThread={setThread} t={t}
-      disabled={busy||!!failure||!!(scopeId&&!scope&&!activeBuild)}
-      canSuggest={!activeBuild && (scope?.loops||rows).some(l=>l.controlKey)}
-      begin={(value,key)=>begin(null,'goal',value,key)} suggest={(value,key)=>suggest(scope,value,key)}/>}
+    {/* 工作台默认把管家简报钉在底部，列表滚动时仍能看到 */}
+    {page==='home' && !failure && board && <div className="shrink-0 px-4 pb-4">
+      <div className="w-full">
+        <HomeBrief {...{groups,metrics:overviewMetrics(groups),builds,t,date,asOf:board.asOf}}/>
+      </div>
+    </div>}
     {active && mode==='goal' && board?.singleLoop && <Sheet title={formLabel} busy={busy} t={t} onClose={hideForm}>
       <ProductForm initial={prompt} {...{edit,busy,t}}/>
     </Sheet>}
@@ -1182,18 +1820,12 @@ export default function LoopWorkspace() {
         </div>
       </form>
     </Sheet>}
-    {active && builder && <Sheet title={t(builder.id?'build.continue':'build.title')} busy={buildBusy} t={t} onClose={()=>{setBuilder(null);load();}}>
-      <LoopBuilder groups={groups} seed={builder} t={t} date={date} busy={buildBusy} setBusy={setBuildBusy} update={id=>{
-        if (id && builder.plan) {if (fromReply.current) draftText.current.delete(fromReply.current);draftText.current.delete('goal:');setPrompt('');setScopeId(id);setMode('');}
-        load();
-      }} finish={finishBuild}/>
-    </Sheet>}
     {active && suggestion && <Sheet title={[suggestion.group?.name,t('manager.suggest')].filter(Boolean).join(' · ')} busy={busy} t={t} onClose={()=>{setSuggestion(null);setError('');}}>
       <label className="block text-sm">{t('manager.which')}
         <select className={field} disabled={busy} value={suggestion.selected} onChange={e=>setSuggestion({...suggestion,selected:e.target.value})}>
           <option value="">{t('manager.choose')}</option>
           {suggestion.choices.map(g=><optgroup label={g.name} key={g.id}>
-            {g.loops.map(r=><option key={r.id} value={r.id}>{!suggestion.group && g.name+' · '}{r.name} · {r.target}</option>)}
+            {g.loops.map(r=><option key={r.id} value={r.id}>{!suggestion.group && g.name+' · '}{r.name}</option>)}
           </optgroup>)}
         </select>
       </label>
@@ -1214,7 +1846,7 @@ export default function LoopWorkspace() {
     </Sheet>}
     {active && sheet && <Sheet key={section} {...{title,t,busy}} onClose={close}>
       {sheet.id && ((!scene && !reviewing) || (section==='control' && !watching)) ? <p>{t('board.changed')}</p> : <>
-        {reviewing && <Handoff key={reviewing.pendingRun} row={reviewing} criteria={reviewing.objective && [reviewing.objective.business,reviewing.objective.technical].join(' · ')} {...{edit,busy,t,date}}/>}
+        {reviewing && <Handoff key={reviewing.pendingRun} row={reviewing} criteria={reviewing.objective && [goalText(reviewing.objective),evalText(reviewing.objective)].filter(Boolean).join(' · ')} {...{edit,busy,t,date}}/>}
         {section==='groupCreate' && <GroupForm {...{unassigned,t,edit,busy}}/>}
         {section==='workforce' && <Workforce activity={scene?workforce(activity,scene.loops):activity} {...{groups,openLoop,t}}/>}
         {section==='inspection' && <div className={split}>
@@ -1230,7 +1862,7 @@ export default function LoopWorkspace() {
         {section==='runtime' && <Execution {...{scene,t,openLoop}}/>}
         {section==='api' && <GroupApi {...{scene,t,begin,busy}}/>}
         {section==='more' && <Members {...{scene,unassigned,edit,begin,busy,t,line,show,suggest}}/>}
-        {section==='todo' && <div className={split}>{pending.length?pending.map(row=>line(row)):<p>{t('board.clear')}</p>}</div>}
+        {section==='todo' && (failure ? <p role="alert">{t('board.offline')}</p> : <WorkQueue {...{groups,t,show,openLoop}}/>)}
         {section==='schedule' && <>
           {board?.timezone && <p className={muted}>{t('loops.timezone',{zone:board.timezone})}</p>}
           <div className={split}>{scheduled.length ? scheduled.map(row=>line(row,true)):<p>{t('board.none')}</p>}</div>
@@ -1240,5 +1872,12 @@ export default function LoopWorkspace() {
     {active && plan && createPortal(<LoopForm workspace rows={rows} initial={plan.initial} targets={plan.targets}
       busy={busy} error={error} t={t} onClose={()=>{setError('');setPlan(null);}}
       onSave={async value=>{setError('');try{await edit(value.afterReview || value.criteria || value.problem?'scenePlan':'sceneCreate',value);}catch(e){setError(e.message);}}}/>,document.body)}
+    {loopDrawer && createPortal(<div className="fixed inset-0 z-40">
+      <button type="button" className="absolute inset-0 bg-black/20" aria-label={t('loops.close')} onClick={closeLoopDrawer}/>
+      {/* 详情含包浏览器，比普通表单宽一些，但比原先 56rem 收窄 */}
+      <aside className="tb-drawer-in absolute inset-y-0 right-0 flex w-[min(42rem,100vw)] flex-col overflow-hidden border-l border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900">
+        <Loops key={loopDrawer} routeParams={{loopId:loopDrawer}} onClose={closeLoopDrawer}/>
+      </aside>
+    </div>,document.body)}
   </div>;
 }

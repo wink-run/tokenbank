@@ -1,12 +1,47 @@
 import React from 'react';
 import { workspaceEnabled } from '../lib/loop-board.mjs';
-import { NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../store/index';
 import { useLang } from '../store/lang';
 import { useUpdater } from '../store/updater';
 import logoSvg from '../assets/logo.svg';
-import GuardianDot from './GuardianDot';
+import { GuardianSpark, GUARDIAN_TONE, useGuardianHealth } from './GuardianDot';
 import { isNativeApp } from '../platform/native';
+
+// 侧栏不再分组：例程紧跟智能体
+const sections = workspaceEnabled ? [
+  { items: ['gateway', 'home', 'providers', 'resources', 'dashboard', 'contribute', 'debug'] },
+] : [
+  { items: ['gateway', 'providers', 'resources', 'contribute', 'dashboard', 'debug'] },
+];
+const labels = { home: 'nav.home' };
+
+function currentSection(pathname) {
+  const root = pathname.split('/')[1];
+  if (root === 'circles') return 'contribute';
+  if (root === 'guardian') return 'guardian';
+  if (root === 'groups' || root === 'loops') return workspaceEnabled ? 'home' : 'gateway';
+  return root;
+}
+
+/** 底部智能管家入口：未读显示数量，没有未读但有异常时打红点 */
+function GuardianNav({ navCls, active, t }) {
+  const { lv, unread, warn, busy, label } = useGuardianHealth();
+  const title = label || t('nav.guardian');
+  return (
+    <Link to="/guardian" aria-current={active ? 'page' : undefined} title={title} className={navCls(active)}>
+      <span aria-hidden="true" className={`relative w-5 h-5 shrink-0 flex items-center justify-center ${active ? 'text-blue-600 dark:text-blue-400' : GUARDIAN_TONE[lv]}`}>
+        <GuardianSpark className={`w-[18px] h-[18px] ${lv === 'off' || active ? '' : `tb-spark-breathe${busy ? ' tb-spark-breathe-busy' : ''}`}`} />
+      </span>
+      <span className="truncate flex-1">{t('nav.guardian')}</span>
+      {unread > 0 ? (
+        <span className="shrink-0 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-[10px] font-semibold leading-4 text-center">{unread > 9 ? '9+' : unread}</span>
+      ) : warn ? (
+        <span className="shrink-0 w-2 h-2 rounded-full bg-red-500" aria-hidden />
+      ) : null}
+    </Link>
+  );
+}
 
 export default function Sidebar({ onToggleCollapse }) {
   const { user, guest } = useAuth();
@@ -20,41 +55,48 @@ export default function Sidebar({ onToggleCollapse }) {
     xmlns: 'http://www.w3.org/2000/svg', viewBox: '0 0 24 24', fill: 'none',
     stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round',
   };
-  const NAV = [
-    ...(workspaceEnabled ? [{ to: '/home', labelKey:'board.home', icon: (
-      <svg {...svgProps} className={iconCls}><path d="M3 10 12 3l9 7v10H15v-6H9v6H3z" /></svg>
-    )}] : []),
-    { to: '/gateway', labelKey: 'nav.gateway', icon: (
+  const icons = {
+    // 例程用循环箭头，和工作台卡片上的 Loop 图标一致
+    home: <svg {...svgProps} className={iconCls}><path d="M20 10a8 8 0 0 0-14-3L3 10m0-5v5h5m-4 4a8 8 0 0 0 14 3l3-3m0 5v-5h-5" /></svg>,
+    groups: <svg {...svgProps} className={iconCls}><path d="M4 7h7v7H4zM13 7h7v4h-7zM13 13h7v4h-7zM4 16h7v1H4z" /></svg>,
+    gateway: (
       <svg {...svgProps} className={iconCls}>
         <path d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z" />
       </svg>
-    )},
-    { to: '/providers', labelKey: 'nav.providers', icon: (
+    ),
+    providers: (
       <svg {...svgProps} className={iconCls}>
         <path d="M5.25 14.25h13.5m-13.5 0a3 3 0 0 1-3-3m3 3a3 3 0 1 0 0 6h13.5a3 3 0 1 0 0-6m-16.5-3a3 3 0 0 1 3-3h13.5a3 3 0 0 1 3 3m-19.5 0a4.5 4.5 0 0 1 .9-2.7L5.737 5.1a3.375 3.375 0 0 1 2.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 0 1 .9 2.7m0 0a3 3 0 0 1-3 3m-3 2.25h.008v.008h-.008v-.008Zm0-4.5h.008v.008h-.008V12.75Zm-3 2.25h.008v.008h-.008v-.008Z" />
       </svg>
-    )},
-    { to: '/resources', labelKey: 'nav.resources', icon: (
+    ),
+    resources: (
       <svg {...svgProps} className={iconCls}>
         <path d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
       </svg>
-    )},
-    { to: '/contribute', labelKey: 'nav.contribute', icon: (
+    ),
+    contribute: (
       <svg {...svgProps} className={iconCls}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M12 2.25v19.5M16.5 5.25H10.125a3.375 3.375 0 0 0 0 6.75h3.75a3.375 3.375 0 0 1 0 6.75H6.75" />
       </svg>
-    )},
-    { to: '/dashboard', labelKey: 'nav.dashboard', icon: (
+    ),
+    dashboard: (
       <svg {...svgProps} className={iconCls}>
         <path d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 0 1 3 19.875v-6.75ZM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V8.625ZM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V4.125Z" />
       </svg>
-    )},
-    { to: '/debug', labelKey: 'nav.debug', icon: (
+    ),
+    debug: (
       <svg {...svgProps} className={iconCls}>
         <path d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5" />
       </svg>
-    )},
-  ];
+    ),
+    access: (
+      <svg {...svgProps} className={iconCls}>
+        <path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16" />
+      </svg>
+    ),
+  };
+
+  const current = currentSection(location.pathname);
   const profileActive = location.pathname === '/account' || location.pathname === '/config';
   const showUserBar = user || (guest && !user);
 
@@ -72,11 +114,28 @@ export default function Sidebar({ onToggleCollapse }) {
     </p>
   ) : null;
 
-  // 交易（含圈子）需登录；未登录时仍展示菜单项，点击跳转登录页
-  const LOGIN_PATHS = new Set(['/contribute']);
+  const navCls = (active) =>
+    'tb-press flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm w-full text-left focus-visible:outline-2 focus-visible:outline-blue-500 ' +
+    (active
+      ? 'bg-white/55 dark:bg-white/[0.12] text-zinc-900 dark:text-white font-semibold shadow-[0_1px_0_rgba(255,255,255,0.45)_inset] ring-1 ring-white/40 dark:ring-white/10'
+      : 'text-zinc-600 dark:text-zinc-300 hover:bg-white/35 dark:hover:bg-white/5 hover:text-zinc-900 dark:hover:text-zinc-100');
+  function menuItem(id) {
+    const to = '/' + id;
+    const active = current === id;
+    const label = t(labels[id] || 'nav.' + id);
+    const content = <>
+      <span aria-hidden="true" className={`w-5 h-5 shrink-0 flex items-center justify-center ${active ? 'text-blue-600 dark:text-blue-400' : ''}`}>{icons[id]}</span>
+      <span className="truncate">{label}</span>
+    </>;
+    if (id === 'contribute' && !user && !guest) {
+      return <button key={id} type="button" onClick={() => navigate('/login', { state: { from: to } })} className={navCls(false)}>{content}</button>;
+    }
+    return <Link key={id} to={to} aria-current={active ? 'page' : undefined} className={navCls(active)}>{content}</Link>;
+  }
 
   return (
     <aside className="tb-app-sidebar relative w-[160px] flex flex-col pb-4 shrink-0">
+      <style>{'@keyframes tb-spark-breathe{0%,100%{transform:scale(.94)}50%{transform:scale(1.06)}}.tb-spark-breathe{animation:tb-spark-breathe 2.8s ease-in-out infinite;transform-origin:center}.tb-spark-breathe-busy{animation-duration:1.5s}@media (prefers-reduced-motion:reduce){.tb-spark-breathe{animation:none}}'}</style>
       {/* CLI：收起侧边栏 */}
       {onToggleCollapse && (
         <button
@@ -98,46 +157,24 @@ export default function Sidebar({ onToggleCollapse }) {
         <div className="min-w-0">
           <p className="text-[13px] font-bold text-gray-900 dark:text-gray-100 leading-tight tracking-tight flex items-center gap-1.5">
             Token Bank
-            <GuardianDot />
           </p>
           <p className="text-[10px] text-gray-400 dark:text-gray-500 leading-tight mt-0.5">{t(workspaceEnabled?'board.tagline':'sidebar.tagline')}</p>
         </div>
       </div>
 
-      {/* Nav items：大圆角胶囊选中态 */}
-      <nav className="electron-no-drag flex-1 flex flex-col gap-1 px-2.5">
-        {NAV.map(({ to, icon, labelKey }) => {
-          const navCls = (active) =>
-            'tb-press flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm w-full text-left ' +
-            (active
-              ? 'bg-white/55 dark:bg-white/[0.12] text-zinc-900 dark:text-white font-semibold shadow-[0_1px_0_rgba(255,255,255,0.45)_inset] ring-1 ring-white/40 dark:ring-white/10'
-              : 'text-zinc-600 dark:text-zinc-300 hover:bg-white/35 dark:hover:bg-white/5 hover:text-zinc-900 dark:hover:text-zinc-100');
-
-          // 游客进入圈子 / 交易看到价值预览页（由路由层渲染），非游客才直接去登录
-          if (!user && !guest && LOGIN_PATHS.has(to)) {
-            return (
-              <button
-                key={to}
-                type="button"
-                onClick={() => navigate('/login', { state: { from: to } })}
-                className={navCls(false)}
-              >
-                <span className="w-5 h-5 shrink-0 flex items-center justify-center">{icon}</span>
-                <span className="truncate font-medium">{t(labelKey)}</span>
-              </button>
-            );
-          }
-
-          return (
-            <NavLink key={to} to={to}
-              // 圈子详情属于「交易」：保持交易高亮
-              className={({ isActive }) => navCls(isActive || (to === '/contribute' && location.pathname.startsWith('/circles')))}>
-              <span className="w-5 h-5 shrink-0 flex items-center justify-center">{icon}</span>
-              <span className="truncate font-medium">{t(labelKey)}</span>
-            </NavLink>
-          );
-        })}
+      <nav aria-label={t('nav.main')} className="electron-no-drag flex-1 min-h-0 overflow-y-auto px-2.5 py-1">
+        {sections.map(({ title, items }) => (
+          <div key={items[0]} role="group" aria-label={title ? t(title) : undefined} className="space-y-1 mb-3">
+            {title && <div aria-hidden="true" className="px-3 pt-1 pb-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">{t(title)}</div>}
+            {items.map(menuItem)}
+          </div>
+        ))}
       </nav>
+
+      {/* 智能管家固定在用户栏上方；未读或异常时右侧打标记 */}
+      <div className="electron-no-drag px-2.5 mb-1">
+        <GuardianNav navCls={navCls} active={current === 'guardian'} t={t} />
+      </div>
 
       {/* iOS App：随时换后端地址或断开回到市场模式 */}
       {isNativeApp() && (

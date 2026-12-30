@@ -1,4 +1,4 @@
-import { workspaceEnabled } from '../lib/loop-board.mjs';
+import { GroupMetricCards, GroupUsageList } from '../components/CapabilityUsage';
 import { useState, useEffect, useCallback } from 'react';
 import { enrichDashboardBilling, enrichTrendWithSubscriptionCost, enrichAppsUsageBilling, enrichModelCostBilling, resolveBillableSubscriptions } from '../utils/billing-cost';
 import { loadUserAccounts } from '../api/userAccounts';
@@ -8,7 +8,6 @@ import { RANGE_KEYS, RANGE_DAYS } from '../utils/ranges';
 import { useAuth } from '../store/index';
 import { fetchDashboardStats } from './TokenDashboard';
 import { getTransactions } from '../api/client';
-import UserAccountsPanel from '../components/UserAccountsPanel';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { formatDeviceTitle, deviceIdentityKey, mergeSameDevices } from '../lib/device-display';
 import { getUserDevices } from '../api/client';
@@ -448,48 +447,31 @@ function dashboardPill(active = false) {
 
 export default function Dashboard() {
   const { t } = useLang();
-  const { user } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const accountsTab = location.state?.accountsTab;
-  const [overview, setOverview] = useState(!!accountsTab);
   useEffect(() => {
     if (location.pathname === '/dashboard' && accountsTab) {
-      setOverview(true);
-      const frame = requestAnimationFrame(() => document.getElementById('dashboard-views')?.scrollIntoView({ block: 'start' }));
-      return () => cancelAnimationFrame(frame);
+      if (accountsTab === 'p2p') navigate('/account', { replace: true, state: { focus: 'credits' } });
+      else navigate('/providers', { replace: true, state: { showAccounts: true } });
     }
-  }, [location.key, accountsTab]);
+  }, [location.pathname, accountsTab, navigate]);
   const [range, setRange]         = useState('today');
   const [scopePick, setScopePick] = useState('all');  // 'all' 全部设备 | 'local' 这台电脑 | 其它设备 id
-  const showingAccounts = user && overview;
   return (
     <div className="min-w-0 p-3 sm:p-4 space-y-4 text-zinc-900 dark:text-zinc-100">
       <div id="dashboard-views" className="flex items-center flex-wrap gap-3 scroll-mt-3">
         <h1 className="tb-page-title text-[17px] font-bold">{t('dashboard.title')}</h1>
-        {workspaceEnabled && <button type="button" className={dashboardPill()} onClick={() => navigate('/home')}>{t('board.groups')} ›</button>}
-        {user && <div className="flex p-1 rounded-xl bg-zinc-500/10">
-          {['usage', 'accounts'].map((key, i) => <button key={key} type="button"
-            aria-pressed={overview === !!i} onClick={() => setOverview(!!i)}
-            className={`min-h-10 sm:min-h-8 rounded-lg px-3 text-sm ${overview === !!i ? 'bg-white dark:bg-zinc-700 shadow-sm font-medium' : 'text-zinc-500 dark:text-zinc-400'}`}>
-            {t('dashboard.view.' + key)}
-          </button>)}
-        </div>}
-        {showingAccounts ? <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-          <button type="button" className={dashboardPill()} onClick={() => navigate('/providers', { state: { showAccounts: true } })}>{t('dashboard.manageAccounts')}</button>
-          <button type="button" className={dashboardPill()} onClick={() => navigate('/account', { state: { focus: 'devices' } })}>{t('dashboard.manageDevices')}</button>
-        </div> : <div role="radiogroup" aria-label={t('dashboard.timeLabel')} className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+        <div role="radiogroup" aria-label={t('dashboard.timeLabel')} className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
           {RANGE_KEYS.map(r => (
             <button key={r} type="button" role="radio" aria-checked={range === r} onClick={() => setRange(r)}
               className={dashboardPill(range === r)}>
               {t(`profile.range.${r}`)}
             </button>
           ))}
-        </div>}
+        </div>
       </div>
-      {showingAccounts ? (
-        <UserAccountsPanel key={accountsTab ? location.key : 'overview'} scope="overview" user={user} initialTab={accountsTab || 'subscription'} />
-      ) : <UsageDashboard range={range} scopePick={scopePick} setScopePick={setScopePick} />}
+      <UsageDashboard range={range} scopePick={scopePick} setScopePick={setScopePick} />
     </div>
   );
 }
@@ -738,12 +720,6 @@ function UsageDashboard({ range, scopePick, setScopePick }) {
     return Number.isFinite(ms) ? ms : 0;
   };
   const txInRange = txs.filter(tx => txTime(tx) >= sinceMs);
-  const credit = txInRange.reduce((acc, tx) => {
-    const d = Number(tx.delta) || 0;
-    if (d > 0) acc.inc += d; else acc.out += -d;
-    acc.net += d;
-    return acc;
-  }, { inc: 0, out: 0, net: 0 });
   const fmtCredit = (n) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
 
   const rangeLabel = t(`profile.range.${range}`);
@@ -800,8 +776,9 @@ function UsageDashboard({ range, scopePick, setScopePick }) {
         </div>
       </div>
 
-      {/* Summary cards — 5列 */}
-      <div className={`grid grid-cols-2 gap-2.5 [&>*]:min-w-0 ${comp?.count > 0 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
+      {/* 例程指标和调用指标放在同一组；桌面 4 列，卡片更矮 */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-1.5 [&>*]:min-w-0">
+        <GroupMetricCards />
         {[
           {
             label: t('dashboard.estCost'),
@@ -840,24 +817,16 @@ function UsageDashboard({ range, scopePick, setScopePick }) {
               : t('dashboard.compressEmpty'),
           }] : []),
         ].map((c) => (
-          <div key={c.label} className={`tb-soft-card rounded-2xl px-3.5 py-3.5 ${c.onClick ? 'cursor-pointer hover:ring-1 hover:ring-blue-200 dark:hover:ring-blue-800' : ''}`}
+          <div key={c.label} className={`tb-soft-card rounded-xl px-2.5 py-2 ${c.onClick ? 'cursor-pointer hover:ring-1 hover:ring-blue-200 dark:hover:ring-blue-800' : ''}`}
             {...(c.onClick ? { role: 'link', tabIndex: 0, onClick: c.onClick, onKeyDown: (e) => { if (e.key === 'Enter') c.onClick(); } } : {})}>
-            <div className="text-[11px] text-zinc-400 dark:text-zinc-500">{c.label}</div>
-            <div className={`text-[1.65rem] font-bold leading-none tabular-nums tracking-tight mt-2 ${c.valueCls}`}>{c.value}</div>
-            <div className="text-[11px] text-zinc-400 dark:text-zinc-500 mt-2 leading-snug line-clamp-2 md:line-clamp-none" title={c.hint}>{c.hint}</div>
+            <div className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate">{c.label}</div>
+            <div className={`text-lg font-bold leading-none tabular-nums tracking-tight mt-1 ${c.valueCls}`}>{c.value}</div>
+            <div className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 leading-snug truncate" title={c.hint}>{c.hint}</div>
           </div>
         ))}
       </div>
-      {/* 社区积分：明细在交易页「收支」，这里一行 */}
-      {user && (
-        <button type="button" onClick={() => navigate('/contribute', { state: { tradeTab: 'earnings' } })}
-          className="-mt-1 inline-flex flex-wrap items-center gap-x-1.5 text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200">
-          {t('dashboard.creditsLine', { net: `${credit.net >= 0 ? '+' : ''}${fmtCredit(credit.net)}`, inc: fmtCredit(credit.inc), out: fmtCredit(credit.out) })}
-          <span className="text-blue-600 dark:text-blue-400">{t('dashboard.creditsMore')} ›</span>
-        </button>
-      )}
-
-      <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">{t('reliability.costCoverage')}{tierSum > totalCalls ? ` ${t('reliability.tierMismatch')}` : ''}</p>
+      {/* 例程组和例程近 24 小时的智能体、Token、费用：先合计，再按组列出明细 */}
+      <GroupUsageList />
       {/* 请求去向 + 趋势：没有分层数据就不画去向；趋势只有这台电脑的数据时放到下面「这台电脑的明细」 */}
       {(hasTiers || !trendFromLocal) && (
       <div className={`grid grid-cols-1 gap-4 [&>*]:min-w-0 ${hasTiers && !trendFromLocal ? 'md:grid-cols-5' : ''}`}>
@@ -1144,7 +1113,7 @@ function UsageDashboard({ range, scopePick, setScopePick }) {
         <div className="tb-soft-card rounded-2xl p-5">
           <div className="flex items-center gap-2 mb-3">
             <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('dashboard.creditFlow')}</div>
-            <button type="button" onClick={() => navigate('/dashboard', { state: { accountsTab: 'p2p' } })} className="ml-auto text-[11px] text-blue-600 dark:text-blue-400 hover:underline">{t('dashboard.creditFlowLink')}</button>
+            <button type="button" onClick={() => navigate('/account', { state: { focus: 'credits' } })} className="ml-auto text-[11px] text-blue-600 dark:text-blue-400 hover:underline">{t('dashboard.creditFlowLink')}</button>
           </div>
           {!user ? (
             <p className="text-xs text-zinc-500">{t('dashboard.creditsLogin')}</p>

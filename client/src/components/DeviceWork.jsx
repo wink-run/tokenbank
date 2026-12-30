@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { loopApi } from '../api/loops';
+import { loopHref } from '../lib/loop-board.mjs';
 import { useLang } from '../store/lang';
 import { useDisplayPolling } from '../hooks/usePageActivity';
 import { belongsToDevice } from '../lib/service-runtime.mjs';
@@ -38,7 +39,7 @@ export default function DeviceWork({ device, peers, reachable, downstream }) {
     {active?.map(r => <div key={r.agent_id}>{r.agent_id} · {t('runtime.busy',{n:r.n})}</div>)}
     {bound?.map(l => <button key={l.id} type="button"
       className="flex w-full items-center gap-2 min-h-9 text-left text-blue-600 dark:text-blue-400"
-      onClick={() => navigate('/loops',{state:{openLoop:l.id}})}>
+      onClick={() => { const href=loopHref(l.id); navigate(href.to, href.state ? {state:href.state} : undefined); }}>
       <span className="truncate flex-1">{l.name || l.target}</span>
       {t(l.needs_attention ? 'loops.attention' : l.enabled ? 'loops.enabled' : 'loops.paused')} ›
     </button>)}

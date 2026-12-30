@@ -240,7 +240,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setSettings: (patch) => ipcRenderer.invoke('guardian:setSettings', patch || {}),
     listRecords: (opts) => ipcRenderer.invoke('guardian:listRecords', opts || {}),
     undo: (id) => ipcRenderer.invoke('guardian:undo', id),
-    convoOpen: () => ipcRenderer.invoke('guardian:convoOpen'),
+    convoOpen: (options) => ipcRenderer.invoke('guardian:convoOpen', options),
     convoList: () => ipcRenderer.invoke('guardian:convoList'),
     convoSay: (text) => ipcRenderer.invoke('guardian:convoSay', text),
     convoQuick: (id, index) => ipcRenderer.invoke('guardian:convoQuick', id, index),

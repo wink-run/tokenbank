@@ -1,4 +1,5 @@
 import { GatewayHeader } from '../components/GatewayService';
+import { workspaceEnabled } from '../lib/loop-board.mjs';
 import { useDisplayPolling } from '../hooks/usePageActivity';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -5135,7 +5136,7 @@ function useRouteModels(enabled, withSources = false) {
 export default function Gateway() {
   const native = isNativeApp();
   const [apiTarget, setApiTarget] = useState(null);
-  const [gwTab, setGwTabRaw] = useState(() => { try { const saved = localStorage.getItem('tb.gw.agentsTab'); return saved === 'loops' && native ? 'apps' : saved || 'apps'; } catch { return 'apps'; } });
+  const [gwTab, setGwTabRaw] = useState(() => { try { const saved = localStorage.getItem('tb.gw.agentsTab'); return saved === 'loops' && (native || workspaceEnabled) ? 'apps' : saved || 'apps'; } catch { return 'apps'; } });
   const setGwTab = (v) => { setGwTabRaw(v); try { localStorage.setItem('tb.gw.agentsTab', v); } catch { /* 只在本次 */ } };
   const gwLocation = useLocation();
   const gwNavigate = useNavigate();
@@ -5143,6 +5144,16 @@ export default function Gateway() {
     const want = gwLocation.state?.gatewayTab;
     if (gwLocation.pathname !== '/gateway' || !want) return;
     if (want === 'loops' && !native) {
+      // 工作台开启后，例程配置和日志改到详情页，不再留在智能体页。
+      if (workspaceEnabled) {
+        const loopId = gwLocation.state?.openLoop;
+        if (gwLocation.state?.createLoop) {
+          gwNavigate('/loops', { replace: true, state: { createLoop: gwLocation.state.createLoop, returnTab: gwLocation.state.returnTab } });
+        } else {
+          gwNavigate(loopId ? '/loops/' + encodeURIComponent(loopId) : '/home', { replace: true });
+        }
+        return;
+      }
       setGwTab('loops');
       // 等例程面板挂载后再由它取走预填内容。
       if (gwLocation.state.createLoop || gwLocation.state.openLoop) return;
@@ -5150,6 +5161,7 @@ export default function Gateway() {
       gwNavigate('/providers', { replace: true, state: { modelRoutes: true } });
       return;
     } else if (want === 'agentRoutes') setGwTab('routes');
+    else if (want === 'gateway') setGwTab('gateway');
     else if (want === 'apps') {
       setGwTab('apps');
       setApiTarget(gwLocation.state.apiAppId ? { id: gwLocation.state.apiAppId } : null);
@@ -5168,13 +5180,15 @@ export default function Gateway() {
   }, [gwLocation.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const { availableModels, loadAvailableModels } = useRouteModels(gwTab === 'apps');
+  const { t } = useLang();
 
   return (
     <div className="px-4 py-4 space-y-3.5">
-      <GatewayHeader agent extra={<GatewayRouteLog />} />
+      <GatewayHeader agent />
       <div className="tb-soft-panel rounded-2xl overflow-hidden min-w-0">
         <AgentsSubTabs tab={gwTab} onTab={tab => { setApiTarget(null); setGwTab(tab); }}
-          renderLoops={native ? null : () => <Loops embedded />}
+          routeLog={<GatewayRouteLog agentOnly />}
+          renderLoops={native || workspaceEnabled ? null : () => <Loops embedded />}
           renderApps={() => <AppManager apiTarget={apiTarget} availableModels={availableModels} onActivity={loadAvailableModels} />}
           renderRoutes={() => <AgentRoutesPanel />} />
       </div>
@@ -5468,11 +5482,9 @@ function useRouteHistory(agent = false) {
   const [network, setNetwork] = useState(null);
   const refresh = async () => {
     const entries = await getGateway().getLog();
-    // agent 不传时网关管理要按类型筛，不能先砍成最新 50 条把智能体挤掉
-    const list = agent == null
-      ? (entries || [])
-      : (entries || []).filter(e => (e.kind === 'agent') === agent);
-    setLog(list.slice(0, agent == null ? 100 : 50));
+    // 先按页面筛选，再截取最近的请求。
+    const list = (entries || []).filter(e => (e.kind === 'agent') === agent);
+    setLog(list.slice(0, 50));
   };
   const loadNetwork = useCallback(async () => {
     if (!user) { setNetwork(null); return; }
@@ -5485,55 +5497,20 @@ function useRouteHistory(agent = false) {
   return { logEntries, network };
 }
 
-// 网关管理面板里的请求记录，含智能体调用。面板收起时不挂，避免空转刷新。
-export function GatewayRouteLog() {
-  const { logEntries, network } = useRouteHistory(null);
-  return <RouteHistory logEntries={logEntries} network={network} embedded filterable />;
-}
-
-function RouteHistory({ logEntries, network, embedded = false, filterable = false }) {
+// 仅在路由明细标签挂载期间刷新该类型的请求。
+export function GatewayRouteLog({ agentOnly = false }) {
+  const { logEntries, network } = useRouteHistory(agentOnly);
   const { t } = useLang();
   const [selectedLog, setSelectedLog] = useState(null);
-  const [kind, setKind] = useState('all');
   const fmtMs        = n => (n != null && n > 0) ? (n >= 1000 ? (n/1000).toFixed(1)+'s' : n+'ms') : null;
-  const counts = {
-    all: logEntries.length,
-    model: logEntries.filter(e => e.kind !== 'agent').length,
-    agent: logEntries.filter(e => e.kind === 'agent').length,
-  };
-  const shown = !filterable || kind === 'all'
-    ? logEntries
-    : logEntries.filter(e => (e.kind === 'agent') === (kind === 'agent'));
   return (
     <>
-      <div tabIndex={-1} className={embedded
-        ? 'px-5 pb-4 pt-4 border-t border-zinc-200/60 dark:border-white/10 outline-none'
-        : 'tb-soft-card rounded-2xl p-5 scroll-mt-3 outline-none'}>
-        <div className="flex items-center gap-2 mb-3 flex-wrap">
-          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{t('gateway.log.title')}</h2>
-          {filterable && (
-            <div className="ml-auto flex items-center gap-1">
-              {['all', 'model', 'agent'].map(id => (
-                <button key={id} type="button" aria-pressed={kind === id} onClick={() => setKind(id)}
-                  className={`text-[11px] px-2 py-0.5 rounded-full border ${
-                    kind === id
-                      ? 'border-blue-300 bg-blue-50 text-blue-600 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300'
-                      : 'border-zinc-200 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800'
-                  }`}>
-                  {t(`gateway.log.filter.${id}`)}
-                  <span className="ml-1 tabular-nums text-zinc-400">{counts[id]}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-        {shown.length === 0 ? (
-          <p className="text-sm text-zinc-500">
-            {t(logEntries.length === 0 ? 'gateway.log.empty' : 'gateway.log.emptyKind')}
-          </p>
+      <div className="p-4">
+        {logEntries.length === 0 ? (
+          <p className="text-sm text-zinc-500">{t('gateway.log.empty')}</p>
         ) : (
-          <div className="max-h-80 overflow-y-auto space-y-1.5 pr-1">
-            {shown.map((e, i) => {
+          <div className="space-y-1.5">
+            {logEntries.map((e, i) => {
               const isRouter = e.requested_model?.startsWith('llm-router-');
               const place = routeLogPlace(e);
               // 社区(p2p)派发：e.worker=服务/失败的 worker_id → join /public/network 显示分享者

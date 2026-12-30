@@ -10,7 +10,7 @@ test('workspace distinguishes the latest run, a paused schedule and an event-onl
     {enabled:true,next_run:100,lastRun:{status:'completed',created_at:2}},
     {enabled:true,next_run:null},
   ];
-  assert.deepEqual(sceneHealth(rows),{enabled:3,attention:2,running:1,next:rows[2],latest:rows[1]});
+  assert.deepEqual(sceneHealth(rows),{enabled:3,attention:2,running:0,next:rows[2],latest:rows[1]});
   assert.equal(sceneHealth([rows[3]]).next,null);
 });
 
@@ -126,6 +126,35 @@ test('business feed prioritizes blockers and keeps the active scene isolated',as
   assert.equal(productionCounts([a,{}]),null);
 });
 
+test('overview metrics and cited targets stay on real board fields',async()=>{
+  const {overviewMetrics,citedTargets,loopAgents}=await import('../../src/lib/loop-board.mjs');
+  const groups=[
+    {id:'news',name:'News',accounting:{tokens:20,missing:0,participants:3},loops:[
+      {id:'a',target:'codex',enabled:true,objective:{accepted:true},day:{completed:2,failed:0},accounting:{participants:3}},
+      {id:'b',target:'codex',enabled:false,day:{completed:0,failed:0}},
+    ]},
+    {id:'kb',name:'KB',accounting:{tokens:null,missing:1,participants:1},loops:[
+      {id:'c',target:'claude',enabled:true,needs_attention:true,day:{completed:1,failed:0},lastRun:{status:'failed'},accounting:{participants:1}},
+    ]},
+  ];
+  assert.deepEqual(overviewMetrics(groups),{
+    groups:2,runningGroups:0,loops:3,enabled:2,running:0,attention:1,agents:4,accepted:1,completed:3,tokens:20,incomplete:true,
+  });
+  assert.deepEqual(citedTargets(groups).map(row=>({id:row.id,loops:row.loops,groups:row.groups.map(g=>g.id)})),[
+    {id:'codex',loops:2,groups:['news']},{id:'claude',loops:1,groups:['kb']},
+  ]);
+  assert.deepEqual(loopAgents({accounting:{agents:['editor','reader']}}),['editor','reader']);
+  assert.deepEqual(loopAgents({target:'codex'}),[]);
+});
+
+test('loop usage totals unique agents and keep partial token and cost sums',async()=>{
+  const {loopUsageTotals}=await import('../../src/lib/loop-board.mjs');
+  assert.deepEqual(loopUsageTotals([
+    {accounting:{agents:['editor','reader'],participants:2,tokens:20,missing:0,cost:0.12,costMissing:0}},
+    {accounting:{agents:['reader'],participants:1,tokens:5,missing:1,cost:null,costMissing:1}},
+  ]),{agents:2,tokens:25,cost:0.12,tokenIncomplete:true,costIncomplete:true});
+});
+
 test('construction preserves manual boundaries and does not count routes as active workers',async()=>{
   const {assignments,buildSeed}=await import('../../src/lib/loop-board.mjs');
   const b=buildSeed('每天 08:00 筛选新闻，经我审核后再生成简报');
@@ -195,4 +224,51 @@ test('a scoped brief isolates schedules, output, incidents and draft reviews',as
   assert.equal(draft.build,drafts[0]);
   assert.equal(draft.totals,null);
   assert.equal(operationsBrief(groups,drafts,feed,'removed').attention,0);
+});
+
+test('home counts decisions separately from failed and waiting executions', async () => {
+  const {workSummary, matchesWorkspaceFilter} = await import('../../src/lib/loop-board.mjs');
+  const rows = [
+    {pendingCount:3, pendingRun:'oldest'},
+    {objective:{ready:true}},
+    {lastRun:{status:'failed'},needs_attention:true},
+    {lastRun:{status:'running',waiting:'offline'},needs_attention:true},
+  ];
+  const summary = workSummary(rows);
+  assert.deepEqual([summary.approvals,summary.reviews,summary.decisions,summary.issues,summary.waiting],[3,1,4,1,1]);
+  assert.equal(summary.items[0].row.pendingRun,'oldest');
+  rows[0].pendingCount--;
+  assert.equal(workSummary(rows).decisions,3);
+  assert.equal(matchesWorkspaceFilter([rows[1]],'pending'),true);
+  assert.equal(workSummary(rows.slice(2)).decisions,0);
+});
+
+test('workspace filters separate scheduled, paused, waiting and active work', async () => {
+  const {overviewMetrics,matchesWorkspaceFilter: match} = await import('../../src/lib/loop-board.mjs');
+  const scheduled = [{enabled:true,next_run:200}];
+  const running = [{enabled:false,lastRun:{status:'running'}}];
+  const waiting = [{enabled:true,lastRun:{status:'running',waiting:'query'}}];
+  const stopping = [{enabled:false,lastRun:{status:'running',stopping:true}}];
+  for (const rows of [scheduled,waiting,stopping,[]]) assert.equal(match(rows,'running'),false);
+  assert.equal(match(running,'running'),true);
+  assert.equal(match(running,'paused'),false);
+  assert.equal(match([{enabled:false}],'paused'),true);
+  assert.equal(match([],'building'),true);
+  assert.equal(overviewMetrics([scheduled,running,waiting,stopping].map(loops=>({loops}))).runningGroups,1);
+});
+
+test('brief lists repeated completions across pages, even after a failure, and reports gaps',async()=>{
+  const {briefResults}=await import('../../src/lib/loop-board.mjs');
+  const rows=[{id:'a',day:{completed:2},lastRun:{status:'failed'}}];
+  const asOf=90000000;
+  const run=(id,finished_at)=>({id,loop_id:'a',finished_at});
+  const pages=[{items:[run('old',asOf-86400000),run('first',asOf-5)],more:true},
+    {items:[run('second',asOf),run('late',asOf+1)]}];
+  const result=await briefResults(rows,asOf,async()=>pages.shift());
+  assert.deepEqual(result.runs.map(r=>r.id),['second','first']);
+  assert.equal(result.missing,0);
+  rows[0].lastRun={...run('second',asOf),status:'completed'};
+  const partial=await briefResults(rows,asOf,async()=>{throw Error('offline');});
+  assert.equal(partial.missing,1);
+  assert.equal(partial.runs[0].id,'second');
 });

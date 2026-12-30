@@ -30,7 +30,7 @@ function registerGuardianHandlers() {
   ipcMain.handle('guardian:learnedRules', safe(() => ({ success: true, rules: require('./judgment').list() })));
   ipcMain.handle('guardian:removeLearnedRule', safe((id) => ({ success: !!require('./judgment').removeRule({ id }).ok })));
   // 对话：打开（问候 / 简报 / 标已读）、说一句、点快捷回复、未读数、换执行应用
-  ipcMain.handle('guardian:convoOpen', safe(() => ({ success: true, ...require('./convo').open() })));
+  ipcMain.handle('guardian:convoOpen', safe((options) => ({ success: true, ...require('./convo').open(options) })));
   ipcMain.handle('guardian:convoList', safe(() => ({ success: true, messages: require('./convo').list(), runtime: require('./engine').status() })));
   ipcMain.handle('guardian:convoSay', safe(async (text) => { const r = await require('./convo').say(text); return { success: !!r.ok, ...r }; }));
   ipcMain.handle('guardian:convoQuick', safe(async (id, index) => { const r = await require('./convo').quick(id, index); return { success: !!r.ok, ...r }; }));
