@@ -90,7 +90,18 @@ function oauthHttp(url, opts = {}) {
   });
 }
 const CLAUDE_CODE_SYSTEM_PROMPT = "You are Claude Code, Anthropic's official CLI for Claude.";
-const CLAUDE_CLI_VERSION = '2.1.161';
+const CLAUDE_CLI_VERSION = '2.1.161'; // compatibility fallback when no local CLI is found
+let cliProbe;
+let cliProbeUntil = 0;
+async function localClaudeVersion() {
+  if (!cliProbe || Date.now() >= cliProbeUntil) {
+    cliProbeUntil = Date.now() + 300000;
+    cliProbe = require('../detect-tools').detectClaude()
+      .then(({ version }) => /^\d+\.\d+\.\d+$/.test(version) ? version : null)
+      .catch(() => null);
+  }
+  return cliProbe;
+}
 const CLAUDE_BILLING_PREFIX = 'x-anthropic-billing-header:';
 const CLAUDE_BILLING_FINGERPRINT_SALT = '59cf53e54c78';
 const CLAUDE_DEFAULT_HEADERS = {
@@ -215,7 +226,12 @@ async function postToken(cfg, params) {
   if (isJson) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(params); }
   else { headers['Content-Type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(params).toString(); }
   const resp = await oauthHttp(cfg.tokenUrl, { method: 'POST', headers, body });
-  if (!resp.ok) throw new Error(`token endpoint HTTP ${resp.status}: ${resp.text}`);
+  if (!resp.ok) {
+    if (params.grant_type === 'refresh_token' && /\binvalid_grant\b/i.test(resp.text)) {
+      throw Object.assign(new Error('OAuth invalid_grant: 请重新登录'), { status: 401 });
+    }
+    throw new Error(`token endpoint HTTP ${resp.status}: ${resp.text}`);
+  }
   try { return JSON.parse(resp.text || '{}'); }
   catch (e) { throw new Error(`token endpoint 返回非 JSON：${(resp.text || '').slice(0, 200)}`); }
 }
@@ -493,7 +509,11 @@ async function prepare(provider, getConfig, saveConfig, opts = {}) {
     }
   }
   // _oauth.applyAuth 绑定到该 provider name，网关代理路径直接调用
-  return { ...provider, credentials: creds, _oauth: { applyAuth: (args) => applyAuth(name, args) } };
+  const version = name === 'claude' ? await localClaudeVersion() : null;
+  return { ...provider, credentials: creds, _oauth: { applyAuth: (args) => {
+    if (!version || args.headers?.['user-agent'] || args.headers?.['User-Agent']) return applyAuth(name, args);
+    return applyAuth(name, { ...args, headers: { ...args.headers, 'User-Agent': `claude-cli/${version} (external, cli)` } });
+  } } };
 }
 
 module.exports = {

@@ -1,6 +1,6 @@
 'use strict';
 
-// Official public, active Claude API models, checked 2026-11-27.
+// Official public, active Claude API models, checked 2026-12-23.
 // https://platform.claude.com/docs/en/models/overview
 // https://platform.claude.com/docs/en/about-claude/model-deprecations
 // A catalog entry is not a guarantee of OAuth plan entitlement. Invitation-only
@@ -8,25 +8,7 @@
 // 内置目录：拿不到 Anthropic 模型列表时的兜底，以及已知模型的请求约束（adaptiveOnly 等）。
 // 新的在前：withClaudeOAuthModels 靠这个顺序判断哪些是用户保存清单之后才发布的。
 // 新模型不加在这里也能用：网关把没见过的 claude-* 交给订阅，参数约束按上游报错自动学（gateway-upstream-hints）。
-const DEFINITIONS = Object.freeze([
-  // 2026-11：Claude Code 默认已经是 claude-opus-5-5。这几个都关不掉思考（Sonnet 5.5 的 disabled 也会 400），
-  // 采样参数一律 400
-  { name: 'claude-opus-5-5', context_window: 1000000, max_output_tokens: 128000, adaptiveOnly: true, alwaysThinking: true },
-  { name: 'claude-sonnet-5-5', context_window: 1000000, max_output_tokens: 128000, adaptiveOnly: true, alwaysThinking: true },
-  { name: 'claude-haiku-5-5', context_window: 1000000, max_output_tokens: 128000, adaptiveOnly: true },
-  { name: 'claude-fable-5-2', context_window: 1000000, max_output_tokens: 128000, adaptiveOnly: true, alwaysThinking: true },
-  { name: 'claude-opus-5', context_window: 1000000, max_output_tokens: 128000, adaptiveOnly: true },
-  { name: 'claude-sonnet-5', context_window: 1000000, max_output_tokens: 128000, adaptiveOnly: true },
-  { name: 'claude-haiku-4-5-20251001', context_window: 200000, max_output_tokens: 64000 },
-  { name: 'claude-fable-5-1', context_window: 1000000, max_output_tokens: 128000, adaptiveOnly: true, alwaysThinking: true },
-  { name: 'claude-fable-5', context_window: 1000000, max_output_tokens: 128000, adaptiveOnly: true, alwaysThinking: true },
-  { name: 'claude-opus-4-8', context_window: 1000000, max_output_tokens: 128000, adaptiveOnly: true },
-  { name: 'claude-opus-4-7', context_window: 1000000, max_output_tokens: 128000, adaptiveOnly: true },
-  { name: 'claude-opus-4-6', context_window: 1000000, max_output_tokens: 128000 },
-  { name: 'claude-sonnet-4-6', context_window: 1000000, max_output_tokens: 128000 },
-  { name: 'claude-opus-4-5-20251101', context_window: 200000, max_output_tokens: 64000 },
-  { name: 'claude-sonnet-4-5-20250929', context_window: 200000, max_output_tokens: 64000 },
-].map(Object.freeze));
+const DEFINITIONS = Object.freeze(require('../shared/claude-models.json').map(Object.freeze));
 
 function claudeModelInfo(name) {
   const id = String(name || '').toLowerCase();
@@ -77,6 +59,24 @@ function normalizeClaudeOAuthBody(body) {
   const out = { ...body };
   if (Number.isFinite(out.max_tokens) && out.max_tokens > info.max_output_tokens) {
     out.max_tokens = info.max_output_tokens;
+  }
+  // New Claude models reject assistant prefills. Keep the prefix in the
+  // assistant turn and ask for only its continuation. Never rewrite tool
+  // calls, signed thinking, or the original body shared by fallback attempts.
+  if (info.adaptiveOnly || info.name === 'claude-opus-4-6' || info.name === 'claude-sonnet-4-6') {
+    const messages = out.messages;
+    const last = Array.isArray(messages) && messages.at(-1);
+    if (last?.role === 'assistant' && messages.length > 1) {
+      const content = last.content;
+      const textOnly = typeof content === 'string' || (Array.isArray(content)
+        && content.every(block => block?.type === 'text' && typeof block.text === 'string'));
+      if (textOnly) {
+        const prefix = typeof content === 'string' ? content : content.map(block => block.text).join('');
+        out.messages = prefix.trim()
+          ? [...messages, { role: 'user', content: 'Continue the preceding assistant response exactly where it stopped. Output only the continuation, without repeating the prefix or adding commentary.' }]
+          : messages.slice(0, -1);
+      }
+    }
   }
   if (info.adaptiveOnly) {
     delete out.temperature;

@@ -1,3 +1,19 @@
+import claudeCatalog from '../../shared/claude-models.json' with { type: 'json' };
+
+// The account catalog can predate the bundled gateway. Keep explicit exclusions.
+export const currentClaudeNames = claudeCatalog.filter(m => m.displayOrder)
+  .sort((a, b) => a.displayOrder - b.displayOrder).map(m => m.name);
+export function claudeDisplayRank(name) {
+  const index = currentClaudeNames.indexOf(name);
+  return index < 0 ? currentClaudeNames.length : index;
+}
+export function showModelCard(name, prefixHidden, hiddenChainModels) {
+  // A Claude minor release is independently selectable even if the existing
+  // fallback chain also contains it. Date snapshots remain folded.
+  return /^claude-(opus|sonnet|haiku|fable)-\d+-\d{1,2}$/.test(name)
+    || (!prefixHidden.has(name) && !hiddenChainModels.has(name));
+}
+
 // 与供给源页「按模型视图」一致的可用模型列表（网关应用路由下拉复用）
 
 import {
@@ -104,6 +120,7 @@ export function resolveModelsForModelView(
     const pricingPid = p?.provider_id || inst.source_id;
     const serverNames = serverCatalogModelNames(pricingPid, providerPricing, paygCatalog);
     const names = new Set([
+      ...(pricingPid === 'anthropic-paid' ? currentClaudeNames : []),
       ...serverNames,
       ...fromArr(p?.models),
       ...configuredModelsFromOverrides(pricingPid, pricingOverrides),
@@ -125,8 +142,12 @@ export function resolveModelsForModelView(
       || OAUTH_SUB_SOURCE_TO_PID[s?.source_id]
       || s?.source_id
       || inst.source_id;
+    const provider = providers?.find(p => p.id === inst.gateway_id);
+    const isClaude = pricingPid === 'anthropic-paid' || ['claude', 'claude-code'].includes(s?.source_id || inst.source_id)
+      || provider?.oauth_provider === 'claude';
     const serverNames = serverCatalogModelNames(pricingPid, providerPricing, paygCatalog);
     const names = new Set([
+      ...(isClaude ? currentClaudeNames : []),
       ...serverNames,
       ...fromArr(s?.models),
       ...configuredModelsFromOverrides(pricingPid, pricingOverrides),

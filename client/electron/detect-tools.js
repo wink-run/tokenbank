@@ -190,4 +190,4 @@ async function scan() {
   };
 }
 
-module.exports = { scan, _internal: { runProbe, probeHttp, pointsToGateway } };
+module.exports = { scan, detectClaude, _internal: { runProbe, probeHttp, pointsToGateway } };

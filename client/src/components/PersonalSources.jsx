@@ -10,6 +10,8 @@ import { getGateway, isElectron } from '../api/adapter';
 import ServiceIcon from './ServiceIcon';
 import { resolveProviderBrandIcon } from '../lib/brandIcons';
 import { speedDotClass, statusDotBucket } from '../lib/speed';
+import { currentClaudeNames, claudeDisplayRank, showModelCard } from '../lib/personalAvailableModels';
+import { createProbeLimit } from '../lib/probe-limit.mjs';
 import { parseRoute } from '../lib/route-binding';
 import { prefixModelRoutes } from '../lib/model-prefix-routes';
 import { loadHiddenModels, setModelHidden } from '../lib/hidden-models';
@@ -20,14 +22,16 @@ export const healthDotClass = (h) => h == null ? 'bg-zinc-300 dark:bg-zinc-600'
   : h === 'cool' ? 'bg-sky-400'
   : h === 'ok' ? 'bg-green-500'
   : 'bg-red-500';
-export const healthWordOf = (h) => h == null ? '无请求'
+export const healthWordOf = (h) => h == null ? '待验证'
+  : h === 'reauth' ? '需要重新登录'
   : h === 'cool' ? '冷却中'
   : h === 'ok' ? '成功'
   : h === 'rate' ? '429'
   : '失败';
 // hover 提示：说明这是"上次通过这个源转发请求"的结果，避免只看"成功/失败"不知含义。
 export const healthTitle = (h) =>
-  h == null ? '服务质量：还没通过这个源转发过请求'
+  h == null ? '最近 7 天没有可判断可用性的请求'
+  : h === 'reauth' ? '账户授权刷新失败，请重新登录'
   : h === 'cool' ? '冷却中：此供给源暂时不可用（配额/限流等）'
   : h === 'ok' ? '服务质量：上次转发成功（2xx）'
   : h === 'rate' ? '服务质量：上次被限流（429）'
@@ -35,11 +39,11 @@ export const healthTitle = (h) =>
 
 /** 服务质量徽标：圆点 + 文字；冷却中优先于上次成功/失败，避免绿点误导。 */
 export function QualityBadge({ health, note, cooling = false }) {
-  const h = cooling ? 'cool' : health;
+  const h = cooling && health !== 'reauth' ? 'cool' : health;
   return (
     <span className="relative group/q inline-flex items-center gap-1.5">
       <span className={`w-2 h-2 rounded-full shrink-0 ${healthDotClass(h)}`} />
-      <span className={cooling ? 'text-sky-600 dark:text-sky-400' : undefined}>{healthWordOf(h)}</span>
+      <span className={h === 'cool' ? 'text-sky-600 dark:text-sky-400' : undefined}>{healthWordOf(h)}</span>
       <span className="pointer-events-none invisible opacity-0 group-hover/q:visible group-hover/q:opacity-100 transition-opacity absolute bottom-full right-0 mb-1 z-50 whitespace-nowrap rounded-md bg-zinc-900 text-white px-2 py-1 text-[10px] leading-tight shadow-lg font-normal">
         {healthTitle(h)}{note && !cooling ? `（${note}）` : ''}
       </span>
@@ -750,7 +754,7 @@ function resolveAccountLatencyRow(latencyMap, model, inst) {
     if (!ok && code == null && ttft <= 0) continue;
     if (!best || ts > best.ts) {
       best = {
-        ts, ttft: ttft > 0 ? ttft : null, statusCode: code,
+        ts, ttft: ttft > 0 ? ttft : null, statusCode: code, failureKind: row.last_failure_kind,
         avgTtft: row.avg_ttft_ms > 0 ? row.avg_ttft_ms : (ttft > 0 ? ttft : null),
         calls: row.calls || 0,
         success: row.success || 0,
@@ -959,6 +963,7 @@ export function PersonalSourceModelView({
   };
   const [latencyMapLocal, setLatencyMapLocal] = useState({});
   const latencyMap = latencyMapProp ?? latencyMapLocal;
+  const [limitedCount, setLimitedCount] = useState(0);
   const [probing, setProbing] = useState(null);     // null | { done, total, current }
   const probeAbortRef = useRef(false);
 
@@ -1054,7 +1059,8 @@ export function PersonalSourceModelView({
   }, [prefixRoutes, routeByModel]);
 
   const displayModels = useMemo(
-    () => byModel.filter(([name]) => !prefixHidden.has(name) && !hiddenChainModels.has(name)),
+    () => byModel.filter(([name]) => showModelCard(name, prefixHidden, hiddenChainModels))
+      .sort(([a], [b]) => claudeDisplayRank(a) - claudeDisplayRank(b)),
     [byModel, prefixHidden, hiddenChainModels],
   );
 
@@ -1106,11 +1112,21 @@ export function PersonalSourceModelView({
   const runProbeTargets = async (targets) => {
     if (probing || !targets.length) return;
     probeAbortRef.current = false;
+    const limit = createProbeLimit();
+    setLimitedCount(0);
     setProbing({ done: 0, total: targets.length, current: targets[0] });
     for (let i = 0; i < targets.length; i++) {
       if (probeAbortRef.current) break;
       setProbing({ done: i, total: targets.length, current: targets[i] });
-      try { await window.electronAPI?.gateway?.probeModel?.(targets[i]); } catch { /* ignore */ }
+      const route = parseRoute(targets[i]);
+      if (limit.paused(route)) {
+        setLimitedCount(n => n + 1);
+        continue;
+      }
+      try {
+        const result = await window.electronAPI?.gateway?.probeModel?.(targets[i]);
+        limit.record(route, result?.status);
+      } catch { limit.record(route, null); }
       try { await loadLatency(); } catch { /* ignore */ }
       if (probeAbortRef.current) break;
       setProbing({ done: i + 1, total: targets.length, current: targets[i + 1] || null });
@@ -1120,7 +1136,7 @@ export function PersonalSourceModelView({
     probeAbortRef.current = false;
   };
   const probeAllPersonal = () => runProbeTargets(orderedProbeTargets);
-  // 点卡片上的圆点：只测这一个模型（它的各供给源各测一次）
+  // 模型详情只测选中的模型，每个个人源测一次。
   const probeOneModel = (modelName) => {
     const bare = String(modelName || '').trim().toLowerCase();
     const targets = orderedProbeTargets.filter(t => probeTargetBare(t) === bare);
@@ -1238,6 +1254,7 @@ export function PersonalSourceModelView({
           {trailing}
         </div>
       </div>
+      {limitedCount > 0 && <p role="status" className="text-xs text-amber-600">{t('psrc.probe.limited', { n: limitedCount })}</p>}
       <ModelChipGroups
         hiddenModels={hiddenModels}
         displayModels={displayModels}
@@ -1262,12 +1279,15 @@ export function PersonalSourceModelView({
       {chainModel && (
         <ChainDrawer
           model={chainModel}
+          probing={probing}
+          probeCount={orderedProbeTargets.filter(target => probeTargetBare(target) === chainModel.toLowerCase()).length}
+          onProbe={() => probeOneModel(chainModel)}
           sources={byModel.find(([name]) => name === chainModel)?.[1] || []}
           route={routeForModel(chainModel)}
           latencyMap={latencyMap}
           skipSpeed={modelTypeMap[chainModel] === 'image'}
           cooldownFor={cooldownFor}
-          // 卡片不再列出已收进链的模型。添加列表仍是全部模型，还能加到别的顺序里。
+          // 添加列表仍是全部模型，包括已收进链的日期快照。
           modelChoices={byModel.map(([name]) => name)}
           sourcesByModel={Object.fromEntries(byModel)}
           modelTypeMap={modelTypeMap}
@@ -1285,7 +1305,9 @@ export function PersonalSourceModelView({
 
 /** 模型按厂商一行，每个模型一个小芯片；没在用的折到「+N」。变体只出现在链头的备用顺序里。 */
 /** 失败原因：按最近一次失败的状态码说清楚 */
-function failReasonText(code, t) {
+function failReasonText(code, t, kind) {
+  if (kind === 'cli_version') return t('psrc.fail.version');
+  if (kind === 'reauth') return t('psrc.fail.reauth');
   if (code === 401 || code === 403) return t('psrc.fail.key');
   if (code === 402) return t('psrc.fail.quota');
   if (code === 429) return t('psrc.fail.limit');
@@ -1323,7 +1345,7 @@ function ModelChipGroups({
       // 只有社区共享网络能提供：扣积分；社区现在没有节点时灰掉
       const communityOnly = srcs.length > 0 && srcs.every(s => s.community);
       const offline = communityOnly && srcs.every(s => s.offlineModels?.has(model));
-      m.set(model, { srcs, mType, fastMs, anyFail: showFail, communityOnly, offline, failCode: showFail && failRow ? failRow.statusCode : null, bucket, probingThis, inChain: isModelRoute(model), used: isModelRoute(model) || okRecently });
+      m.set(model, { srcs, mType, fastMs, anyFail: showFail, communityOnly, offline, failCode: showFail && failRow ? failRow.statusCode : null, failKind: failRow?.failureKind, failTs: failRow?.ts, bucket, probingThis, inChain: isModelRoute(model), used: isModelRoute(model) || okRecently });
     }
     return m;
   }, [statusModels, displayModels, modelTypeMap, latencyMap, probing, isModelRoute, routeForModel]);
@@ -1344,7 +1366,7 @@ function ModelChipGroups({
     else if (typeFilter === 'community') { if (!info.get(name)?.communityOnly) return false; }
     else if (typeFilter && (modelTypeMap[name] || 'chat') !== typeFilter) return false;
     if (!q) return true;
-    const group = [name, ...(chainExtras.get(name) || [])];
+    const group = [name, ...(chainExtras.get(name) || []).filter(n => !names.includes(n))];
     return group.some(n => n.toLowerCase().includes(q));
   };
 
@@ -1359,8 +1381,9 @@ function ModelChipGroups({
     }
     const used = (n) => info.get(n)?.used || (chainExtras.get(n) || []).some(x => info.get(x)?.used);
     const out = [...g.entries()].map(([vendor, list]) => {
-      const sorted = [...list].sort((a, b) => (info.get(b)?.inChain - info.get(a)?.inChain) || (used(b) - used(a)) || a.localeCompare(b));
-      return { vendor, shown: sorted.filter(used), rest: sorted.filter(n => !used(n)) };
+      const sorted = [...list].sort((a, b) => claudeDisplayRank(a) - claudeDisplayRank(b) || (info.get(b)?.inChain - info.get(a)?.inChain) || (used(b) - used(a)) || a.localeCompare(b));
+      const primary = n => used(n) || currentClaudeNames.includes(n);
+      return { vendor, shown: sorted.filter(primary), rest: sorted.filter(n => !primary(n)), usedCount: sorted.filter(used).length };
     });
     return out.sort((a, b) => (b.shown.length - a.shown.length) || (b.rest.length - a.rest.length) || a.vendor.localeCompare(b.vendor));
   }, [names, chainExtras, info, q, typeFilter, modelTypeMap]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1370,16 +1393,17 @@ function ModelChipGroups({
   const activeGroups = groups.filter(g => g.shown.length > 0);
   const idleGroups = groups.filter(g => g.shown.length === 0);
   const idleModels = idleGroups.reduce((s, g) => s + g.rest.length, 0);
-  const usedTotal = groups.reduce((s, g) => s + g.shown.length, 0);
+  const usedTotal = groups.reduce((s, g) => s + g.usedCount, 0);
   const allTotal = groups.reduce((s, g) => s + g.shown.length + g.rest.length, 0);
   const searching = !!q || !!typeFilter;
 
   const chip = (name, dim = false) => {
     const it = info.get(name) || {};
     const off = hiddenModels.has(name);
-    const reason = it.anyFail ? failReasonText(it.failCode, t) : '';
+    const reason = it.anyFail ? failReasonText(it.failCode, t, it.failKind) : '';
     const tip = [
       name,
+      reason && it.failTs ? t('psrc.fail.last', { time: new Date(it.failTs * 1000).toLocaleString(), reason }) : '',
       it.probingThis ? '测速中' : it.fastMs ? `最快 ${(it.fastMs / 1000).toFixed(1)}s` : '',
       (it.srcs || []).length > 1 ? t('psrc.chips.accounts', { n: it.srcs.length }) : '',
       off ? t('psrc.pick.offShort') : '',
@@ -1489,7 +1513,7 @@ function ModelChipGroups({
 function ChainDrawer({
   model, sources, route, latencyMap, skipSpeed, cooldownFor, modelChoices = [],
   sourcesByModel = {}, modelTypeMap = {}, t, onClose,   onSave, onReset,
-  hidden = false, onToggleHidden = null,
+  hidden = false, onToggleHidden = null, probing, probeCount, onProbe,
 }) {
   const [pick, setPick] = useState('');
   const latencyOf = (inst) => {
@@ -1598,6 +1622,15 @@ function ChainDrawer({
           </button>
         </div>
         <div className="px-4 py-3 space-y-3">
+          {!skipSpeed && probeCount > 0 && (
+            <div className="flex items-center gap-3">
+              <button type="button" onClick={onProbe} disabled={!!probing}
+                className="shrink-0 rounded-lg bg-blue-600 px-3 py-2 text-xs text-white disabled:opacity-50">
+                {probing ? t('providers.probe.running', { done: probing.done, total: probing.total }) : t('psrc.probe.one')}
+              </button>
+              <span className="text-[11px] text-zinc-500">{t('psrc.probe.oneHint', { n: probeCount })}</span>
+            </div>
+          )}
           {/* 在别处可选：关掉后路由、游乐场、应用选模型时不列出它 */}
           {onToggleHidden && (
             <label className="flex items-center gap-3 rounded-lg border border-zinc-200 dark:border-zinc-700 px-3 py-2">
@@ -1632,7 +1665,7 @@ function ChainDrawer({
                   if (!shown || betterSpeed || newerFail) shown = { inst, row };
                 }
                 const row = shown?.row || null;
-                const health = modelSkip || row?.statusCode == null ? null : healthFromStatus(row.statusCode);
+                const health = modelSkip || row?.statusCode == null ? null : (row.failureKind === 'reauth' ? 'reauth' : healthFromStatus(row.statusCode));
                 const cooling = !!(shown && typeof cooldownFor === 'function' && cooldownFor(
                   shown.inst.gateway_id, shown.inst.id, shown.inst.agent_id, shown.inst.source_id, shown.inst.provider_id,
                 ));
@@ -1678,7 +1711,7 @@ function ChainDrawer({
               }
               const inst = it.inst;
               const row = resolveAccountLatencyRow(latencyMap, model, inst);
-              const health = skipSpeed || row?.statusCode == null ? null : healthFromStatus(row.statusCode);
+              const health = skipSpeed || row?.statusCode == null ? null : (row.failureKind === 'reauth' ? 'reauth' : healthFromStatus(row.statusCode));
               const cooling = !!(typeof cooldownFor === 'function' && cooldownFor(
                 inst.gateway_id, inst.id, inst.agent_id, inst.source_id, inst.provider_id,
               ));

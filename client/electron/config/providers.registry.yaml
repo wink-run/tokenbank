@@ -479,11 +479,17 @@ providers:
   label: Claude Code
   icon: 🔷
   tier: paid
-  hint: 付费 API，Claude 3.5 / 3.7 等系列
+  hint: 付费 API，Claude Opus、Sonnet、Haiku 和 Fable 系列
   base_url: https://api.anthropic.com/v1
   modalities:
     language: true
   models:
+  - name: claude-fable-5-2
+    type: chat
+  - name: claude-opus-5-6
+    type: chat
+  - name: claude-sonnet-5-6
+    type: chat
   - name: claude-fable-5-1
     type: chat
   - name: claude-opus-5-5
@@ -503,6 +509,21 @@ providers:
   - name: claude-opus-4-6
     type: chat
   pricing:
+    claude-fable-5-2:
+      in: 8
+      out: 40
+      cacheRead: 0.2
+      cacheWrite: 10
+    claude-opus-5-6:
+      in: 4
+      out: 20
+      cacheRead: 0.2
+      cacheWrite: 5
+    claude-sonnet-5-6:
+      in: 2
+      out: 10
+      cacheRead: 0.1
+      cacheWrite: 2.5
     claude-fable-5-1:
       in: 10
       out: 50
@@ -1361,7 +1382,7 @@ billing_sources:
   auth: api_key
   api_format: anthropic
   handler: anthropic
-  hint: 付费 API，Claude 3.5 / 3.7 等系列
+  hint: 付费 API，Claude Opus、Sonnet、Haiku 和 Fable 系列
   keyless: true
   key_prefix:
   - sk-ant-
@@ -1370,6 +1391,27 @@ billing_sources:
   - claude-cli
   enabled_default: false
   models:
+  - id: claude-fable-5-2
+    modality: chat
+    pricing:
+      in: 8
+      out: 40
+      cacheRead: 0.2
+      cacheWrite: 10
+  - id: claude-opus-5-6
+    modality: chat
+    pricing:
+      in: 4
+      out: 20
+      cacheRead: 0.2
+      cacheWrite: 5
+  - id: claude-sonnet-5-6
+    modality: chat
+    pricing:
+      in: 2
+      out: 10
+      cacheRead: 0.1
+      cacheWrite: 2.5
   - id: claude-fable-5-1
     modality: chat
     pricing:

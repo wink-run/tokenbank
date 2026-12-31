@@ -274,3 +274,63 @@ test('a separate API-key provider keeps gpt-5.4 in the contribution list', () =>
   assert.equal(cfg.providers.find(p => p.id === 'openai').models.some(m => m.name === 'gpt-5.4'), false);
   assert.equal(cfg.providers.find(p => p.id === 'openai-key').models.some(m => m.name === 'gpt-5.4'), true);
 });
+
+function okModels(names) {
+  return { requestImpl: async () => ({ status: 200, json: { models: names.map(slug => ({ slug, visibility: 'list' })) } }) };
+}
+const failing = { requestImpl: async () => ({ status: 503, json: null }) };
+
+test('an expired live list is kept instead of the fixed eight names', async (t) => {
+  reset();
+  const creds = { access_token: 'test-token', account_id: 'acct_free' };
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  await accountModels.refreshCodexAccountModels(creds, okModels(['gpt-6-luna']));
+  assert.equal(accountModels.codexModelCacheStale(), false);
+  t.mock.timers.tick(accountModels.CACHE_TTL_MS + 1);
+  assert.equal(accountModels.codexModelCacheStale(), true);
+  assert.deepEqual(accountModels.listedModelNames(), ['gpt-6-luna']);
+  const again = await accountModels.refreshCodexAccountModels(creds, failing);
+  assert.deepEqual(again.names, ['gpt-6-luna']);
+  const other = await accountModels.refreshCodexAccountModels({ access_token: 'x', account_id: 'acct_other' }, failing);
+  assert.equal(other.source, 'fallback');
+  assert.deepEqual(accountModels.listedModelNames(), policy.codexFallbackModelNames());
+  reset();
+});
+
+test('extra_models on a Codex source survive the account sync and reach routing', async () => {
+  reset();
+  await accountModels.refreshCodexAccountModels({ access_token: 'x', account_id: 'a' }, okModels(['gpt-6-luna']));
+  const agentCfg = { providers: [{
+    id: 'openai', type: 'paid', auth_type: 'oauth', oauth_provider: 'codex', enabled: true,
+    models: [], extra_models: ['gpt-6.3-astra', { name: 'gpt-6-luna' }, 'gpt-image-2'],
+  }] };
+  const localCfg = { user_subscriptions: [codexSub()], user_payg_providers: [] };
+  const first = billing.syncGatewayProvidersFromAccounts(agentCfg, localCfg);
+  assert.deepEqual(first.cfg.providers[0].models.map(m => m.name), ['gpt-6-luna', 'gpt-6.3-astra']);
+  assert.equal(billing.syncGatewayProvidersFromAccounts(first.cfg, localCfg).changed, false);
+  const routed = billing.enrichProvidersFromAccounts(agentCfg.providers, localCfg);
+  assert.deepEqual(routed[0].models.map(m => m.name), ['gpt-6-luna', 'gpt-6.3-astra']);
+  reset();
+});
+
+test('a re-login to another account is noticed once', async () => {
+  reset();
+  assert.equal(accountModels.codexAccountChanged({ account_id: 'a' }), false);
+  await accountModels.refreshCodexAccountModels({ access_token: 'x', account_id: 'a' }, okModels(['gpt-6-luna']));
+  assert.equal(accountModels.codexAccountChanged({ account_id: 'a' }), false);
+  assert.equal(accountModels.codexAccountChanged({ account_id: 'b' }), true);
+  await accountModels.refreshCodexAccountModels({ access_token: 'x', account_id: 'b' }, failing);
+  assert.equal(accountModels.codexAccountChanged({ account_id: 'b' }), false, 'a failed query must not retrigger on every write');
+  reset();
+});
+
+test('a Codex account source without base_url is still routable', () => {
+  reset();
+  const agentCfg = { providers: [{ id: 'acct-1', type: 'paid', auth_type: 'oauth', oauth_provider: 'codex', enabled: true, base_url: '', models: [] }] };
+  const localCfg = { user_subscriptions: [codexSub({ gateway_id: 'acct-1' })], user_payg_providers: [] };
+  assert.equal(billing.enrichProvidersFromAccounts(agentCfg.providers, localCfg)[0].base_url, 'https://api.openai.com/v1');
+  const { cfg, changed } = billing.syncGatewayProvidersFromAccounts(agentCfg, localCfg);
+  assert.equal(changed, true);
+  assert.equal(cfg.providers[0].base_url, 'https://api.openai.com/v1');
+  assert.equal(billing.syncGatewayProvidersFromAccounts(cfg, localCfg).changed, false);
+});

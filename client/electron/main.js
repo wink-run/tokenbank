@@ -2116,6 +2116,14 @@ function writeAgentConfig(cfg) {
   fs.writeFileSync(AGENT_CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf-8');
   // 不在每次写配置时动 Dock：app.dock.show() 会导致窗口整体闪一下；
   // Dock 可见性仅在启动 / 用户切换 hide_dock_icon 时应用。
+  // 换了 ChatGPT 账户：旧账户的模型名单作废，马上按新账户重查。
+  const codex = codexProviderWithToken(cfg);
+  if (codex && require('./codex-account-models').codexAccountChanged(codex.credentials)) scheduleCodexModelRefresh();
+}
+
+function codexProviderWithToken(cfg) {
+  return ((cfg && cfg.providers) || []).find(p =>
+    p && p.enabled !== false && p.auth_type === 'oauth' && p.oauth_provider === 'codex' && p.credentials && p.credentials.access_token);
 }
 
 /** macOS：按用户设置显示/隐藏 Dock 图标（默认显示，不随托盘/浮窗自动隐藏） */
@@ -2157,8 +2165,7 @@ function scheduleCodexModelRefresh() {
   codexModelRefresh = (async () => {
     try {
       const agentCfg = readAgentConfig() || {};
-      const provider = (agentCfg.providers || []).find(p =>
-        p && p.auth_type === 'oauth' && p.oauth_provider === 'codex' && p.credentials && p.credentials.access_token);
+      const provider = codexProviderWithToken(agentCfg);
       if (!provider) return;
       let credentials = provider.credentials;
       try {
@@ -5586,6 +5593,11 @@ app.whenReady().then(() => {
     }
     syncAgentProviderModelsFromAccounts();
   } catch (e) { console.warn('[main] provider migration skipped:', e.message); }
+  // ChatGPT 账户能用的模型会随套餐变化：名单过期后重新问一次，不用重启。
+  const codexModels = require('./codex-account-models');
+  setInterval(() => {
+    if (codexModels.codexModelCacheStale()) scheduleCodexModelRefresh();
+  }, codexModels.CACHE_TTL_MS).unref();
   // shim 写脚本时按 toolId 取该 shim 应用的 api_key（与 Docker gateway 共用 bootstrap）
   require('../shared/shim-linker-bootstrap').installShimLinkerResolvers(readLocalConfig);
   // 端口占用检测：被占则弹框提示 + 退出，避免网关静默起不来后 app 假装在运行。

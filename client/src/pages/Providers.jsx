@@ -1981,6 +1981,11 @@ function mergeModelsFromCatalog(catalogModels, savedModels) {
     });
 }
 
+/** ChatGPT 订阅（Codex OAuth）的名单由主进程按账户实际可用同步到 config，页面不拿按量目录或账户旧清单覆盖它。 */
+function isCodexOauthProvider(p) {
+  return !!p && p.auth_type === 'oauth' && p.oauth_provider === 'codex';
+}
+
 /** 模板/账户实例上的模型名 → 供给源卡片可编辑格式 */
 function seedModelsFromNames(names) {
   return (names || []).map(normModel).filter(m => m.name);
@@ -4147,7 +4152,7 @@ export default function Providers() {
         const mapped = defaults.map(def => {
           const saved = cfg.providers.find(p => p.id === def.id);
           if (!saved) return def;
-          const models = mergeModelsFromCatalog(def.models, saved.models);
+          const models = isCodexOauthProvider(saved) ? (saved.models || []) : mergeModelsFromCatalog(def.models, saved.models);
           const base_url = pickBaseUrlOnCatalogMerge(def, saved, seedMeta[def.id]);
           return { ...def, ...saved, base_url, models };
         });
@@ -4165,7 +4170,7 @@ export default function Providers() {
           }
           const def = defaults.find(d => d.id === saved.id);
           const base_url = pickBaseUrlOnCatalogMerge(def, saved, seedMeta[saved.id]);
-          const merged = mergeModelsFromCatalog(def?.models, saved.models);
+          const merged = isCodexOauthProvider(saved) ? (saved.models || []).map(normModel) : mergeModelsFromCatalog(def?.models, saved.models);
           if ((saved.base_url || '') !== base_url) configDirty = true;
           const before = (saved.models || []).map(m => normModel(m).name).join('\0');
           const after = merged.map(m => m.name).join('\0');
@@ -4196,6 +4201,7 @@ export default function Providers() {
         subModelsByGateway.set(gwId, set);
       }
       withCustomSubs.providers = withCustomSubs.providers.map(p => {
+        if (isCodexOauthProvider(p)) return p;
         const payg = userPayg.find(x => paygInstGatewayId(x) === p.id);
         if (payg) {
           const accountModels = (payg.models || []).map(normModel).filter(m => m.name);
@@ -4673,7 +4679,8 @@ export default function Providers() {
   const modelViewCatalog = useMemo(() => ({
     paygCatalog,
     providerPricing: mergedProviderPricing,
-  }), [paygCatalog, mergedProviderPricing]);
+    codexSubscriptionModels: accountsData?.codex_subscription_models,
+  }), [paygCatalog, mergedProviderPricing, accountsData]);
   const p2pProvider = providers.find(p => p.type === 'p2p') || null;
   const communityEnabled = !!p2pProvider && p2pProvider.enabled !== false;
   useEffect(() => {
