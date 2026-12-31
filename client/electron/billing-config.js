@@ -650,8 +650,22 @@ function isCodexOauthProvider(provider) {
   return !!(provider && provider.auth_type === 'oauth' && provider.oauth_provider === 'codex');
 }
 
-function codexChatModelEntries() {
-  return codexAccountModels().listedModelNames().map(name => ({ name, type: 'chat' }));
+/** Codex OAuth 的真实上游由 oauth.applyAuth 决定；新登录的账户源常没有 base_url，补上默认值，否则网关会当成没配置而跳过。 */
+function withCodexBaseUrl(provider) {
+  return isCodexOauthProvider(provider) && !provider.base_url
+    ? { ...provider, base_url: 'https://api.openai.com/v1' }
+    : provider;
+}
+
+/** 用户在配置里手动加的 Codex 模型（provider.extra_models），同步账户名单时不会被冲掉。 */
+function codexExtraModelNames(provider) {
+  const list = Array.isArray(provider?.extra_models) ? provider.extra_models : [];
+  return codexModelPolicy().filterCodexChatModels(modelNamesOf(list));
+}
+
+function codexChatModelEntries(provider) {
+  const names = codexAccountModels().listedModelNames();
+  return [...new Set([...names, ...codexExtraModelNames(provider)])].map(name => ({ name, type: 'chat' }));
 }
 
 function modelNamesOf(list) {
@@ -794,11 +808,11 @@ function enrichProvidersFromAccounts(providers, localCfg) {
   for (const p of (localCfg.user_payg_providers || [])) { const g = paygGatewayId(p); if (g && !srcMap[g]) srcMap[g] = 'payg'; }
   // 模型基底用服务端 registry，再并上用户账户里登记的模型（不再灌入 OpenRouter 全量免费目录）
   return providers.map(p => {
-    let next = p;
+    let next = withCodexBaseUrl(p);
     if (isCodexOauthProvider(p)) {
-      const models = codexChatModelEntries();
+      const models = codexChatModelEntries(p);
       const before = (p.models || []).map(modelEntryId).filter(Boolean).sort().join('\0');
-      const after = models.map(modelEntryId).join('\0');
+      const after = models.map(modelEntryId).sort().join('\0');
       if (before !== after) next = { ...next, models };
     } else {
       const extra = collectModelsForGatewayProvider(p.id, localCfg);
@@ -825,9 +839,13 @@ function syncGatewayProvidersFromAccounts(agentCfg, localCfg) {
   const providers = agentCfg.providers.map(p => {
     let next = { ...p };
     if (isCodexOauthProvider(p)) {
-      const models = codexChatModelEntries();
+      if (!p.base_url) {
+        next = { ...withCodexBaseUrl(p) };
+        changed = true;
+      }
+      const models = codexChatModelEntries(p);
       const before = (next.models || []).map(modelEntryId).filter(Boolean).sort().join('\0');
-      const after = models.map(modelEntryId).join('\0');
+      const after = models.map(modelEntryId).sort().join('\0');
       if (before !== after) {
         next = { ...next, models };
         changed = true;
@@ -1333,7 +1351,12 @@ function pruneLocalBillingAgainstServer(cfg = {}) {
   const nextPaygWithModels = (cfg.user_payg_providers || []).map(p => {
     if (!p || p.custom || !p.provider_id || !modelSets[p.provider_id]) return p;
     const allowed = allowedModelsForProvider(cfg, p.provider_id, modelSets[p.provider_id]);
-    const ms = (p.models || []).filter(m => allowed.has(typeof m === 'string' ? m : (m.id || m.name || m.model)));
+    const ms = (p.models || []).filter(m => {
+      const name = modelEntryId(m);
+      if (allowed.has(name)) return true;
+      // OpenRouter 目录以免费模型为主，账户另选的厂商/模型不能因未列入目录而丢失。
+      return p.provider_id === 'openrouter' && /^[^/\s]+\/[^/\s]+$/.test(name) && !/:free$/i.test(name);
+    });
     if (ms.length === (p.models || []).length) return p;
     changed = true;
     return { ...p, models: ms };

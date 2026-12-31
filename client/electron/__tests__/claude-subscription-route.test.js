@@ -113,6 +113,7 @@ test('Desktop 按名字分开的绑定仍改写，不因订阅源提供同名模
 test.describe('gateway does not send subscription fable to the catch-all provider', { concurrency: 1 }, () => {
   let port = 0;
   let requests = [];
+  let rateLimited = false;
   const providers = [
     {
       id: 'minimax',
@@ -124,7 +125,8 @@ test.describe('gateway does not send subscription fable to the catch-all provide
       models: [{ name: 'minimax-m2.7', type: 'chat' }],
     },
     {
-      id: 'claude-pro',
+      id: 'anthropic-paid',
+      api_format: 'openai', // legacy account stub
       type: 'paid',
       source: 'subscription',
       enabled: true,
@@ -137,6 +139,8 @@ test.describe('gateway does not send subscription fable to the catch-all provide
         expires_at: Math.floor(Date.now() / 1000) + 86400,
       },
       models: [
+        { name: 'claude-opus-5-6', type: 'chat' },
+        { name: 'claude-sonnet-5-6', type: 'chat' },
         { name: 'claude-fable-5', type: 'chat' },
         { name: 'claude-fable-5-1', type: 'chat' },
       ],
@@ -167,9 +171,28 @@ test.describe('gateway does not send subscription fable to the catch-all provide
         requests.push(rec);
         const res = new EventEmitter();
         res.statusCode = 200;
+        res.resume = () => {};
         res.headers = { 'content-type': 'application/json' };
         process.nextTick(() => {
+          if (rateLimited) {
+            res.statusCode = 429;
+            res.headers['retry-after'] = '67';
+            cb(res);
+            res.emit('data', Buffer.from(JSON.stringify({ error: { type: 'rate_limit_error', message: 'test rate limit' } })));
+            res.emit('end');
+            return;
+          }
           cb(res);
+          if (rec.body?.stream) {
+            for (const event of [
+              { type: 'message_start', message: { id: 'msg_stream', usage: { input_tokens: 1 } } },
+              { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'probe-ok' } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+              { type: 'message_stop' },
+            ]) res.emit('data', Buffer.from('data: ' + JSON.stringify(event) + '\n\n'));
+            res.emit('end');
+            return;
+          }
           res.emit('data', Buffer.from(JSON.stringify({
             id: 'msg_test',
             type: 'message',
@@ -215,10 +238,11 @@ test.describe('gateway does not send subscription fable to the catch-all provide
     gateway.stop();
   });
 
-  function post(model, { hop = true } = {}) {
+  function post(model, { hop = true, stream = false, messages = [{ role: 'user', content: 'ping' }] } = {}) {
     const data = Buffer.from(JSON.stringify({
       model,
-      messages: [{ role: 'user', content: 'ping' }],
+      ...(stream ? { stream, max_tokens: 12 } : {}),
+      messages,
     }));
     return new Promise((resolve, reject) => {
       const req = http.request({
@@ -243,6 +267,58 @@ test.describe('gateway does not send subscription fable to the catch-all provide
       req.end(data);
     });
   }
+
+  test('pinned Claude probes convert stale OpenAI format to native Messages and translate SSE', async () => {
+    for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      requests = [];
+      const res = await post('paid:anthropic-paid:' + model, {
+        hop: false, stream: true, messages: [{ role: 'user', content: 'hi' }],
+      });
+      assert.equal(res.status, 200, res.raw);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].url, 'https://api.anthropic.com/v1/messages');
+      assert.equal(requests[0].body.model, model);
+      assert.equal(requests[0].body.max_tokens, 12);
+      assert.equal(requests[0].body.stream_options, undefined);
+      assert.match(res.raw, /chat.completion.chunk/);
+      assert.match(res.raw, /probe-ok/);
+    }
+  });
+
+  test('Claude rejects preserve the upstream reason and Retry-After for both chat modes', async t => {
+    const cooldown = require('../gateway-cooldown');
+    const note = t.mock.method(cooldown, 'noteFailure', () => null);
+    rateLimited = true;
+    t.after(() => { rateLimited = false; });
+    for (const stream of [true, false]) {
+      const res = await post('paid:anthropic-paid:claude-sonnet-5-6', { hop: false, stream });
+      assert.equal(res.status, 429);
+      const [id, err] = note.mock.calls.at(-1).arguments;
+      assert.equal(id, 'anthropic-paid');
+      assert.equal(err.headers['retry-after'], '67');
+      assert.match(err.message, /test rate limit/);
+    }
+    assert.equal(note.mock.calls.length, 2);
+  });
+
+  test('third-party and API-key providers retain an explicit OpenAI format', () => {
+    const legacy = providers[1];
+    assert.equal(gateway.providerApiFormat({ ...legacy, base_url: 'https://api.anthropic.com.example.org/v1' }), 'openai');
+    assert.equal(gateway.providerApiFormat({ api_format: 'openai', base_url: legacy.base_url }), 'openai');
+  });
+
+  test('chat completions prefill reaches Claude as a single continuation request', async () => {
+    requests = [];
+    const messages = [{ role: 'user', content: 'ping' }, { role: 'assistant', content: 'prefix' }];
+    const res = await post('claude-fable-5', { messages });
+    assert.equal(res.status, 200, res.raw);
+    assert.equal(requests.length, 1);
+    const sent = requests[0].body;
+    assert.equal(sent.model, 'claude-fable-5');
+    assert.equal(sent.messages.at(-1).role, 'user');
+    assert.match(JSON.stringify(sent.messages.at(-2)), /prefix/);
+    assert.match(JSON.stringify(sent.messages.at(-1)), /continuation/);
+  });
 
   test('社区转发 claude-fable-5 打到 Claude 订阅源，而不是 minimax', async () => {
     requests = [];

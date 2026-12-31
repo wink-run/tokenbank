@@ -1686,12 +1686,7 @@ function proxyAnthropicSync(provider, oaiBody, model, res) {
       path: u.pathname + (u.search || ''), method: 'POST', headers, timeout: 120_000,
       agent: resolveProxyAgent(provider, fullUrl),
     }, (proxyRes) => {
-      if (proxyRes.statusCode >= 400) {
-        const errChunks = [];
-        proxyRes.on('data', c => errChunks.push(c));
-        proxyRes.on('end', () => console.warn(`[gateway] proxyAnthropicSync ${proxyRes.statusCode}:`, Buffer.concat(errChunks).toString().slice(0, 200)));
-        return reject(Object.assign(new Error(`HTTP_${proxyRes.statusCode}`), { status: proxyRes.statusCode }));
-      }
+      if (proxyRes.statusCode >= 400) return readProxyError(proxyRes, reject);
       const chunks = [];
       proxyRes.on('data', c => chunks.push(c));
       proxyRes.on('end', () => {
@@ -1745,10 +1740,7 @@ function proxyAnthropicStream(provider, oaiBody, model, res) {
       path: u.pathname + (u.search || ''), method: 'POST', headers, timeout: 120_000,
       agent: resolveProxyAgent(provider, fullUrl),
     }, (proxyRes) => {
-      if (proxyRes.statusCode >= 400) {
-        proxyRes.resume();
-        return reject(Object.assign(new Error(`HTTP_${proxyRes.statusCode}`), { status: proxyRes.statusCode }));
-      }
+      if (proxyRes.statusCode >= 400) return readProxyError(proxyRes, reject);
       if (res.headersSent) { proxyRes.resume(); return reject(new Error('headers_already_sent')); }
 
       res.writeHead(200, {
@@ -1828,9 +1820,14 @@ function proxyAnthropicStream(provider, oaiBody, model, res) {
 }
 
 // ── Provider API format detection ────────────────────────────────────────────
-// Single source of truth: explicit api_format field wins; URL heuristics are
+// Except for native Claude OAuth, explicit api_format wins; URL heuristics are
 // only a fallback for providers created before the field was exposed in UI.
 function providerApiFormat(provider) {
+  // Legacy subscription stubs defaulted to OpenAI. Use native Messages on
+  // the official Claude OAuth endpoint, leaving third-party proxies alone.
+  if (isClaudeOAuthProvider(provider) && /^https:\/\/api\.anthropic\.com(?::443)?(?:\/v1)?\/?$/i.test(provider.base_url || '')) {
+    return 'anthropic';
+  }
   if (provider.api_format) return provider.api_format;
   if (/anthropic/i.test(provider.base_url || '')) return 'anthropic';
   if (/generativelanguage\.googleapis\.com/i.test(provider.base_url || '')) return 'gemini';
@@ -2953,7 +2950,7 @@ async function callProviderOnce(provider, isAnthropic, streaming, reqPath, body,
     provider_id: provider.id,
     provider_type: provider.type,
     base_url: provider.base_url,
-    api_format: provider.api_format,
+    api_format: providerApiFormat(provider),
     isAnthropic,
     streaming,
     reqPath,

@@ -1136,33 +1136,52 @@ function mirrorProviderLatencyAliases(out) {
 function queryModelProviderLatency(since) {
   if (!db) return {};
   try {
+    // Claude session enrichment relabels matched proxy rows. A session
+    // import alone has no gateway TTFT; don't treat it as a successful probe.
+    const gatewayRow = "(data_source = 'proxy' OR (data_source = 'session-claude' AND first_token_ms > 0 AND status_code BETWEEN 200 AND 299))";
     const avgRows = db.prepare(
       'SELECT model, provider_id, ' +
       'AVG(COALESCE(first_token_ms, latency_ms)) AS avg_ms, COUNT(*) AS calls, ' +
       'SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END) AS success ' +
       'FROM requests WHERE ts >= ? AND model IS NOT NULL AND provider_id IS NOT NULL ' +
-      "AND data_source = 'proxy' " +
+      `AND ${gatewayRow} ` +
       'AND status_code >= 200 AND status_code < 300 ' +
       'AND COALESCE(first_token_ms, latency_ms) IS NOT NULL ' +
       'AND COALESCE(first_token_ms, latency_ms) > 0 ' +
       'GROUP BY model, provider_id'
     ).all(since);
 
-    // 最近一次请求含失败（404 等）：个人源展开要显示「失败」，不能只看有 TTFT 的成功行
-    const lastRows = db.prepare(
-      'SELECT r.model, r.provider_id, ' +
-      'CASE WHEN r.status_code >= 200 AND r.status_code < 300 ' +
-      '  THEN COALESCE(r.first_token_ms, r.latency_ms) ELSE NULL END AS last_ttft_ms, ' +
-      'r.latency_ms AS last_latency_ms, r.ts AS last_ts, r.status_code AS last_status_code ' +
-      'FROM requests r INNER JOIN (' +
-      '  SELECT model, provider_id, MAX(ts) AS max_ts FROM requests ' +
-      '  WHERE ts >= ? AND model IS NOT NULL AND provider_id IS NOT NULL ' +
-      "  AND data_source = 'proxy' " +
-      '  GROUP BY model, provider_id' +
-      ') latest ON r.model = latest.model AND r.provider_id = latest.provider_id AND r.ts = latest.max_ts ' +
-      'WHERE r.ts >= ? AND r.model IS NOT NULL AND r.provider_id IS NOT NULL ' +
-      "AND r.data_source = 'proxy'"
-    ).all(since, since);
+    // Separate request errors from availability. Only a later success on
+    // the same account supersedes invalid_grant (legacy rows used 502).
+    // Keep raw errors in requests, never send them to the renderer.
+    const lastRows = db.prepare(`
+      WITH events AS (
+        SELECT id, ts, model, provider_id, status_code, first_token_ms, latency_ms,
+          CASE
+            WHEN status_code NOT BETWEEN 200 AND 299 AND (
+              instr(lower(error), 'invalid_grant') > 0 OR instr(error, '缺少 refresh_token') > 0) THEN 'reauth'
+            WHEN status_code = 400 AND error LIKE '%Claude Code %does not support this model%version %' THEN 'cli_version'
+            WHEN status_code IN (400, 422) AND (
+              error LIKE '%assistant message prefill%' OR error LIKE '%invalid_request_error%messages%'
+              OR error LIKE '%messages.%' OR error LIKE '%messages[%'
+            ) AND error NOT LIKE '%model_not_found%' THEN 'request'
+          END AS reason,
+          MAX(CASE WHEN status_code BETWEEN 200 AND 299 THEN 1 ELSE 0 END)
+            OVER (PARTITION BY provider_id ORDER BY ts DESC, id DESC
+                  ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS account_ok
+        FROM requests
+        WHERE ts >= ? AND model IS NOT NULL AND provider_id IS NOT NULL AND ${gatewayRow}
+      ), ranked AS (
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY model, provider_id ORDER BY ts DESC, id DESC) AS rn
+        FROM events
+        WHERE reason IS NULL OR reason = 'cli_version' OR (reason = 'reauth' AND account_ok = 0)
+      )
+      SELECT model, provider_id, latency_ms AS last_latency_ms, ts AS last_ts,
+        CASE WHEN status_code BETWEEN 200 AND 299 THEN COALESCE(first_token_ms, latency_ms) END AS last_ttft_ms,
+        CASE WHEN reason = 'reauth' THEN 401 ELSE status_code END AS last_status_code,
+        reason AS last_failure_kind
+      FROM ranked WHERE rn = 1
+    `).all(since);
 
     const out = {};
     for (const r of avgRows) {
@@ -1186,13 +1205,14 @@ function queryModelProviderLatency(since) {
       if (!slot) {
         out[r.model][r.provider_id] = {
           avg_ttft_ms: null, calls: 0, success: 0, last_ttft_ms: ttft, last_latency_ms: total, last_ts: ts,
-          last_status_code: r.last_status_code ?? null,
+          last_status_code: r.last_status_code ?? null, last_failure_kind: r.last_failure_kind,
         };
       } else if (!slot.last_ts || ts >= slot.last_ts) {
         slot.last_ttft_ms = ttft;
         slot.last_latency_ms = total;
         slot.last_ts = ts;
         slot.last_status_code = r.last_status_code ?? null;
+        slot.last_failure_kind = r.last_failure_kind;
       }
     }
     return mirrorProviderLatencyAliases(out);

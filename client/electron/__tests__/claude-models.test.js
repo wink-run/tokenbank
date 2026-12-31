@@ -9,12 +9,12 @@ const oauth = require('../oauth');
 test('public active catalog includes latest and legacy models, excluding retired/invitation-only', () => {
   const list = claudeOAuthModels();
   const names = new Set(list.map((m) => m.name));
-  assert.equal(names.size, 15);
-  for (const name of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-opus-5', 'claude-sonnet-5', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-opus-4-5-20251101', 'claude-sonnet-4-5-20250929', 'claude-haiku-4-5-20251001']) assert.ok(names.has(name), name);
+  assert.equal(names.size, 17);
+  for (const name of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-opus-5', 'claude-sonnet-5', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-opus-4-5-20251101', 'claude-sonnet-4-5-20250929', 'claude-haiku-4-5-20251001']) assert.ok(names.has(name), name);
   assert.ok(list.every((m) => m.vision && m.type === 'chat'));
   assert.ok(list.every((m) => !/mythos|claude-opus-4-2025|claude-sonnet-4-2025/.test(m.name)));
   list[0].name = 'mutated';
-  assert.equal(claudeOAuthModels()[0].name, 'claude-opus-5-5');
+  assert.equal(claudeOAuthModels()[0].name, 'claude-opus-5-6');
 });
 
 test('empty runtime and registry OAuth lists recover the same catalog; explicit models stay selected', () => {
@@ -29,7 +29,7 @@ test('empty runtime and registry OAuth lists recover the same catalog; explicit 
   const impostor = { auth_type: 'oauth', base_url: 'https://api.anthropic.com.evil.test', models: [] };
   assert.equal(withClaudeOAuthModels(impostor), impostor);
   const legacy = { auth_type: 'oauth', base_url: 'https://api.anthropic.com/v1', models: [] };
-  assert.equal(withClaudeOAuthModels(legacy).models.length, 15);
+  assert.equal(withClaudeOAuthModels(legacy).models.length, 17);
   const doc = mergeRegistryDoc({ providers: [registry] });
   assert.deepEqual(doc.providers.find((p) => p.id === 'claude-code').models, claudeOAuthModels());
 });
@@ -82,8 +82,8 @@ test('整份同步过的旧清单补上之后发布的新模型；只挑了几�
     'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-opus-4-5-20251101', 'claude-sonnet-4-5-20250929'];
   const stale = { oauth_provider: 'claude', models: OLD.map((name) => ({ name })) };
   const got = withClaudeOAuthModels(stale).models.map((m) => m.name);
-  assert.deepEqual(got.slice(0, 4), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
-  assert.deepEqual(got.slice(4), OLD, '原来保存的照旧');
+  assert.deepEqual(got.slice(0, 6), ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
+  assert.deepEqual(got.slice(6), OLD, '原来保存的照旧');
   // 删掉了几个旧的：不会被加回来
   const trimmed = { oauth_provider: 'claude', models: OLD.slice(0, 8).map((name) => ({ name })) };
   assert.ok(!withClaudeOAuthModels(trimmed).models.some((m) => m.name === 'claude-sonnet-4-6'));
@@ -95,7 +95,7 @@ test('整份同步过的旧清单补上之后发布的新模型；只挑了几�
 });
 
 test('新模型关不掉思考、不收采样参数', () => {
-  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2']) {
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2']) {
     const out = normalizeClaudeOAuthBody({ model, temperature: 0.2, max_tokens: 200000, thinking: { type: 'disabled' } });
     assert.equal(out.temperature, undefined, model);
     assert.equal(out.max_tokens, 128000, model);
